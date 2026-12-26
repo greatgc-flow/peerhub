@@ -64,20 +64,22 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 - Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
   name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
   widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!`), token counts
-  `1000k/1000k`, running asks 999 in total and 999 for each of three peers, CPU 100%, RAM 999.9 GiB free, one GPU
-  at 100% with 999.9/999.9 GiB. Fields are joined by two spaces.
+  `1M/1M`, running asks up to 999 in total, for the session and for each of three peers, CPU 100%, RAM up to
+  999.9 GiB free, one GPU at 100% with up to 999.9/999.9 GiB. The longest compact memory cells use `999G`.
+  Fields are joined by two spaces.
 
 | Step | Cells saved (at the maxima) | Widest line after it |
 |---|---|---|
-| full form | | 141 |
-| 1 context meter off (`ctx 100%!`) | 6 | 135 |
-| 2 peers with 0 running off | 0 (up to 15 when all three are 0) | 135 |
-| 3 token counts off (they follow the percent after one space) | 12 | 123 |
-| 4 per-peer counts off (`RUN 999`) | 21 | 102 |
-| 5 GPUs after the first off | 24 for each further GPU | 102 |
-| 6 whole GiB: `RAM 999G`, `GPU0 100% 999/999G` | 7 + 4 | 91 |
-| 7 effort off (Claude Code shows it itself) | 7 | 84 |
-| 8 model name limited to 16 cells | 8 | **76** |
+| full form | | 140 |
+| 1 context meter off (`ctx 100%!`) | 6 | 134 |
+| 2 peers with 0 running off | 0 (up to 15 when all three are 0) | 134 |
+| 3 token counts off (they follow the percent after one space) | 6 | 128 |
+| 4 per-peer counts off (`RUN 999 (mine 999)`) | 21 | 107 |
+| 5 GPUs after the first off | 20 for each further GPU | 107 |
+| 6 RAM label shortened to `RAM 999G` | 5 | 102 |
+| 7 effort off (Claude Code shows it itself) | 7 | 95 |
+| 8 model name limited to 16 cells | 8 | 87 |
+| 9 session count off (`RUN 999`) | 11 | **76** |
 
 So at 80 columns (76 usable) **no section is dropped** for values up to the maxima. Only on a narrower terminal, or
 with values beyond them, sections go, one at a time and in this order: CPU, RAM, `RUN`, GPU with its VRAM, context;
@@ -89,10 +91,14 @@ the budget, and among the sections that have data a section is dropped only afte
 Sample with invented values, `COLUMNS=80`:
 
 ```text
-Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G
+Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G
 E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
 ! A-7D ███▍░░|░ 42% +40.00
 ```
+
+Claude Code supplies the session ID on stdin. The activity read compares that session and its process
+domain with the caller evidence already selected for each running row. The count costs one caller
+evidence decode and comparison per running row for a known session, with no additional SQL or process starts.
 
 Flags: `--color auto|always|never` (`NO_COLOR` wins),
 `--glyphs auto|unicode|ascii`, `--max-lines N`, and `--peerhub-entry`, which does nothing but mark the

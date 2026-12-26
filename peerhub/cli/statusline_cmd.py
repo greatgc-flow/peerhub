@@ -80,13 +80,15 @@ def _default_store_selector(cwd: str | None, explicit_db: str | None,
     return Path(selection.path)
 
 
-def _default_frame_reader(db_path: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _default_frame_reader(db_path: str, session_id: str | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     from peerhub.cli.monitor import store_profiles
     from peerhub.cli.monitor_layout import as_dict
     from peerhub.cli.monitor_view import frame_facts, prepare_payload
+    from peerhub.extensions.caller import session_reader
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
-    payload = render_monitor_frame(db_path, ["capacity", "activity"], human=True, sample_system=False)
+    payload = render_monitor_frame(db_path, ["capacity", "activity"], human=True, sample_system=False,
+                                   activity_reader=session_reader(session_id))
     try:
         profiles, _, _ = store_profiles(db_path)
     except Exception:
@@ -145,7 +147,10 @@ def _collect(
     try:
         db = (store_selector(session.current_dir) if store_selector is not None else
               _default_store_selector(session.current_dir, getattr(args, "_explicit_db", None), env))
-        activity, pools = (frame_reader or _default_frame_reader)(str(db)) if db is not None and db.is_file() else ({}, [])
+        activity, pools = {}, []
+        if db is not None and db.is_file():
+            activity, pools = (frame_reader(str(db)) if frame_reader is not None
+                               else _default_frame_reader(str(db), session.session_id))
     except Exception:
         activity, pools = {}, []
 

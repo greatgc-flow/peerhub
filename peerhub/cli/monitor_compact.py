@@ -8,6 +8,7 @@ from typing import Any, cast
 from peerhub.core.shell import format_shell_command
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_activity_view import activity_sections
 from peerhub.cli.monitor_alert_view import alert_section, frame_alerts, group_error, unread_sources
 from peerhub.cli.monitor_format import (
@@ -20,7 +21,6 @@ from peerhub.cli.monitor_layout import (
     cell_width,
     compact_age,
     dict_items,
-    format_bytes,
     format_count,
     group_data,
     live_quota_status,
@@ -206,7 +206,7 @@ def build_frame(payload: dict[str, Any], facts: FrameFacts, *, rich: bool, paint
     path = clean_text(store.get("path") or "?")
     db_details = [*location_lines(f"path    {path}", width, db_url),
                   f"schema  {format_count(store_data.get('schema_version'))}",
-                  f"size    {format_bytes(store_data.get('database_size_bytes'))}",
+                  f"size    {format_compact(store_data.get('database_size_bytes'), unit='B')}",
                   f"read    {stamp or '?'}{sep}{db_state}"]
     if payload.get("_store_note"):
         db_details.extend(wrap_text(clean_text(payload["_store_note"]), width))

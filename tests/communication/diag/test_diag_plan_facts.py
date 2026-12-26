@@ -612,7 +612,8 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     monkeypatch.setattr(ReadonlyDiag, "render", render)
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.list_profiles", list_profiles)
     monkeypatch.setattr("peerhub.extensions.diag_running.running_report",
-                        lambda *args, **kwargs: {"status": "OK", "rows": running, "truncated": False})
+                        lambda *args, **kwargs: {"status": "OK", "rows": running, "truncated": False,
+                                                 "reader_identified": True})
     argv = ["--db", str(Path(__file__).resolve()), "diag", "--plan"]
     assert main([*argv, "--json"]) == 0
     out = capsys.readouterr().out
@@ -628,6 +629,10 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     assert data["load"]["by_pool"] == by_pool
     assert data["load"]["unmapped"] == 1
     assert data["load"]["active_by_relation"] == {"mine": 1, "other": 1, "unknown": 1}
+    assert data["running"]["used"] == 3 and data["running"]["mine"] == 1
+
+    assert main(argv) == 0
+    assert any(line.startswith("RUN") and "(mine 1)" in line for line in capsys.readouterr().out.splitlines())
 
     monkeypatch.setenv("COLUMNS", "180")
     assert main([*argv, "--all"]) == 0
@@ -635,7 +640,7 @@ def test_cli_plan_json_facts_are_compact(capsys, monkeypatch):
     assert all(field not in out for field in FACT_FIELDS - {"fast"})
     weekly = next(row for row in data["pools"] if row["pool"] == "G-7D")
     assert weekly["gates"] == [] and f"({PLAN_GATE_TAG}: G-5H)" not in out
-    assert profile_reads == [Path.cwd(), Path.cwd()]
+    assert profile_reads == [Path.cwd(), Path.cwd(), Path.cwd()]
     load = next(line for line in out.splitlines() if line.startswith("load:"))
     assert "active asks 3" in load and "asks owned by another caller 1" in load
     assert "owner unknown 1" in load and "free RAM" in load

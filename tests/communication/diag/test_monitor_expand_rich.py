@@ -256,7 +256,7 @@ def test_section_lines_use_the_dot_separator_never_a_pipe():
     assert "cx reset credits: 0 · soonest - [MEASURED]" in lines
     assert "cc login ok · plan max · login token expiry n/a · auth oauth · age 30s [MEASURED]" in lines
     assert " Model facts: profile defaults rev unknown (date unknown) · sources: codex debug models · agy models · claude: known ids" in lines
-    assert lines[1] == "DB env ok" and "size    2.0 KB" in lines
+    assert lines[1] == "DB env ok" and "size    2 KB" in lines
     assert " ag  quota: unknown -> unknown [unknown]" in lines and "     -> latest session: none" in lines
     assert "ACCOUNTS (plan is display data; expiry is for the login token)" in lines
 

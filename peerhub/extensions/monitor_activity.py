@@ -10,12 +10,13 @@ import sqlite3
 import sys
 import time
 from collections import Counter
-from typing import Any, Callable, cast
+from typing import Any, Callable, Mapping, cast
 
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 from peerhub.core.peer_kinds import config_root_key, quota_config_root
 from peerhub.core.scalars import finite_number
 from peerhub.extensions.adapters import SPECS
+from peerhub.extensions.caller import MINE, caller_facts, caller_relation
 from peerhub.extensions.diag_running import read_stall
 from peerhub.extensions.liveness import ORPHAN_RUNNING, PROCESSES_DEAD, ask_alive, ask_process_state
 from peerhub.extensions.monitor_queries import (
@@ -387,14 +388,18 @@ def _ask_session(conn: sqlite3.Connection, r: sqlite3.Row, cx_root: str | None,
 
 def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float, *,
                    generation: str | None, gen_reason: str | None, human: bool, text_on: bool,
-                   liveness: Callable[..., object] | None, probe: Callable[[int], object]) -> dict[str, Any]:
+                   liveness: Callable[..., object] | None, probe: Callable[[int], object],
+                   reader: Mapping[str, object] | None) -> dict[str, Any]:
     """Rows of the activity group. Lead `asks_24h` counts the streams (scopes) of that lead with an ask in the last 24 hours,
     one per stream and peer, not every ask: older asks of a stream are replaced by its newest one (superseded rows excluded)."""
     from peerhub.extensions.adapters.sanitize import env_secrets
     secrets = env_secrets()
     cx_root = quota_config_root("cx", os.environ)
-    built: list[dict[str, Any]] = []
+    running: list[dict[str, Any]] = []
+    ended: list[dict[str, Any]] = []
+    superseded: list[dict[str, Any]] = []
     additional_running: list[dict[str, Any]] = []
+    mine = 0 if reader is not None and gen_reason is None else None
     session_claims: dict[str, str] = {}
     session_leads: dict[str, tuple[int, str]] = {}  # delivery -> (seq, lead key); the latest ask of a session wins
     running_leads: dict[str, bool | None] = {}
@@ -408,7 +413,18 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
                        liveness=liveness, probe=probe)
         if ask is not None:
             local_lead = ask.pop("_local_lead")
-            (built if r["is_detail"] else additional_running).append(ask)
+            if not r["is_detail"]:
+                bucket = additional_running
+            elif ask["superseded"]:
+                bucket = superseded
+            elif ask["ended_at"] is None and ask["state"] in ("run", "overdue", ORPHAN_RUNNING):
+                bucket = running
+            else:
+                bucket = ended
+            bucket.append(ask)
+            if reader is not None and mine is not None and (bucket is running or bucket is additional_running):
+                relation, _ = caller_relation(reader, caller_facts(r["caller_detail"]) or {})
+                mine += relation == MINE
             if gen_reason is None and r["wsgen_match"] and not r["sup"] and r["claim_generation"] == r["c_generation"]:
                 if local_lead and ask["lead"] is not None:
                     local_callers.add(ask["lead"]["key"])
@@ -425,18 +441,13 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
                             running_leads.setdefault(key, None)
                 elif ask["state"] in (PROCESSES_DEAD, ORPHAN_RUNNING):
                     session_claims[str(r["delivery_id"])] = "lost"
-    main = [a for a in built if not a["superseded"]]
-    running: list[dict[str, Any]] = []
-    ended: list[dict[str, Any]] = []
-    for a in main:
-        (running if a["ended_at"] is None and a["state"] in ("run", "overdue", ORPHAN_RUNNING) else ended).append(a)
     running.sort(key=lambda a: (0 if a["state"] == "overdue" or a["alive"] is False else 1,
                                 -(a["elapsed_s"] if a["elapsed_s"] is not None else -1.0)))
     window_start = now - ALERT_WINDOW_S
     ended.sort(key=lambda a: (0 if a["state"] in BAD_ASK_STATES and a["note"] != "other generation"  # A4: a restored lineage is not news
                               and a["ended_at"] is not None and a["ended_at"] >= window_start else 1,
                               -(a["ended_at"] if a["ended_at"] is not None else now)))
-    asks = running + ended + [a for a in built if a["superseded"]]
+    asks = running + ended + superseded
     leads: dict[str, dict[str, Any]] = {}
     for a in asks + additional_running:
         lead = a["lead"]
@@ -468,7 +479,8 @@ def _activity_data(conn: sqlite3.Connection, rows: list[sqlite3.Row], now: float
                         "stall_unknown": sum(a["state"] == "run" and a.get("stall") is None for a in all_running),
                         "caller_unknown": sum(a["lead"] is None for a in all_running)},
         "leads": list(leads.values()),  # still keyed: `_merge_leads` merges, orders and removes the digest
-        "counts": {"running": len(all_running), "overdue": sum(1 for a in all_running if a["state"] == "overdue"),
+        "counts": {"running": len(all_running), **({"mine": mine} if reader is not None else {}),
+                   "overdue": sum(1 for a in all_running if a["state"] == "overdue"),
                    "by_peer": dict(sorted(Counter(a["peer"] for a in all_running).items())),
                    "leads": len({a["lead"]["key"] for a in all_running if a["lead"] is not None})},
         "sample_size": len(asks), "truncated": scope_total > ACTIVITY_SCOPE_CAP or omitted > 0,
@@ -541,14 +553,15 @@ def _merge_leads(data: dict[str, Any], sessions: list[dict[str, Any]], read: dic
 
 def read_activity_group(conn: sqlite3.Connection, db_path: str, now: float, *, human: bool, text_on: bool,
                         liveness: Callable[..., object] | None, process_probe: Callable[[int], object] | None,
-                        output: dict[str, Any], errors: dict[str, str]) -> dict[str, Any] | None:
+                        output: dict[str, Any], errors: dict[str, str],
+                        reader: Mapping[str, object] | None = None) -> dict[str, Any] | None:
     activity_data: dict[str, Any] | None = None
     generation, generation_reason = _workspace_generation(db_path)
     try:
         rows = activity_rows(conn, now, generation, text_on)
         activity_data = _activity_data(conn, rows, now, generation=generation, gen_reason=generation_reason,
                                        human=human, text_on=text_on,
-                                       liveness=liveness, probe=process_probe or _process_created)
+                                       liveness=liveness, probe=process_probe or _process_created, reader=reader)
         output["activity"] = {"status": "OK", "data": activity_data}
     except sqlite3.Error as exc:
         errors["activity"] = type(exc).__name__

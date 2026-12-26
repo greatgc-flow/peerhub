@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_layout import (
     Column,
     LEAD_LABEL_COLS,
@@ -32,7 +33,6 @@ from peerhub.cli.monitor_layout import (
     wrap_text,
 )
 from peerhub.cli.monitor_legend import FRAME_SECTIONS, LEAD_COUNT_LEGEND
-from peerhub.cli.profile_stats import compact_tokens
 from peerhub.extensions.monitor_activity import LEAD_CONTEXT_MARK_PCT
 
 
@@ -85,13 +85,6 @@ def _no_leads_hint(data: dict[str, Any]) -> str | None:
     return f"{FRAME_SECTIONS['leads']} none in {folders} Claude {noun} | others: PEERHUB_LEAD_DIRS"
 
 
-def format_token_count(value: object) -> str:
-    """Format a token count in the leads view's compact thousands form (`999`, `84k`)."""
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        return "?"
-    return f"{value:,}" if value < 1000 else f"{value // 1000}k"
-
-
 def paint_context_cell(text: str, pct: float | None) -> str:
     """Paint a `ctx ...` cell using the monitor's context roles."""
     if not text.startswith("ctx "):
@@ -106,10 +99,7 @@ def context_cell(pct: float | None, count: object, unicode: bool, *, meter: bool
     if pct is not None:
         cell = f"ctx {int(pct)}%" + ("!" if pct >= LEAD_CONTEXT_MARK_PCT else "")
         return _ctx_meter(cell, pct, unicode) if meter else cell
-    tokens = finite_number(count, overflow_is_missing=True)
-    if tokens is not None and tokens >= 0:
-        return f"ctx {int(tokens) // 1000}k" if tokens >= 1000 else f"ctx {int(tokens)}"
-    return "ctx ?"
+    return f"ctx {format_compact(count)}"
 
 
 def _lead_context(item: dict[str, Any]) -> tuple[float | None, Any, Any, Any]:
@@ -122,7 +112,7 @@ def _lead_context(item: dict[str, Any]) -> tuple[float | None, Any, Any, Any]:
 def _lead_usage(item: dict[str, Any]) -> list[str]:
     if "session_start_tokens" not in item:
         return []
-    read, write, output, start = (compact_tokens(finite_number(item.get(key), overflow_is_missing=True)) for key in
+    read, write, output, start = (format_compact(item.get(key)) for key in
                                   ("cache_read_tokens", "cache_write_tokens", "output_tokens", "session_start_tokens"))
     return [f"cache r/w {read}/{write}", f"out {output}", f"start {start}"]
 
@@ -131,12 +121,7 @@ def _growth_cell(item: dict[str, Any]) -> str:
     growth = finite_number(item.get("context_growth"), overflow_is_missing=True)
     if growth is None or abs(growth) < 1000:
         return ""
-    # Choose units before formatting to keep two significant figures and a short cell.
-    amount = float(f"{growth / 1000:.2g}")
-    if abs(amount) < 1000:
-        return f"{amount:+g}k/call"
-    amount /= 1000
-    return f"{amount:+g}M/call" if abs(amount) < 1000 else ""
+    return f"{'+' if growth > 0 else '-'}{format_compact(abs(growth))}/call"
 
 
 def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | None) -> list[str]:
@@ -156,7 +141,7 @@ def _lead_cells(lead: dict[str, Any], now: float, unicode: bool, keep: str | Non
 
 
 def _ctx_meter(cell: str, pct: float | None, unicode: bool) -> str:
-    """The ctx cell with its meter (P21): `ctx ■■□□□ 46%`; a cell without a percent (`ctx 106k`, `ctx ?`) gets the
+    """The ctx cell with its meter (P21): `ctx ■■□□□ 46%`; a cell without a percent (`ctx 106K`, `ctx ?`) gets the
     meter without a value, and a lead without a session keeps its `-`."""
     if not cell.startswith("ctx "):
         return cell
@@ -477,7 +462,7 @@ def _actor_line(actor: dict[str, Any], unique: str | None, state: str, now: floa
     if not unicode:
         label, suffix = ascii_text(label, keep), ascii_text(suffix, keep)
 
-    used, limit = format_token_count(actor.get("used_tokens")), format_token_count(actor.get("limit_tokens"))
+    used, limit = format_compact(actor.get("used_tokens")), format_compact(actor.get("limit_tokens"))
     pair = f"{used}/{limit}"
     basis = actor.get("basis")
     if actor.get("limit_source") == "catalog" and role == "peer":

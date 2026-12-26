@@ -8,6 +8,7 @@ from typing import Any, TypeVar, cast
 
 from peerhub.core.text import clean_text
 from peerhub.core.scalars import finite_converted_number as finite_number
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_alert_view import alert_label, alert_rows
 from peerhub.cli.monitor_layout import (
     as_dict,
@@ -15,7 +16,6 @@ from peerhub.cli.monitor_layout import (
     pack_fields,
     dict_items,
     format_count,
-    format_bytes,
     omitted_rows,
     peer_label,
     visible_fields,
@@ -112,7 +112,7 @@ def _session_usage(item: dict[str, Any], receipt: object
 
 def _token_text(tokens: object, complete: bool) -> str:
     """A token count; `>=` marks a partial sum, which is a lower bound."""
-    text = format_count(tokens)
+    text = format_compact(tokens)
     return text if complete or tokens is None else f">={text}"
 
 
@@ -255,8 +255,7 @@ def _peers_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
         percent = finite_number(context.get("percent"))
         if clean_text(context.get("state") or "").upper() == "MEASURED" and percent is not None:
             tokens = context.get("tokens") or context.get("occupancy_tokens")
-            count = (f"{int(tokens) // 1000}k" if isinstance(tokens, (int, float)) and tokens >= 1000
-                     else clean_text(tokens) if tokens is not None else "")
+            count = format_compact(tokens, missing="")
             context_text = f"{count} ({percent:.0f}%)" if count else f"{percent:.0f}%"
 
         if narrow:
@@ -509,7 +508,7 @@ def _runtime_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
 
 
 def _store_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:
-    return [f"Schema {format_count(data.get('schema_version'))}{style.sep}database {format_bytes(data.get('database_size_bytes'))}"]
+    return [f"Schema {format_count(data.get('schema_version'))}{style.sep}database {format_compact(data.get('database_size_bytes'), unit='B')}"]
 
 
 def _alerts_rows(data: dict[str, Any], style: SectionStyle) -> list[str]:

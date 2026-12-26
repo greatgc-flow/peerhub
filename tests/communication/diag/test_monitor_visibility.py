@@ -113,8 +113,8 @@ def test_d3_bounded_usage_is_per_peer_and_session_usage_has_identity(frame: dict
     usage_block = screen.split("USAGE [", 1)[1]
     assert usage_block.count("provider-reported tokens:") == 3, screen
     # #502: agy input excludes cached input, so the share is 100 / (100 + 100 + 900).
-    assert "ag provider-reported tokens: >=1,000 | sessions 2 with/48 without usage | cache 9%" in screen
-    assert any("sess_ag_0" in line and "tok 1,000" in line and "cache 33%" in line  # 500 / (1000 + 500) for agy
+    assert "ag provider-reported tokens: >=1K | sessions 2 with/48 without usage | cache 9%" in screen
+    assert any("sess_ag_0" in line and "tok 1K" in line and "cache 33%" in line  # 500 / (1000 + 500) for agy
                for line in screen.splitlines()), screen
 
 
@@ -143,7 +143,7 @@ def test_d4_snapshot_tty_is_bounded_pipe_is_unbounded(
     else:  # a pipe is unbounded: nothing is cut, the legend prints, the session list is disclosed as a count
         assert "rows hidden" not in screen and "ok enough" not in screen
         assert "+147 sessions in --json" in screen and screen.count("heaviest ") == 3
-        assert "tok 1,000" not in screen  # the per-session usage field is the bounded frame's
+        assert "tok 1K" not in screen  # the per-session usage field is the bounded frame's
 
 
 @pytest.mark.parametrize("expand", [False, True])
@@ -566,7 +566,7 @@ def test_usage_fields_wrap_whole_instead_of_being_cut(frame: dict[str, Any], wid
     ag = lines[start:end]
     # 0.29.2: a field that does not fit goes to the next line whole; nothing is cut or hidden (#412 marked the cut)
     assert len(ag) > 1 and not any(line.endswith(("fields hidden", "…", "~")) for line in ag), screen
-    assert re.match(r"ag provider-reported tokens: \d[\d,]*(?= |$)", " ".join(ag))  # the count whole, maybe wrapped
+    assert re.match(r"ag provider-reported tokens: \d+(?:\.\d)?[KMGT]?(?= |$)", " ".join(ag))  # the count whole, maybe wrapped
     assert any(re.fullmatch(r"sessions \d+ with/\d+ without usage(?: [|·] cache \d+%)?", line) for line in ag)
     assert any(re.search(r"(?:^|[|·] )cache \d+%$", line) for line in ag)
     assert all(cell_width(line) < width for line in screen.splitlines())

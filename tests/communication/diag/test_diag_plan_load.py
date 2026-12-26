@@ -114,6 +114,7 @@ def test_sample_load_counts_every_active_ask_and_fails_to_unknown(monkeypatch):
     cutoff = diag_running.sample_load("x.db")
     assert cutoff["active"] is None, "a cut-off list is not a count"
     assert cutoff["active_by_relation"] == dict.fromkeys(("mine", "other", "unknown"))
+    assert cutoff["active_mine"] is None
     assert "(mine" not in L.format_load(cutoff)
 
 
@@ -128,6 +129,7 @@ def test_load_counts_each_relation_and_formats_only_a_non_mine_split(monkeypatch
     load = diag_running.sample_load("x.db")
     counts = {relation: relations.count(relation) for relation in ("mine", "other", "unknown")}
     assert load["active"] == sum(counts.values()) and load["active_by_relation"] == counts
+    assert load["active_mine"] is None
     split = " (" + ", ".join(f"{relation} {count}" for relation, count in counts.items()) + ")"
     assert (split in L.format_load(load)) == (len(relations) > 1)
 

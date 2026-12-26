@@ -39,7 +39,7 @@ _MONITOR_LEGEND = (
     " | expanded DISK shows free/total on the store volume",
     "LEADS: label | state (?busy = alive not confirmed, - = no session) | age of the last activity"
     f" | ctx = context of the model's maximum input (! {LEAD_CONTEXT_MARK_PCT}% or more; "
-    "106k = token count in thousands when window size is unknown; ? no estimate) | running asks | model | title"
+    "106K = token count in thousands when window size is unknown; ? no estimate) | running asks | model | title"
     " | cache r/w and out = latest measured turn tokens | start = first measured turn input + output",
 )
 

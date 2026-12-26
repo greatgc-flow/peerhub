@@ -63,14 +63,14 @@ ASKS = [(1000, 40000, 500), (200, 50000, 100)]  # 41,500 then 50,300
 def test_a_per_ask_session_is_the_sum_of_its_asks(tmp_path):
     frame = _frame(tmp_path, "cc", ASKS)
     rows = _usage_lines(frame)
-    assert rows[0] == "b provider-reported tokens: 91,800 | sessions 1 with/0 without usage | cache 99%"
-    assert rows[1].startswith("heaviest b ") and rows[1].endswith("input 91,200 | cache 99%")
+    assert rows[0] == "b provider-reported tokens: 91.8K | sessions 1 with/0 without usage | cache 99%"
+    assert rows[1].startswith("heaviest b ") and rows[1].endswith("input 91.2K | cache 99%")
     session, = frame["groups"]["usage"]["data"]["sessions"]
     assert session["session_total"] == {"tokens": 91800, "input_tokens": 91200, "cached_input_tokens": 90000,
                                         "complete": True}
     listed, _ = group_lines("sessions", frame["groups"]["sessions"], width=250, unicode=False, expand=True,
                             bounded=True)
-    assert any("tok 91,800" in row for row in listed), listed
+    assert any("tok 91.8K" in row for row in listed), listed
 
 
 def test_a_session_counting_peer_keeps_its_latest_total(tmp_path):
@@ -78,7 +78,7 @@ def test_a_session_counting_peer_keeps_its_latest_total(tmp_path):
     frame = _frame(tmp_path, "cx", [(1000, 40000, 500), (1200, 90000, 600)])
     session, = frame["groups"]["usage"]["data"]["sessions"]
     assert "session_total" not in session
-    assert _usage_lines(frame)[0] == "b provider-reported tokens: 91,800 | sessions 1 with/0 without usage | cache 99%"
+    assert _usage_lines(frame)[0] == "b provider-reported tokens: 91.8K | sessions 1 with/0 without usage | cache 99%"
 
 
 def _shown(frame):
@@ -94,9 +94,9 @@ def _shown(frame):
 
 
 @pytest.mark.parametrize("asks, total, inputs", [
-    ([ASKS[0], None], ">=41,500", ">=41,000"),
-    ([None, ASKS[1]], ">=50,300", ">=50,200"),
-    ([ASKS[0], UNFINISHED, ASKS[1]], ">=91,800", ">=91,200"),  # uncertain: a later ask ran after it
+    ([ASKS[0], None], ">=41.5K", ">=41K"),
+    ([None, ASKS[1]], ">=50.3K", ">=50.2K"),
+    ([ASKS[0], UNFINISHED, ASKS[1]], ">=91.8K", ">=91.2K"),  # uncertain: a later ask ran after it
 ])
 def test_an_ask_without_a_receipt_makes_the_sum_a_lower_bound(tmp_path, asks, total, inputs):
     frame = _frame(tmp_path, "cc", asks)
@@ -107,7 +107,7 @@ def test_an_ask_without_a_receipt_makes_the_sum_a_lower_bound(tmp_path, asks, to
 
 def test_a_running_ask_leaves_the_sum_complete(tmp_path):
     frame = _frame(tmp_path, "cc", [ASKS[0], UNFINISHED])
-    assert _shown(frame) == ("41,500", "41,500", "41,500", "41,000")
+    assert _shown(frame) == ("41.5K", "41.5K", "41.5K", "41K")
     assert frame["groups"]["usage"]["data"]["sessions"][0]["session_total"]["complete"] is True
 
 
@@ -117,7 +117,7 @@ def test_an_unfinished_ask_without_a_live_claim_makes_the_sum_a_lower_bound(tmp_
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE bridge_claims SET expires_at=0")
     conn.close()
-    assert _shown(render_monitor_frame(db, ["sessions", "usage"]))[0] == ">=41,500"
+    assert _shown(render_monitor_frame(db, ["sessions", "usage"]))[0] == ">=41.5K"
 
 
 def test_a_session_with_nothing_measured_has_no_lower_bound(tmp_path):
@@ -128,7 +128,7 @@ def test_a_session_with_nothing_measured_has_no_lower_bound(tmp_path):
 
 def test_more_than_200_asks_show_a_lower_bound(tmp_path):
     frame = _frame(tmp_path, "cc", [ASKS[0]] * 201)
-    assert _shown(frame) == (">=8,300,000", ">=8,300,000", ">=8,300,000", ">=8,200,000")
+    assert _shown(frame) == (">=8.3M", ">=8.3M", ">=8.3M", ">=8.2M")
 
 
 def test_a_store_whose_deliveries_name_no_session_keeps_the_latest_receipt(tmp_path):
@@ -140,7 +140,7 @@ def test_a_store_whose_deliveries_name_no_session_keeps_the_latest_receipt(tmp_p
     frame = render_monitor_frame(db, ["sessions", "usage"])
     assert "session_total" not in frame["groups"]["usage"]["data"]["sessions"][0]
     assert "session_total" not in frame["groups"]["sessions"]["data"]["items"][0]
-    assert _shown(frame) == ("50,300", "50,300", "50,300", "50,200")
+    assert _shown(frame) == ("50.3K", "50.3K", "50.3K", "50.2K")
 
 
 def test_a_session_without_an_ask_has_no_usage():

@@ -15,6 +15,8 @@ How to read the tables:
 - `(when present: ...)` marks an item that appears only under that condition.
 - Times ending in `_at` are Unix seconds, unless the row says otherwise. Ages and durations are seconds.
 - In the terminal, a duration under a minute is whole seconds (`20s`); longer ones read like `1m` or `1h59m`.
+- Compact token and byte counts use decimal `K`, `M`, `G` and `T` with up to three significant digits and one
+  decimal place. Rounding uses ties to even. A rounded `1000K` becomes `1M`. JSON keeps the underlying numbers.
 - `null` means unknown. The terminal shows `?`, `-` or `n/a`.
 
 ## ALERTS
@@ -45,6 +47,7 @@ How to read the tables:
 | Disk | `DISK` | `groups.system.data.disk_free_gb`, `groups.system.data.disk_total_gb` | Free and total on the store volume, GiB, one decimal. `--expand` only. |
 | Running by peer | `RUN` | `groups.activity.data.counts.by_peer{}` | Running asks per peer. |
 | Running total | `RUN` | `groups.activity.data.counts.running` | Running asks in this store. |
+| Running for the session | `mine` (when present: the status line knows its session) | `groups.activity.data.counts.mine` (when present: activity was read for a session) | Running asks attributed to the Claude session on stdin. A normal monitor snapshot has no session input. |
 | Overdue total | - | `groups.activity.data.counts.overdue` | Asks whose lease ran out. |
 | GPU unavailable | `GPU n/a` (when present: no GPU is read) | - | Shown instead of the GPU fields. |
 | GPU status | - | `groups.system.data.gpu_status`, `groups.system.data.gpu_reason` | `ok`, `partial` or `unavailable`, and why. |
@@ -71,7 +74,7 @@ Monitor JSON has no decision board. `diag --plan --json` has it under `decision.
 | Pool pace | `pace` | - | Percentage points from even burn, two decimals. |
 | Verdict | `now` | - | Why the profile can or cannot be picked. |
 | Host | `HOST` | - | CPU and free RAM, with a hold-new-lanes hint under load. |
-| Lead context | `LEAD` | - | Latest lead context in thousands of tokens. |
+| Lead context | `LEAD` | - | Latest lead context in compact token units. |
 | Next pick | `NEXT` | - | The profile the plan picks. |
 
 ## POOLS
@@ -351,7 +354,7 @@ Retained peer sessions, and where their profile came from.
 | Item | Terminal label | JSON path | Meaning |
 |---|---|---|---|
 | Section | `USAGE`, `provider-reported tokens` | - | Per peer token totals over the listed sessions. A session counts the sum of its asks where usage counts one ask (cc and the API peers), else its latest total (cx, ag). |
-| Lower bound | `>=` | - | Before a session's `tok`, a peer's or session's `provider-reported tokens`, or a heaviest session's `input`: the real count is this or more. `?` means nothing was measured. A cache share beside it covers the measured asks only. |
+| Lower bound | `>=` | - | Before a session's `tok`, a peer's or session's `provider-reported tokens`, or a heaviest session's `input`: the measured count is a lower bound, displayed in rounded compact units. The exact measured count is in JSON. `?` means nothing was measured. A cache share beside it covers the measured asks only. |
 | Session sum | `with/`, `without usage` | `groups.usage.data.sessions[].session_total.tokens`, `groups.usage.data.sessions[].session_total.input_tokens`, `groups.usage.data.sessions[].session_total.cached_input_tokens`, `groups.usage.data.sessions[].session_total.complete`, `groups.sessions.data.items[].session_total.tokens`, `groups.sessions.data.items[].session_total.input_tokens`, `groups.sessions.data.items[].session_total.cached_input_tokens`, `groups.sessions.data.items[].session_total.complete` | Per-ask peers only, and not on a store whose deliveries name no session (the latest receipt stands). A running ask is not part of the sum. `complete` is false when an ask has no usage, the session has more than 200 asks, or nothing was summed: the sums are then a lower bound (`>=` in the terminal), and the session counts as without usage. |
 | Session | - | `groups.usage.data.sessions[].handle`, `groups.usage.data.sessions[].peer_id`, `groups.usage.data.sessions[].provider`, `groups.usage.data.sessions[].generation` | Keys. |
 | No usage | - | `groups.usage.data.sessions[].telemetry` | Null when unreported. |
@@ -401,7 +404,7 @@ The title and DB lines, the fields around the groups, and the `overview` and `st
 | Selected groups | - | `selected_groups[]`, `available_groups[]` | Groups in this frame, and all groups. |
 | Group preference | - | `preference.status`, `preference.source`, `preference.reason` | Where the group choice came from. |
 | Store path | `DB`, `explicit`, `path` | `store_selection.path`, `store_selection.source` | Store and how it was chosen. |
-| Store facts | `schema`, `size` | `store.schema_version`, `store.database_size_bytes` | Schema version and bytes; terminal uses decimal units, one decimal. |
+| Store facts | `schema`, `size` | `store.schema_version`, `store.database_size_bytes` | Schema version and bytes. The terminal uses compact decimal byte units. |
 | Store group | - | `groups.store.data.schema_version`, `groups.store.data.database_size_bytes` | The same, as the `store` group. |
 | Overview peers | - | `groups.overview.data.peers[].peer_id`, `groups.overview.data.peers[].display_name`, `groups.overview.data.peers[].adapter_ref` | Registered peers. |
 | Overview sample | - | `groups.overview.data.sample_size`, `groups.overview.data.truncated`, `groups.overview.data.session_sample_size`, `groups.overview.data.session_sample_truncated` | Peers and sessions sampled. |
@@ -444,7 +447,7 @@ See [planning options](commands.md#diagnostics-and-observation).
 | Profiles | - | `profiles` | Profile cards, pools, rates and benchmarks. |
 | Config files | - | `config_files` | Config files consulted. |
 | Host | - | `host` | Version, CPU, RAM and GPU (GiB). |
-| Running | - | `running` | Running asks and the cap. |
+| Running | `RUN` | `running` | `used` running asks, the `cap`, and `mine`, the number attributed to the caller. The summary keeps `run` as the used/cap pair and gives the caller count in `run_mine`. The caller count is null when identity or load is unavailable. |
 | Peers | - | `peers` | Running asks and cap per peer. |
 | Alerts | - | `alerts` | Alerts with a command for each. |
 | Value pick | - | `pick` | Picked profile, or null. |

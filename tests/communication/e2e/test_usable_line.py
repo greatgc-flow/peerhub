@@ -27,7 +27,7 @@ def test_usable_line_cuts_at_a_profile_boundary_and_names_failures() -> None:
             dict(profile="ag.neon", n=30, usable=28, failed=2, open=1, usable_pct=28 / 30 * 100, input_per_usable=25_400),
             dict(profile="ag.neon", n=1, usable=0, failed=0, open=1, usable_pct=None, input_per_usable=None)]
     line = usable_line(rows, width=200, unicode=False, hours=24)
-    assert line == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k"
+    assert line == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25.4K"
     short = usable_line(rows, width=64, unicode=True, hours=24)
     assert short == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M · +1" and len(short) <= 64
     assert usable_line(rows[2:], width=80, unicode=True, hours=24) is None  # only an open ask: nothing finished
@@ -54,7 +54,7 @@ def test_usable_line_fits_or_steps_aside_and_expand_wraps_every_profile() -> Non
     assert usable_line(rows, width=40, unicode=False, hours=24) == "usable 24h (failed/asks, in/ok): +4"
     wrapped = usable_lines(rows, width=60, unicode=False, hours=24)
     assert len(wrapped) > 1 and all(len(line) <= 60 for line in wrapped)
-    assert all(any(f"seat{i} 90% 1/10 1k" in line for line in wrapped) for i in range(4))
+    assert all(any(f"seat{i} 90% 1/10 1K" in line for line in wrapped) for i in range(4))
 
 
 def test_monitor_usable_summary_fits_one_line() -> None:

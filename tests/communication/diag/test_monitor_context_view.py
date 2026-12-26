@@ -3,7 +3,7 @@ as an estimate with its age; nothing in the compact frame.
 
 #412 moved the context of a RECENT row: it is no longer joined from the SESSIONS sample by the view. The read model gives
 each recent ask its own `session` (the newest session of its stream, read in the activity statement), and the view shows
-`ctx 62k/1M 6%` on a cc row only; see test_monitor_recent_layout.py and test_monitor_recent_store.py.
+`ctx 62K/1M 6%` on a cc row only; see test_monitor_recent_layout.py and test_monitor_recent_store.py.
 """
 from __future__ import annotations
 
@@ -166,7 +166,7 @@ def test_a_measured_peer_context_is_unchanged(frame):
     peers[2].update(session={"generation": 0, "execution_mode": "fresh", "resumable": True},
                     context={"percent": 22.0, "state": "MEASURED", "occupancy_tokens": 45000})
     frame["selected_groups"] = ["peers"]
-    assert any("-> context: 45k (22%)" in line for line in expanded(frame))
+    assert any("-> context: 45K (22%)" in line for line in expanded(frame))
 
 
 # ---- end to end: a real store, the read model's ask row and session item, the --expand frame ------------------------
@@ -195,12 +195,12 @@ def test_a_real_cc_ask_shows_its_estimate_in_expand_from_the_store_to_the_frame(
     assert row["session"]["provider"] == "cc" and row["session"]["context"]["state"] == "ESTIMATED"
     lines = expanded(payload, width=160)
     ended = part(lines, "RECENT ", ("LEADS ",))
-    assert ended[0] == "RECENT 1 (0 running)" and "ctx 26k/1M 2% now" in ended[1]
+    assert ended[0] == "RECENT 1 (0 running)" and "ctx 25.8K/1M 2% now" in ended[1]
     assert any("ctx ..... 2% est, 3m ago" in line for line in part(lines, "-- SESSIONS [", ("-- ",)))
     assert any(line.startswith("b ctx ..... 2% est, 3m ago ") and line.endswith("| 25,848 of 1,000,000 tokens")
                for line in part(lines, "-- CONTEXT [", ("-- ",)))
     assert any(line.endswith("-> context: 2% est, 3m ago") for line in part(lines, "-- PEERS [", ("-- ",)))
     compact = render_grouped_frame(deepcopy(payload), view="plain", unicode=False, width=100)
-    assert "% est," not in compact and "ctx" not in compact and "62k" not in compact
+    assert "% est," not in compact and "ctx" not in compact and "62K" not in compact
     row_line = next(line for line in compact.splitlines() if line.startswith(" ok"))
-    assert "26k/2%" in row_line  # the compact RECENT row: tokens/percent of the stream's newest session
+    assert "25.8K/2%" in row_line  # the compact RECENT row: tokens/percent of the stream's newest session

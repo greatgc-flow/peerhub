@@ -107,7 +107,7 @@ def test_both_views_show_the_usable_line_under_recent() -> None:
         payload["_usable_rows"] = deepcopy(USABLE)
         lines = render_grouped_frame(payload, view="plain", unicode=False, width=120, expand=expand).splitlines()
         recent = next(index for index, line in enumerate(lines) if line.startswith("RECENT"))
-        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k", expand
+        assert lines[recent + 1] == "usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25.4K", expand
         assert not any(line.startswith("usable 24h") for line in
                        render_grouped_frame(deepcopy(make()), view="plain", unicode=False, width=120,
                                             expand=expand).splitlines())  # no rows, no line

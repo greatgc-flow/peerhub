@@ -3,6 +3,9 @@
 Line 1 shows the Claude Code model, effort and context, running asks, CPU, free RAM, and GPU load and VRAM.
 The command reads Claude Code's session JSON on stdin and uses the monitor's read-only store view.
 It discovers the store from the session folder. An explicit `peerhub --db DB statusline` takes precedence.
+`RUN 7 (mine 2)` means seven asks are running across the store and two are attributed to the session on
+stdin. When the session is unknown, the line shows the store and per-peer counts.
+Token counts use decimal `K`, `M`, `G` and `T`. RAM and VRAM use the same letters with binary units.
 
 Quota rows use the monitor's pool order, names, LEFT and PACE. Positive pace means the pool is spending faster
 than even burn. A fresh pool with low or exhausted reserve or a rest pace gets `!` and a bar with an even-burn tick.
@@ -26,13 +29,13 @@ Use `--glyphs auto|unicode|ascii` to control the glyphs.
 Invented values at `COLUMNS=80` and `COLUMNS=120`.
 
 ```text
-Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G
+Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G
 E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
 ! A-7D ███▍░░|░ 42% +40.00
 ```
 
 ```text
-Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G
+Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7 (mine 2) cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16G
 E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00
 ```
 

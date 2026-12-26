@@ -99,8 +99,8 @@ def test_only_newest_ask_uses_live_session_context(width, style, expand, peer):
     start = next(i for i, line in enumerate(lines) if " new " in line)
     prior = next(line for line in lines if " old " in line)
     current = "\n".join(lines[start:lines.index(prior)])
-    assert "71k" in current and monitor_legend.CONTEXT_ESTIMATE_LABEL in current
-    assert all(value not in prior for value in ("71k", "62k", "u3", "gen2", "now"))
+    assert "71K" in current and monitor_legend.CONTEXT_ESTIMATE_LABEL in current
+    assert all(value not in prior for value in ("71K", "62K", "u3", "gen2", "now"))
 
 
 @pytest.mark.parametrize("tty", [False, True])
