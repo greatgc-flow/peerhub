@@ -36,9 +36,12 @@ limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagn
    than `delivered`, `recovered_terminal`, `not_executed` and `blocked_uncertain`.
    Use the `workspace_changes` key (including unavailable evidence) to identify native results.
    In `ask.replay_receipt`, require native observation before adding the replay marker (`ask.py:1755-1773`).
+   When host-check retries run under one ask, merge all turns' observed paths, retain any moved HEAD
+   or partial flag, and require complete comparisons for every turn. Apply the advice and receipt
+   to a failed final turn even if it was `not_executed`. Each retained turn still has its own evidence.
 2. Classify once for advice and receipt. Order is `changed` when any path or a moved HEAD was seen,
    else `unknown`, else `none_seen`. Unknown covers missing, malformed, partial or incomplete comparison,
-   replay, missing HEAD and writable added roots. With `changed`, append ` (not everything was compared)`
+   replay, missing HEAD and writable added roots that resolve outside the resolved workspace. With `changed`, append ` (not everything was compared)`
    to the summary for incomplete coverage. `finish` adds `comparison_complete` (the saved value) to the
    immediate evidence. Only the new advice and receipt field read it. `partial` and `scope_breach` stay
    as they are. Git scans `-w` and misses ignored files and siblings (`workspace_changes.py:380-391`, `ask.py:1244-1255`).
@@ -52,7 +55,7 @@ limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagn
    line and stderr contract. Their `changed=0` still counts file entries when HEAD alone moved.
 5. Pass the computed state as an optional argument to `_receipt_bytes` for the row field `workspace`. Keep inspection and
    evidence references as today. Add the field to `_CORE_ROW_FIELDS` and reuse the 1,000-byte fallback
-   (`ask_receipts.py:15,46,103-167`, `batch.py:882`). Omit the field for delivered, read-only, API and unstarted rows. Add a smaller fallback only if the cap test requires it.
+   (`ask_receipts.py:15,46,103-167`, `batch.py:882`). Omit the field for delivered, read-only, API and entirely unstarted asks. Add a smaller fallback only if the cap test requires it.
 
 ### Exact advice
 
@@ -89,7 +92,8 @@ Keep **Low-quota advisory before dispatch** separate. A cached estimate cannot t
    Final-only advice was red in stubs. Own-ID `blocked_uncertain`, read-only, API, earlier-record and
    `not_executed` are controls by reading. The no-tool control was also run.
 2. Same file, `test_failed_writable_ask_comparison_coverage`: ignored file and sibling give scoped zero.
-   Unborn HEAD and added roots with zero give unknown. With paths or moved HEAD, changed takes priority even with added roots or incomplete coverage.
+   Unborn HEAD and added roots outside the workspace with zero give unknown. An inside root still allows scoped zero.
+   With paths or moved HEAD, changed takes priority even with outside roots or incomplete coverage.
    `test_workspace_summary_bounds_redacted_names` covers each summary surface and raw full JSON `files`.
    New assertions are red by reading. Old coverage behavior was seen in review probes.
 3. `test_compact_ask.py::test_workspace_receipt_preserves_scope_and_cap`: delivered unborn HEAD with
@@ -98,6 +102,9 @@ Keep **Low-quota advisory before dispatch** separate. A cached estimate cannot t
 4. `test_ask_refusal_output.py::test_failed_writable_replay_advice`: exact replay line is red by reading.
    No relaunch passed in fakes. The existing overlap control in `test_stall_evidence.py` passed.
    `test_cli_recovery.py::test_incomplete_explain_inspect_first` is red by reading. Build evidence, output, then docs.
+5. `test_ask_refusal_output.py::test_host_check_retry_workspace_evidence` covers prior edits followed by
+   timeout or an unstarted retry, a complete no-edit control, a missing comparison, and combined
+   paths and flags. The receipt and full JSON carry the same workspace assessment.
 
 ## Review resolution and open points
 

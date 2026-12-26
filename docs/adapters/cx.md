@@ -351,4 +351,5 @@ attempt, the exit code, timeouts, whether the job emptied, 4 KiB output tails an
 tasks changed. `status` is `pass`, `fail`, `skipped`, `refused` or `uncertain`; a delivered reply keeps exit 0 and
 anything but `pass` sets `inspect`. `--host-check-retries N` (0 to 3, default 0) resumes the same cx session with a
 failed check's sanitized output tail and checks again, within the first ask's total limit and quota gate, gated
-against the first launch `HEAD`.
+against the first launch `HEAD`. The final ask result combines workspace evidence across the original turn and its
+retries. If the last retry gives no reply or never starts, the workspace notice and receipt still reflect earlier turns.

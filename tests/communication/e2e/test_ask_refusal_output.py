@@ -99,14 +99,72 @@ def test_failed_api_ask_workspace_advice_control(monkeypatch, capsys):
     assert "workspace" not in json.loads(output.out)["rows"][0]
 
 
+SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outside the scan)"
+
+
+@pytest.mark.parametrize(("status", "trigger_changes", "retry_changes", "expected", "state"), [
+    pytest.param("uncertain", {"first.txt": "added"}, {}, "1 file ([redacted].txt)", "changed", id="edits-then-timeout"),
+    pytest.param("not_executed", {"first.txt": "added"}, None,
+                 "1 file ([redacted].txt) (not everything was compared)", "changed", id="edits-then-not-executed"),
+    pytest.param("uncertain", {}, {}, SCOPED_ZERO, "none_seen", id="no-edits-control"),
+    pytest.param("uncertain", None, {}, "unknown (comparison incomplete)", "unknown", id="uncompared-first-turn"),
+    pytest.param("uncertain", {"first.txt": "added", "last.txt": "added"}, {"last.txt": "modified"},
+                 "2 files ([redacted].txt, last.txt) (partial); HEAD moved (not everything was compared)",
+                 "changed", id="union-and-flags"),
+])
+def test_host_check_retry_workspace_evidence(monkeypatch, capsys, status, trigger_changes, retry_changes, expected, state):
+    union = bool(trigger_changes and retry_changes)
+    first = _failed_writable_result(status="delivered", certainty="TERMINAL", response="done", stream_id="stream",
+                                    request_id="first", timeout_policy={"total_seconds": 600},
+                                    host_check={"id": "pytest-node", "status": "fail", "base": "base", "attempts": []})
+    last = _failed_writable_result(status=status, reason="timeout" if status == "uncertain" else None)
+    for result, paths in ((first, trigger_changes), (last, retry_changes)):
+        if paths is None:
+            result.pop("workspace_changes")
+        else:
+            earlier_partial = union and result is first
+            evidence = dict(
+                workspace_changes.change_evidence(paths, partial=earlier_partial, head_changed=earlier_partial),
+                comparison_complete=not earlier_partial,
+            )
+            result["workspace_changes"] = workspace_changes.DisplayChangeEvidence(
+                evidence, {path: "[redacted].txt" if path == "first.txt" else path for path in paths},
+            )
+    if status == "not_executed":
+        last.update(certainty="NOT_STARTED", record_id=None)
+    argv = [*ARGV, "--writable", "--expect-paths", "*.txt", "--host-check", "pytest-node", "--host-check-retries", "1"]
+    line = f"changed: {expected}{INSPECT_WORKSPACE}"
+    for mode in ("--receipt-only", "--json"):
+        ask = Mock(side_effect=[first.copy(), last.copy()])
+        monkeypatch.setattr(ask_module, "ask", ask)
+        assert main([*argv, mode]) == 1
+        assert ask.call_count == 2
+        output = capsys.readouterr()
+        payload = json.loads(output.out)
+        if mode == "--receipt-only":
+            assert line in output.err.splitlines()
+            assert payload["rows"][0]["workspace"] == state
+        else:
+            assert line in payload["stderr"].splitlines()
+            changes = payload["workspace_changes"]
+            assert {item["path"]: item["change"] for item in changes["files"]} == {
+                **(trigger_changes or {}), **(retry_changes or {}),
+            }
+            assert changes["head_changed"] is union and changes["partial"] is union
+            assert changes["comparison_complete"] is (trigger_changes is not None and retry_changes is not None and not union)
+            assert set(changes) == {"status", "count", "files", "head_changed", "partial", "comparison_complete", "summary"}
+
+
 @pytest.mark.parametrize(("paths", "head_moved", "complete", "partial", "extra_root", "expected"), [
-    ({}, False, True, False, False, "none seen by Git in -w (ignored files and other folders are outside the scan)"),
-    ({}, False, False, False, False, "unknown (comparison incomplete)"),
-    ({}, False, None, True, False, "unknown (comparison incomplete)"),
-    ({}, False, True, False, True, "unknown (writable added roots outside the scan)"),
-    ({"partial.txt": "added"}, False, True, False, True, "1 file (partial.txt) (not everything was compared)"),
-    ({}, True, False, False, False, "HEAD moved (not everything was compared)"),
-    ({}, True, True, False, False, "HEAD moved"),
+    ({}, False, True, False, None, SCOPED_ZERO),
+    ({}, False, False, False, None, "unknown (comparison incomplete)"),
+    ({}, False, None, True, None, "unknown (comparison incomplete)"),
+    pytest.param({}, False, True, False, "docs/design", SCOPED_ZERO, id="inside-root"),
+    pytest.param({}, False, True, False, "docs/../tests", "unknown (writable added roots outside the scan)",
+                 id="outside-root-control"),
+    ({"partial.txt": "added"}, False, True, False, "tests", "1 file (partial.txt) (not everything was compared)"),
+    ({}, True, False, False, None, "HEAD moved (not everything was compared)"),
+    ({}, True, True, False, None, "HEAD moved"),
 ])
 def test_failed_writable_ask_comparison_coverage(monkeypatch, capsys, paths, head_moved, complete, partial,
                                                  extra_root, expected):
@@ -115,8 +173,8 @@ def test_failed_writable_ask_comparison_coverage(monkeypatch, capsys, paths, hea
         changes["comparison_complete"] = complete
     result = _failed_writable_result(workspace_changes=changes)
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
-    flags = ["--add-dir", "docs"] if extra_root else []
-    assert main([*ARGV, "--writable", "--receipt-only", *flags]) == 1
+    flags = ["--add-dir", extra_root] if extra_root else []
+    assert main([*ARGV, "-w", "docs", "--writable", "--receipt-only", *flags]) == 1
     output = capsys.readouterr()
     assert f"changed: {expected}{INSPECT_WORKSPACE}" in output.err.splitlines()
     state = "unknown" if expected.startswith("unknown") else "none_seen" if expected.startswith("none") else "changed"

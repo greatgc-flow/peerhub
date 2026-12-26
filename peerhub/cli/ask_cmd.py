@@ -200,7 +200,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
                       notice: Callable[[str], None]) -> dict[str, Any]:
     """#1213 T11: resume the same cx stream with a failed check's sanitized output, up to --host-check-retries times.
     Each retry shares the first ask's total limit, passes the quota gate again and is gated against the first launch
-    HEAD. The last ask's result is returned with every attempt and the retried request IDs."""
+    HEAD. Return the last turn's result with all host-check attempts and workspace evidence."""
     from peerhub.extensions.adapters import host_check as host_checks
 
     first = _record(result.get("host_check"))
@@ -211,6 +211,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     total: object = policy.get("total_seconds") if policy is not None else None
     started = float(getattr(args, "ask_started_at", time.monotonic()))
     retried: list[dict[str, Any]] = []
+    comparisons: list[dict[str, Any]] = []
     stop: str | None = None
     current = result
     for _ in range(int(args.host_check_retries)):
@@ -231,6 +232,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
             stop = "quota" if isinstance(exc, QuotaBlockedError) else str(reason) if reason else type(exc).__name__
             break
         retried.append({"request_id": current.get("request_id"), "status": check.get("status")})
+        comparisons.append(_record(current.get("workspace_changes")) or {})
         current = following
         followed = _record(current.get("host_check"))
         if followed is not None:
@@ -240,10 +242,31 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     check["attempts"] = attempts
     if retried:
         check["retried_requests"] = retried
+        comparisons.append(_record(final.get("workspace_changes")) or {})
+        final["workspace_changes"] = _merge_workspace_comparisons(comparisons)
     if stop is not None:
         check["retry_skipped"] = stop
     final["host_check"] = check
     return final
+
+
+def _merge_workspace_comparisons(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
+    from peerhub.extensions.workspace_changes import DisplayChangeEvidence
+
+    observed = [evidence for evidence in comparisons if evidence.get("status") == "observed"]
+    if not observed:
+        return {"status": "unavailable"}
+    files = {item["path"]: item for evidence in observed for item in evidence["files"]}
+    display_paths = {path: name for evidence in observed if isinstance(evidence, DisplayChangeEvidence)
+                     for path, name in evidence.display_paths.items()}
+    # A truncated turn's full count still bounds the union from below.
+    count = max(len(files), *(evidence["count"] for evidence in observed))
+    merged = dict(status="observed", count=count, files=[files[path] for path in sorted(files)],
+                  head_changed=any(evidence["head_changed"] for evidence in observed),
+                  partial=any(evidence["partial"] for evidence in observed),
+                  comparison_complete=(len(observed) == len(comparisons)
+                                       and all(evidence.get("comparison_complete") is True for evidence in observed)))
+    return DisplayChangeEvidence(merged, display_paths)
 
 
 def report_ask_parse_error(exc: SystemExit) -> int:
@@ -1227,13 +1250,18 @@ def run_ask(args: argparse.Namespace) -> int:
 
     workspace_state = None
     changes = _record(result.get("workspace_changes"))
-    if (args.writable and "workspace_changes" in result and result.get("record_id")
-            and result["record_id"] == result.get("requested_record_id") and result.get("certainty") != "NOT_STARTED"
-            and result.get("status") not in ("delivered", "recovered_terminal", "not_executed", "blocked_uncertain")):
+    own_turn_ran = (result.get("record_id") and result["record_id"] == result.get("requested_record_id")
+                    and result.get("certainty") != "NOT_STARTED"
+                    and result.get("status") not in ("not_executed", "blocked_uncertain"))
+    retried = (_record(result.get("host_check")) or {}).get("retried_requests")
+    if (args.writable and "workspace_changes" in result and (own_turn_ran or retried)
+            and result.get("status") not in ("delivered", "recovered_terminal")):
         observed = changes if changes and changes.get("status") == "observed" else {}
         count = observed.get("count")
         head_moved = observed.get("head_changed") is True
-        incomplete_coverage = ("writable added roots outside the scan" if args.add_dir else
+        scan_root = workspace.resolve()
+        outside_roots = any(not Path(root).resolve().is_relative_to(scan_root) for root in args.add_dir or ())
+        incomplete_coverage = ("writable added roots outside the scan" if outside_roots else
                                "comparison incomplete" if observed.get("comparison_complete") is not True else None)
         workspace_state = "unknown"
         if (type(count) is int and count > 0) or head_moved:

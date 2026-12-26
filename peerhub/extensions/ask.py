@@ -1372,10 +1372,9 @@ class _WorkspaceEvidence:
                 return unknown
             self._note("workspace_comparison_v1", before_at_s=self.before_at_s, after_at_s=after_at_s, **comparison)
             evidence = workspace_changes.changes(self.before, after)
-            display_files = [dict(item, path=self._display_path(item["path"])) for item in evidence["files"]]
-            evidence.update(comparison_complete=comparison["comparison_complete"],
-                            summary=workspace_changes.summary(dict(evidence, files=display_files)))
-            return evidence
+            evidence["comparison_complete"] = comparison["comparison_complete"]
+            display_paths = {item["path"]: self._display_path(item["path"]) for item in evidence["files"]}
+            return workspace_changes.DisplayChangeEvidence(evidence, display_paths)
         except (OSError, RuntimeError, sqlite3.Error, InvocationMarkerError):
             return unknown
 

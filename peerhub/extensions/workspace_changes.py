@@ -852,6 +852,16 @@ def change_evidence(changed: Mapping[str, str], *, head_changed: bool = False, p
     return result
 
 
+class DisplayChangeEvidence(dict[str, Any]):
+    """Keep sanitized display names available for retries without adding them to JSON."""
+
+    def __init__(self, evidence: dict[str, Any], display_paths: dict[str, str]) -> None:
+        super().__init__(evidence)
+        self.display_paths = display_paths
+        self["summary"] = summary(dict(self, files=[{"path": display_paths[item["path"]]}
+                                                   for item in self["files"] if item["path"] in display_paths]))
+
+
 def comparison(workspace: str | Path, before: Snapshot, after: Snapshot,
                redact: Callable[[str], str]) -> dict[str, Any]:
     """Bound persisted evidence independently of the immediate ask display."""
