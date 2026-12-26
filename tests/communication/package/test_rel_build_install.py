@@ -101,6 +101,12 @@ def test_installed_probe_command(installed, outside, args, code, messages):
     assert result.returncode == code, (result.stdout, result.stderr)
     output = result.stdout if code == 1 else result.stderr
     assert all(message in output for message in messages), output
+    if code == 1:
+        machine = pkg_env.run([*cmd, "--json"], cwd=outside, env=env)
+        assert machine.returncode == code, machine.stderr
+        assert json.loads(machine.stdout) == {"checks": [
+            {"name": "ag.read_only_tools", "status": "FAIL", "evidence": "cannot fingerprint agy", "saved": False},
+        ]}
     assert not list(outside.glob("unused.db*"))
 
 

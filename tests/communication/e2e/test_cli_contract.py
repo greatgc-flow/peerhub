@@ -947,6 +947,22 @@ def _probe_option_effects(e):
 EFFECT.update(dict.fromkeys(("probe --live", "probe --only", "probe --ag-workspace"), _probe_option_effects))
 
 
+def _probe_json_effect(e):
+    from peerhub.extensions import launch_probe
+
+    db = e.tmp / "unused.db"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(launch_probe.PROBES, "cc.restricted", lambda _: "observed restrictions")
+        patch.setattr(launch_probe, "_record", lambda *args, **kwargs: True)
+        assert e.j(db, "probe", "--live", "--only", "cc.restricted") == {
+            "checks": [{"name": "cc.restricted", "status": "PASS", "evidence": "observed restrictions", "saved": True}],
+        }
+    assert not db.exists()
+
+
+EFFECT["probe --json"] = _probe_json_effect
+
+
 def _statusline_effect(e, key):
     from peerhub.cli import statusline_cmd, statusline_install
 

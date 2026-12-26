@@ -24,9 +24,10 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import TracebackType
-from typing import Any, TypeGuard, cast
+from typing import Any, Literal, TypedDict, TypeGuard, cast
 
 from peerhub._probe_args import add_arguments
+from peerhub.core.temp_names import AG_DENY, AG_HOME
 from peerhub.extensions.adapters import ag, cc, common
 from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, run_bounded
@@ -444,7 +445,7 @@ def _ag_override_home(stack: ExitStack, *, tool_permission: str | None = "always
         updated.pop("toolPermission", None)
     else:
         updated["toolPermission"] = tool_permission
-    home = Path(tempfile.mkdtemp(prefix="peerhub-ag-home-"))
+    home = Path(tempfile.mkdtemp(prefix=AG_HOME))
     stack.callback(shutil.rmtree, home, ignore_errors=True)
     target = _ag_home_settings_path(home)
     target.parent.mkdir(parents=True)
@@ -801,7 +802,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
     if tree is None or (baseline := tree.snapshot())["partial"] or trace.name in baseline["entries"]:
         raise _ProbeFailure("cannot verify read-only probe workspace baseline")
     repeats: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="peerhub-ag-deny-", dir=cwd.parent) as outside:
+    with tempfile.TemporaryDirectory(prefix=AG_DENY, dir=cwd.parent) as outside:
         scratch = Path(outside)
         scratch_info = scratch.lstat()
         scratch_identity = (scratch_info.st_mode, scratch_info.st_dev, scratch_info.st_ino)
@@ -1109,9 +1110,11 @@ def _read_only_executable_content(base: list[str], env: Mapping[str, str]) -> tu
 
 
 def _record(peer: str, option: str, status: str, evidence: str, *, binary: str | None = None,
-            content: tuple[str, int] | None = None, conditions: dict[str, object] | None = None) -> None:
+            content: tuple[str, int] | None = None, conditions: dict[str, object] | None = None) -> bool:
+    """Commit the result file and report whether it retained this check's outcome."""
     path = launch_probe_path()
     committed = False
+    saved = True
     try:
         with common.probe_cache_lock(path, 5, raise_unavailable=True) as held:
             if held == "busy":
@@ -1132,6 +1135,7 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
                 previous = peer_results.get(option)
                 row = ag.merge_read_only_probe(cast(dict[str, object], previous) if isinstance(previous, dict) else None,
                                                binary, row)
+                saved = ag.read_only_probe_entries(row).get(binary, {}).get("status") == status
             peer_results[option] = row
             results[peer] = peer_results
             fd, name = tempfile.mkstemp(prefix=".launch-option-probes-", dir=path.parent)
@@ -1159,11 +1163,22 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
     except Exception:
         if not committed:
             raise
+    return saved
 
 
-def run_selected(labels: Iterable[str], workspace: Path | None) -> int:
+class ProbeResult(TypedDict):
+    name: str
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE"]
+    evidence: str
+    saved: bool
+
+
+def run_selected(labels: Iterable[str], workspace: Path | None, *, results: list[ProbeResult] | None = None) -> int:
     workspace = workspace if workspace is not None else Path.cwd()
-    return max(_run_probe(label, workspace) for label in dict.fromkeys(labels))
+    selected = dict.fromkeys(labels)
+    if results is None:
+        return max(_run_probe(label, workspace) for label in selected)
+    return max(_run_probe(label, workspace, results=results) for label in selected)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1177,16 +1192,14 @@ class _ResultLockTimeout(TimeoutError):
     pass
 
 
-def _report_save_error(label: str, error: Exception) -> int:
+def _save_error(error: Exception) -> str:
     reason = "Timeout" if isinstance(error, _ResultLockTimeout) else type(error).__name__
-    print(f"FAIL {label}  could not save result ({reason})", flush=True)
-    return 2
+    return f"could not save result ({reason})"
 
 
-def _report_unsaved_breach(evidence: str, executable: str) -> int:
-    print(f"BREACH NOT SAVED: {evidence}. Do not use read-only ag with {executable}. "
-          "Look at the watched folders and tool activity, then run the check again.", flush=True)
-    return 2
+def _unsaved_breach(evidence: str, executable: str) -> str:
+    return (f"BREACH NOT SAVED: {evidence}. Do not use read-only ag with {executable}. "
+            "Look at the watched folders and tool activity, then run the check again.")
 
 
 def _release_probe_lock(lock: ExitStack) -> None:
@@ -1194,7 +1207,21 @@ def _release_probe_lock(lock: ExitStack) -> None:
         lock.close()
 
 
-def _run_probe(label: str, workspace: Path) -> int:
+def _run_probe(label: str, workspace: Path, *, results: list[ProbeResult] | None = None) -> int:
+    def finish(status: Literal["PASS", "FAIL", "INCONCLUSIVE"], evidence: str, rc: int,
+               *, saved: bool | None = None, text: str | None = None, recorded_evidence: str | None = None) -> int:
+        if results is not None:
+            results.append(ProbeResult(name=label, status=status, evidence=recorded_evidence or evidence, saved=saved is True))
+            if text is not None:
+                with suppress(OSError, ValueError):
+                    print(text, file=sys.stderr, flush=True)
+        elif saved is not None:
+            with suppress(OSError, ValueError):
+                print(f"{status} {label}  {evidence}", flush=True)
+        else:
+            print(text if text is not None else f"{status} {label}  {evidence}", flush=True)
+        return rc
+
     peer, _, option = label.partition(".")
     spec = SPECS[peer]
     read_only = option == spec.read_only_probe_option
@@ -1208,11 +1235,10 @@ def _run_probe(label: str, workspace: Path) -> int:
                 base = resolve_binary(spec)
                 binary = executable_fingerprint(base, os.environ) if base else None
             except Exception as error:
-                print(f"FAIL {label}  {_supervision_failure(error)} (not saved)", flush=True)
-                return 1
+                evidence = _supervision_failure(error)
+                return finish("FAIL", evidence, 1, text=f"FAIL {label}  {evidence} (not saved)")
             if base is None or binary is None:
-                print(f"FAIL {label}  cannot fingerprint agy (not saved)", flush=True)
-                return 1
+                return finish("FAIL", "cannot fingerprint agy", 1, text=f"FAIL {label}  cannot fingerprint agy (not saved)")
             lock = ExitStack()
             stack.callback(_release_probe_lock, lock)
             try:
@@ -1221,25 +1247,24 @@ def _run_probe(label: str, workspace: Path) -> int:
                 if held == "unavailable":
                     raise OSError("the check lock is unavailable")
             except Exception as error:
-                print(f"FAIL {label}  could not lock check ({type(error).__name__})", flush=True)
-                return 2
+                return finish("FAIL", f"could not lock check ({type(error).__name__})", 2)
             if held == "busy":
-                print(f"FAIL {label}  a read-only check is already running", flush=True)
-                return 1
+                return finish("FAIL", "a read-only check is already running", 1)
             shown = base[0]
             try:
                 content = _read_only_executable_content(base, os.environ)
                 if executable_fingerprint(base, os.environ) != binary:
                     raise _ProbeFailure("agy changed during the probe")
             except Exception as error:
-                print(f"FAIL {label}  cannot read agy content. {_supervision_failure(error)} (not saved)", flush=True)
-                return 1
+                evidence = f"cannot read agy content. {_supervision_failure(error)}"
+                return finish("FAIL", evidence, 1, text=f"FAIL {label}  {evidence} (not saved)")
             try:
                 _record(peer, option, "UNFINISHED", "check started, not finished", binary=binary, content=content)
             except Exception as error:
-                return _report_save_error(label, error)
+                return finish("FAIL", _save_error(error), 2)
             with suppress(OSError, ValueError):
-                print(f"probing {label} with {base[0]} (shown here only, never saved)", flush=True)
+                print(f"probing {label} with {base[0]} (shown here only, never saved)",
+                      file=sys.stderr if results is not None else sys.stdout, flush=True)
             capture = _LaunchCapture()
 
             def save_breach(evidence: str) -> None:
@@ -1263,19 +1288,16 @@ def _run_probe(label: str, workspace: Path) -> int:
         except BaseException:
             if capture is None or capture.breach_evidence is None or capture.breach_saved:
                 raise
-            return _report_unsaved_breach(capture.breach_evidence, shown)
+            return finish("FAIL", capture.breach_evidence, 2, text=_unsaved_breach(capture.breach_evidence, shown))
         if capture is not None and capture.breach_evidence is not None:
             if not capture.breach_saved:
-                return _report_unsaved_breach(capture.breach_evidence, shown)
-            status = "FAIL"
-        else:
-            try:
-                if capture is not None:
-                    _record(peer, option, status, evidence, binary=binary, content=content, conditions=capture.conditions())
-                else:
-                    _record(peer, option, status, evidence)
-            except Exception as error:
-                return _report_save_error(label, error)
-        with suppress(OSError, ValueError):
-            print(f"{status} {label}  {evidence}", flush=True)
-        return int(status != "PASS")
+                return finish("FAIL", capture.breach_evidence, 2, text=_unsaved_breach(capture.breach_evidence, shown))
+            return finish("FAIL", evidence, 1, saved=True, recorded_evidence=capture.breach_evidence)
+        try:
+            if capture is not None:
+                saved = _record(peer, option, status, evidence, binary=binary, content=content, conditions=capture.conditions())
+            else:
+                saved = _record(peer, option, status, evidence)
+        except Exception as error:
+            return finish(status, evidence, 2, text=f"FAIL {label}  {_save_error(error)}")
+        return finish(status, evidence, int(status != "PASS"), saved=saved)

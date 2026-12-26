@@ -11,7 +11,6 @@ WORKSPACE_OPTIONS = ("-w", "--workspace")
 
 
 class ArgumentParser(argparse.ArgumentParser):
-    supports_json: bool = True
     _chosen: ArgumentParser | None = None  # the subcommand this parse chose
     _parent: ArgumentParser | None = None  # the parser that chose this one
 
@@ -91,11 +90,10 @@ def command_parser(prog: str) -> tuple[ArgumentParser, Subparsers]:
 
 def configure_command_options(parser: ArgumentParser, prog: str) -> None:
     def configure_options(node: argparse.ArgumentParser) -> None:
-        if not isinstance(node, ArgumentParser) or node.supports_json:
-            if "--json" not in node._option_string_actions:
-                node.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-            node._option_string_actions["--json"].default = argparse.SUPPRESS
-            node._option_string_actions["--json"].help = "Machine-readable JSON output"  # one text for every --json (#401)
+        if "--json" not in node._option_string_actions:
+            node.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        node._option_string_actions["--json"].default = argparse.SUPPRESS
+        node._option_string_actions["--json"].help = "Machine-readable JSON output"  # one text for every --json (#401)
         for action in node._actions:
             if action.dest == "record_id" and node.prog == f"{prog} show ask":
                 action.help = "ID of the retained ask prompt"

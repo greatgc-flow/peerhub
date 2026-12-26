@@ -97,6 +97,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unrelated` | 0 | A queued follow-up holds: its anchor is not an ancestor of the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
+| `probe_unavailable` | 5 | PeerHub could not load its launch probe extension. No provider CLI was started. | `peerhub probe --live --only ag.read_only_tools` (Retry the read-only ag check. For a different check, use its name from peerhub probe --help.) | A prior saved result does not tell you whether the requested check would pass now. |
 | `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Changing the observed version or card evidence without a fresh check. |
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `prompt_appended_unreserved` | 0 | A claimed follow-up batch holds: its prompt was stored but no invocation was reserved. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -665,6 +666,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   2. `peerhub followup cancel QUEUE_ID --expected-revision N`: Cancel the held entry at its shown revision, then queue its text as a new follow-up behind the newest turn (Prerequisites: N is the revision followup show reports; read the newest turn first.)
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
+
+#### `probe_unavailable`
+
+- **Exit Code**: 5
+- **Meaning**: PeerHub could not load its launch probe extension. No provider CLI was started.
+- **Why**: The extensions may be disabled, or the PeerHub installation may be incomplete.
+- **Safe Recovery Actions**:
+  1. `peerhub probe --live --only ag.read_only_tools`: Retry the read-only ag check. For a different check, use its name from peerhub probe --help. (Prerequisites: Restore a PeerHub installation with extensions enabled. The check can use provider quota.)
+- **Avoid**: A prior saved result does not tell you whether the requested check would pass now.
+- **Documentation**: [docs/commands.md#launch-option-checks](commands.md#launch-option-checks)
 
 #### `profile_check_failed`
 

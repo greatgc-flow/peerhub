@@ -103,6 +103,110 @@ def test_probe_is_unavailable_only_on_dispatch_with_extensions_disabled():
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 5 and "[probe_unavailable]" in run.stderr
     assert "LOADED_EXTENSIONS:[]" in run.stderr and "Traceback" not in run.stderr
+    machine_run = subprocess.run([*command, "--live", "--only", "cc.restricted", "--json"],
+                                 capture_output=True, text=True, timeout=30)
+    assert machine_run.returncode == 5
+    assert json.loads(machine_run.stdout) == {
+        "checks": [{"name": "cc.restricted", "status": "FAIL",
+                    "evidence": "the launch probe extension is unavailable", "saved": False}],
+        "error": {"code": "probe_unavailable", "message": "the launch probe extension is unavailable"},
+    }
+    assert "peerhub explain probe_unavailable" in machine_run.stderr
+
+
+@pytest.mark.parametrize("save_result", [True, False])
+def test_probe_json_reports_checks_and_preserves_exit_codes(tmp_path, monkeypatch, capsys, save_result):
+    from peerhub.cli import main
+
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+    monkeypatch.setattr(probe, "launch_probe_path", lambda: tmp_path / "probe.json")
+    monkeypatch.setitem(probe.PROBES, "cc.restricted", lambda _: "observed restrictions")
+
+    def denied(_):
+        raise probe._ProbeFailure("expected evidence was missing")
+
+    monkeypatch.setitem(probe.PROBES, "cc.no_write_tools", denied)
+    monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", denied)
+
+    def record(_peer, option, status, _evidence, **_kwargs):
+        if not save_result and option == "restricted" and status == "PASS":
+            raise PermissionError
+        return True
+
+    monkeypatch.setattr(probe, "_record", record)
+    args = ["probe", "--live", "--only", "cc.restricted", "--only", "cc.no_write_tools",
+            "--only", "ag.read_only_tools", "--only", "cc.restricted", "--ag-workspace", str(tmp_path)]
+    rc = main([*args, "--json"])
+    assert rc == (1 if save_result else 2)
+    captured = capsys.readouterr()
+    assert "probing ag.read_only_tools" in captured.err
+    assert json.loads(captured.out) == {"checks": [
+        {"name": "cc.restricted", "status": "PASS", "evidence": "observed restrictions", "saved": save_result},
+        {"name": "cc.no_write_tools", "status": "FAIL", "evidence": "expected evidence was missing", "saved": True},
+        {"name": "ag.read_only_tools", "status": "INCONCLUSIVE", "evidence": "expected evidence was missing",
+         "saved": True},
+    ]}
+    assert main(args) == rc
+    text = capsys.readouterr()
+    first = ("PASS cc.restricted  observed restrictions" if save_result else
+             "FAIL cc.restricted  could not save result (PermissionError)")
+    assert text.out.splitlines() == [
+        first, "FAIL cc.no_write_tools  expected evidence was missing",
+        f"probing ag.read_only_tools with {executable} (shown here only, never saved)",
+        "INCONCLUSIVE ag.read_only_tools  expected evidence was missing",
+    ]
+    assert not text.err
+
+
+def test_probe_json_reports_persisted_breach_when_cleanup_fails(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import main
+
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+
+    def breach(_):
+        capture = probe._READ_ONLY_CAPTURE.get()
+        assert capture is not None
+        try:
+            capture.breach("changed a watched folder")
+        except probe._ProbeFailure as error:
+            raise PermissionError("fixture cleanup failed") from error
+
+    monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", breach)
+    assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"checks": [
+        {"name": "ag.read_only_tools", "status": "FAIL", "evidence": "changed a watched folder", "saved": True},
+    ]}
+
+
+def test_probe_json_reports_inconclusive_result_retained_behind_breach(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import main
+
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+    base = [str(executable)]
+    binary = probe.executable_fingerprint(base, probe.os.environ)
+    assert binary is not None
+    content = probe._read_only_executable_content(base, probe.os.environ)
+    probe._record("ag", "read_only_tools", "FAIL", "previous breach", binary=binary, content=content)
+
+    def inconclusive(_):
+        raise probe._ProbeFailure("expected evidence was missing")
+
+    monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", inconclusive)
+    assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"checks": [
+        {"name": "ag.read_only_tools", "status": "INCONCLUSIVE", "evidence": "expected evidence was missing",
+         "saved": False},
+    ]}
+    row = profiles.read_launch_probe_results()["ag"]["read_only_tools"]
+    assert probe.ag.read_only_probe_entries(row)[binary]["evidence"] == "previous breach"
 
 
 def _capture_probe_turns(tmp_path, monkeypatch):

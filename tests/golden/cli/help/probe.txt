@@ -1,4 +1,4 @@
-usage: peerhub probe [-h] --live --only PEER.OPTION [--ag-workspace AG_WORKSPACE]
+usage: peerhub probe [-h] --live --only PEER.OPTION [--ag-workspace AG_WORKSPACE] [--json]
 
 options:
   -h, --help            show this help message and exit
@@ -10,3 +10,4 @@ options:
                         ag.read_only_tools
   --ag-workspace AG_WORKSPACE
                         trusted parent for disposable ag workspaces (default: current directory)
+  --json                Machine-readable JSON output

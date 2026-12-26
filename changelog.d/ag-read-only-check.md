@@ -3,3 +3,4 @@
 - The external write check requests the exact command and saves a detected breach immediately.
 - Interrupting a check leaves it unfinished if the process tree is confirmed ended, both watched folders are unchanged and there is no breach evidence.
 - Loading CLI help and running core commands works with extensions disabled. `peerhub probe` reports when its extension is unavailable.
+- `peerhub probe --json` reports each check's status, evidence, and save state, with progress on stderr.
