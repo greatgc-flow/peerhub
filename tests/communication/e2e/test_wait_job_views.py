@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from peerhub._reply_completeness import reply_evidence
-from peerhub.cli import batch_cmd
+from peerhub.cli import batch_cmd, job_views
 from peerhub.cli.app import main
 from peerhub.core.migrations import get_migration_registry
 from peerhub.core.models import json_digest
@@ -176,6 +176,42 @@ def test_show_requires_reply_proof(monkeypatch, capsys, has_reply, acked):
     output = capsys.readouterr()
     assert "Provider stdout contained a line outside the JSON event stream." in output.out
     assert "complete answer" not in output.out + output.err
+
+
+def test_held_prompt_latest_attempt_seeks_by_record_id(monkeypatch):
+    db, trace = _seed_show(monkeypatch, verified=False, has_reply=False, acked=0)
+    with closing(ask.open_ask_snapshot(db)) as conn:
+        conn.execute("PRAGMA query_only=OFF")
+        for ddl in bridge_schema._DDL:
+            if ddl.startswith("CREATE INDEX ") and " ON bridge_deliveries(" in ddl:
+                conn.execute(ddl)
+        conn.executemany(
+            "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
+            "attempt,certainty,claim_generation) VALUES (?,?,'s','cx',?,?,1,'NOT_STARTED',1)",
+            ((f"delivery-{seq}", seq, f"prompt-{seq}", seq) for seq in range(4, 4096)),
+        )
+        conn.commit()
+        conn.execute("PRAGMA query_only=ON")
+        trace.clear()
+        row, _ = job_views._verified_response(conn, PROMPT, "g1", aliases=False, held_prompt=True)
+        assert row is not None
+        (query,) = (sql for sql in trace if "FROM bridge_deliveries latest" in sql)
+        plan = [step[3] for step in conn.execute("EXPLAIN QUERY PLAN " + query)]
+        assert any("SEARCH latest" in step and "idx_bd_record_peer_attempt (record_id=?)" in step
+                   for step in plan), plan
+
+
+@pytest.mark.parametrize("finding_fields,sentence", [
+    ({"response": "synthetic reply"}, "Reply text was found and withheld."),
+    ({"empty_response": True}, "No reply text was found."),
+], ids=["found", "absent"])
+def test_result_reports_stored_reply_text_finding(monkeypatch, capsys, finding_fields, sentence):
+    terminal = dict(reply_evidence(terminal=True, answer_loss=True), **finding_fields)
+    db, _ = _seed_show(monkeypatch, verified=False, has_reply=False, acked=0, result_json=json.dumps(terminal))
+    assert _result(db, PROMPT) == 3
+    output = capsys.readouterr()
+    assert sentence in output.out
+    assert "synthetic reply" not in output.out + output.err
 
 
 @pytest.mark.parametrize("terminal_fields,issue", [

@@ -195,8 +195,9 @@ def _verified_response(
     eligibility = _eligible_held_prompt_sql() if held_prompt else "" if aliases else f"AND d.acked=1 AND {proof}='complete' "
     delivery_join = (
         # Restrict the candidate before checking held eligibility or caller ownership.
+        # Unary + keeps the stream check while making it ineligible for index selection.
         "d.delivery_id=(SELECT latest.delivery_id FROM bridge_deliveries latest "
-        "WHERE latest.record_id=p.record_id AND latest.stream_id=p.stream_id "
+        "WHERE latest.record_id=p.record_id AND +latest.stream_id=p.stream_id "
         "ORDER BY latest.seq DESC, latest.delivery_id DESC LIMIT 1) "
         if held_prompt else "d.record_id=p.record_id AND d.stream_id=p.stream_id "
     )
