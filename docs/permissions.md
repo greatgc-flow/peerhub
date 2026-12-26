@@ -426,7 +426,7 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   --host-check ID` then runs one after the turn, on the host, as the user at Low integrity in a contained job. That
   check runs peer-written test code outside the Codex sandbox, with the user's read access and network. See
   [host checks](adapters/cx.md#host-checks) for the gates and evidence.
-- **Execpolicy rules:** cx asks (`exec` and `exec resume`), `model_ping` and `cli_option_probe` pass `--ignore-rules`, so user and
+- **Execpolicy rules:** cx asks (`exec` and `exec resume`), `model_ping` and `peerhub probe` pass `--ignore-rules`, so user and
   project `.rules` files (such as `~/.codex/rules/default.rules`) never load. A Codex `allow` rule would otherwise
   run the matching command outside the sandbox without asking (#978). A cx lane cannot rely on a rule to permit
   pytest or any other command; it gets only what the sandbox allows. Quota, account, catalog, update and Windows
@@ -658,7 +658,7 @@ the workspace and to external scratch in plan mode. For read-only asks PeerHub g
 ignores the default deny it also requests. A saved PASS under the current policy covers every byte-identical
 copy. If the installed bytes have no PASS, eligible passing evidence for other bytes can admit an
 unconfirmed ask. A saved breach or unfinished check blocks the affected bytes. The refusal names the executable
-PeerHub resolved. Run `python -m tools.cli_option_probe --live --only ag.read_only_tools` to check and record the
+PeerHub resolved. Run `peerhub probe --live --only ag.read_only_tools` to check and record the
 result, and see the [procedure and risks](adapters/ag.md#read-only-probe-pass).
 PeerHub emits only the permission actions agy 1.5.32 accepts (`command`, `read_file`, `write_file`, `read_url`); agy
 ignores others as unknown, and it declares no list, grep or glob tool, so listing and search use the granted `rg`

@@ -251,7 +251,7 @@ from older policies are evicted first, followed by the oldest passing evidence. 
 2. If you meant to use an agy that already has a PASS, put its directory first on `PATH` for that session and retry.
 3. Otherwise probe the agy the refusal names, from a shell with the same `PATH`: confirm that
    `Get-Command agy -All` lists that path first among the `agy.exe` entries, then run
-   `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The probe prints the
+   `peerhub probe --live --only ag.read_only_tools`. The probe prints the
    executable it tests before its result. It spends quota and needs approval. It saves `UNFINISHED` before launch
    and immediately saves `FAIL` if it observes or cannot exclude a breach. Ctrl-C during a model turn leaves
    `UNFINISHED` when the process tree is confirmed ended, both watched folders are unchanged and no breach was

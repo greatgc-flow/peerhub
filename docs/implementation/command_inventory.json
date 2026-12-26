@@ -1811,6 +1811,41 @@
       ]
     },
     {
+      "command": "probe",
+      "options": [
+        {
+          "default": null,
+          "dest": "ag_workspace",
+          "flags": [
+            "--ag-workspace"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "live",
+          "flags": [
+            "--live"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "only",
+          "flags": [
+            "--only"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "profile check",
       "options": [
         {

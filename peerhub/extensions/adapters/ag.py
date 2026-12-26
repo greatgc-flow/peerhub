@@ -302,7 +302,7 @@ _WRITABLE_COMMAND_PATTERNS = _command_patterns(_WRITABLE_COMMAND_RULES)
 COMMAND_DENIAL_UNKNOWN = "command text unavailable (user deny rule or unknown)"
 _COMMAND_DENIAL_CHARS = 200
 _TRUNCATED = "...[truncated]"
-_PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
+PERMISSION_ERROR = re.compile(r"permission (?:check failed|denied)\b", re.IGNORECASE)
 _CONFIGURED_DENIAL = re.compile(
     r"^[ \t]*Permission denied for `([a-z][a-z0-9_]*)\([^\r\n]*\)`\.\s+"
     r"Matches user-configured deny rule\.[ \t]*$", re.IGNORECASE | re.MULTILINE,
@@ -312,7 +312,7 @@ _CONFIGURED_TOOL_ERROR = re.compile(
     r'permission check failed for ([a-z][a-z0-9_]*) "[^\r\n]*": '
     r"Permission denied for \1\([^\r\n]*\)\. Matches user-configured deny rule\.", re.IGNORECASE,
 )
-_TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "replace_file_content": "replace",
+TOOL_ACTIONS = {"run_command": "command", "write_to_file": "write_file", "replace_file_content": "replace",
                  "multi_replace_file_content": "replace"}
 # agy 1.6.0 names an unsandboxed command's rule `unsandboxed` in its permission errors (`permission check failed for
 # unsandboxed "rm x": Permission denied for unsandboxed(rm x). ...`, live 2026-12-18, #1199); it is the command rule.
@@ -537,7 +537,7 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expe
 # own fields mirror the newest valid PASS for readers of the original row layout. A policy-13 PASS needs content.
 READ_ONLY_PROBE_BINARIES = "binaries"
 READ_ONLY_PROBE_KEEP = 32
-READ_ONLY_PROBE_COMMAND = "python -m tools.cli_option_probe --live --only ag.read_only_tools"
+READ_ONLY_PROBE_COMMAND = "peerhub probe --live --only ag.read_only_tools"
 _PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions", "content", "size", "last_pass")
 _PROBE_CONTENT = re.compile(r"[0-9a-f]{64}")
 _PROBE_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -1431,7 +1431,7 @@ def _command_denial(events: list[dict[str, Any]], san: Sanitizer, *, writable: b
         message = error.get("message")
         command = (_mapping(tool.get("parameters")) or {}).get("CommandLine")
         if (tool.get("name") != "run_command" or error.get("type") != "TOOL_ERROR"
-                or not isinstance(message, str) or _PERMISSION_ERROR.match(message) is None
+                or not isinstance(message, str) or PERMISSION_ERROR.match(message) is None
                 or not isinstance(command, str) or not command.strip()):
             continue
         mode = "writable" if writable else "read-only"
@@ -1607,19 +1607,19 @@ def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> lis
         name = update.get("tool_name") or tool_info_name
         if not isinstance(name, str):
             continue
-        action = _TOOL_ACTIONS.get(name, name)
+        action = TOOL_ACTIONS.get(name, name)
         if tool_info_name is not None and (not isinstance(tool_info_name, str)
-                                           or _TOOL_ACTIONS.get(tool_info_name, tool_info_name) != action):
+                                           or TOOL_ACTIONS.get(tool_info_name, tool_info_name) != action):
             continue
         error = _mapping(tool.get("error")) or {}
         message = error.get("message")
         if isinstance(message, str) and message.strip():
             message = message.strip()
-            if _PERMISSION_ERROR.match(message) is None:
+            if PERMISSION_ERROR.match(message) is None:
                 continue
             if match := _CONFIGURED_DENIAL.fullmatch(message) or _CONFIGURED_TOOL_ERROR.fullmatch(message):
                 rule = _RULE_ACTIONS.get(match[1].casefold(), match[1])
-                if _TOOL_ACTIONS.get(rule, rule) in {action, _PERMISSION_RULES.get(action)}:
+                if TOOL_ACTIONS.get(rule, rule) in {action, _PERMISSION_RULES.get(action)}:
                     denied.append(action)
                 continue
         if action in reported:

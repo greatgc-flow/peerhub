@@ -409,8 +409,8 @@ def test_printed_and_recorded_failures_hold_only_probe_text(tmp_path: Path, monk
     assert _EMAIL not in out and _EMAIL not in records and "example.org" not in out + records
     expected = {"refusal": "cx-ro ask 1: turn ended with refusal; exit codes: 3",
                 "raise": "cx-ro ask 1: turn failed (RuntimeTargetError); exit codes: 3",
-                "preflight": "preflight refused (PrespawnError): needs a saved tool-denial PASS: python -m "
-                             "tools.cli_option_probe --live --only ag.read_only_tools",
+                "preflight": "preflight refused (PrespawnError): needs a saved tool-denial PASS: "
+                             "peerhub probe --live --only ag.read_only_tools",
                 "provider": "cx-ro ask 1: "}[mode]
     assert expected in out, out
     if mode == "provider":

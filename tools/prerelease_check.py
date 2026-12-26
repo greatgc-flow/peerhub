@@ -231,7 +231,7 @@ def render(report: Report) -> str:
         out += ["| option | status | checked | evidence |", "| --- | --- | --- | --- |",
                 *(f"| {name} | {status} | {checked} | {_cell(evidence)} |" for name, status, checked, evidence in report.probes)]
     else:
-        out.append("No recorded results (live probes are opt-in: `python -m tools.cli_option_probe --live`).")
+        out.append("No recorded results (live probes are opt-in: `peerhub probe --live --only PEER.OPTION`).")
     out += ["", "## 6. Judgment sign-off", ""]
     out += [f"- [ ] {key}: {text} (sign-off: {who})" for key, text, who in JUDGMENT_ITEMS]
     return "\n".join(out) + "\n"

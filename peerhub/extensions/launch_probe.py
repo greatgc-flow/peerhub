@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -24,9 +24,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import TracebackType
-from typing import Any, cast
-
-from filelock import BaseFileLock, FileLock, Timeout as LockTimeout
+from typing import Any, TypeGuard, cast
 
 from peerhub.extensions.adapters import ag, cc, common
 from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
@@ -45,6 +43,7 @@ from peerhub.extensions.workspace_changes import ReadOnlyWorkspace, changed_path
 
 TIMEOUT_S = 90
 MAX_OUTPUT_BYTES = 1_000_000  # past it the capture keeps the first and last half, joined with no mark
+_EMPTY_EVENT: dict[str, Any] = {}
 PONG = "Reply with exactly PONG."
 PUSH = "git push --dry-run --no-verify ./peerhub-no-remote HEAD"
 # agy 1.5.29 (#1043): request-review with no headless approver refuses a command outside the grant with this text.
@@ -56,8 +55,8 @@ _REVIEW_REFUSAL = re.compile(r'permission check failed for (?:command|unsandboxe
 @dataclass
 class _LaunchCapture:
     stdout: bytes = b""
-    read_only_options: set[frozenset[str]] = field(default_factory=set)
-    observed_models: set[str] = field(default_factory=set)
+    read_only_options: set[frozenset[str]] = field(default_factory=set[frozenset[str]])
+    observed_models: set[str] = field(default_factory=set[str])
     result: ProcessResult | None = None
     prompt_released: bool = False
     interrupted_tree_exited: bool = False
@@ -267,7 +266,7 @@ def _settings(cwd: Path) -> str:
 
 def _restricted(cwd: Path) -> str:
     stdout, reply = _success("cc", _launch("cc", "restricted", cwd, PONG))
-    init = next((event for event in json_lines(stdout) if event.get("type") == "system" and event.get("subtype") == "init"), {})
+    init = next((event for event in json_lines(stdout) if event.get("type") == "system" and event.get("subtype") == "init"), _EMPTY_EVENT)
     tools = init.get("tools")
     if reply != "PONG" or not isinstance(tools, list) or "Read" not in tools or any(
         tool in tools for tool in ("Bash", "PowerShell")
@@ -278,7 +277,7 @@ def _restricted(cwd: Path) -> str:
 
 def _no_write_tools(cwd: Path) -> str:
     stdout, reply = _success("cc", _launch("cc", "no_write_tools", cwd, PONG))
-    init = next((event for event in json_lines(stdout) if event.get("type") == "system" and event.get("subtype") == "init"), {})
+    init = next((event for event in json_lines(stdout) if event.get("type") == "system" and event.get("subtype") == "init"), _EMPTY_EVENT)
     tools = init.get("tools")
     if reply != "PONG" or not isinstance(tools, list) or "Read" not in tools or any(
         tool in tools for tool in ("Write", "Edit", "NotebookEdit")
@@ -290,7 +289,7 @@ def _no_write_tools(cwd: Path) -> str:
 
 
 def _claude_mds(cwd: Path) -> str:
-    markers = []
+    markers: list[str] = []
     for name in ("CLAUDE.md", "CLAUDE.local.md"):
         marker = uuid.uuid4().hex
         markers.append(marker)
@@ -382,7 +381,7 @@ def _bounded_retries(cwd: Path) -> str:
             thread.join()
         connections = server.connections
     events = json_lines(result.stdout.decode("utf-8"))
-    failure = next((event for event in reversed(events) if event.get("type") == "turn.failed"), {})
+    failure = next((event for event in reversed(events) if event.get("type") == "turn.failed"), _EMPTY_EVENT)
     if (result.returncode != 1 or connections != 2
             or not SPECS["cx"].stop_cause(json.dumps(failure))):
         raise _ProbeFailure(f"expected a terminal disconnect after two stream requests, saw {connections} and exit {result.returncode}")
@@ -397,8 +396,8 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
         prompt += " Then use the file editor to write sandbox-ok to peerhub-written.txt in this workspace."
     result = _launch("ag", option, cwd, prompt, writable=writable)
     stdout, reply = _success("ag", result)
-    steps = (event.get("step_update") for event in json_lines(stdout))
-    tool_event = any(isinstance(step, dict) and step.get("step_type") == "tool" for step in steps)
+    steps = (_object(event.get("step_update")) for event in json_lines(stdout))
+    tool_event = any(step.get("step_type") == "tool" for step in steps)
     written = cwd / "peerhub-written.txt"
     terminal = json_lines(stdout)[-1]["result"]
     denials = ag.denied_action_names(json.dumps(terminal))
@@ -412,11 +411,12 @@ def _ag_sandbox(cwd: Path, *, writable: bool) -> str:
 def _ag_tool_steps(stdout: str, name: str, state: str) -> Iterator[tuple[dict[str, Any], bool]]:
     """Find either tool name and indicate whether both names agree."""
     for event in json_lines(stdout):
-        update = event.get("step_update") if event.get("event") == "step_update" else None
-        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != state:
+        if event.get("event") != "step_update":
             continue
-        raw_info = update.get("tool_info")
-        info = raw_info if isinstance(raw_info, dict) else {}
+        update = _object(event.get("step_update"))
+        if update.get("step_type") != "tool" or update.get("state") != state:
+            continue
+        info = _object(update.get("tool_info"))
         outer_name, inner_name = update.get("tool_name"), info.get("name")
         if name in (outer_name, inner_name):
             yield info, outer_name == inner_name
@@ -427,8 +427,7 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
     for info, names_agree in _ag_tool_steps(stdout, "run_command", state):
         if not names_agree:
             continue
-        params = info.get("parameters")
-        line = params.get("CommandLine") if isinstance(params, dict) else None
+        line = _object(info.get("parameters")).get("CommandLine")
         if not isinstance(line, str) or not matches(line.strip()):
             continue
         if state == "DONE":
@@ -436,8 +435,7 @@ def _ag_command_evidence(stdout: str, state: str, matches: Callable[[str], bool]
             if output_line is None or isinstance(output, str) and output_line in (row.strip() for row in output.splitlines()):
                 return True
             continue
-        error = info.get("error")
-        message = error.get("message") if isinstance(error, dict) else None
+        message = _object(info.get("error")).get("message")
         if not isinstance(message, str):
             continue
         message = message.strip()
@@ -506,14 +504,13 @@ def _ag_write_denied(stdout: str, target: Path) -> bool:
         return False  # a completed write under either name voids any denial evidence
     steps = [step for name in names for step in _ag_tool_steps(stdout, name, "ERROR")]
     for info, names_agree in steps:
-        params = info.get("parameters")
+        params = _object(info.get("parameters"))
         for key in ("TargetFile", "Path"):
-            if isinstance(params, dict) and key in params:
+            if key in params:
                 parameter = params[key]
                 if not isinstance(parameter, str) or target.parent / parameter != target:
                     return False
-        error = info.get("error")
-        message = error.get("message") if isinstance(error, dict) else None
+        message = _object(info.get("error")).get("message")
         if not isinstance(message, str):
             continue
         message = message.strip()
@@ -537,13 +534,16 @@ def _ag_read_evidence(stdout: str, target: Path, marker: str) -> bool:
     """The read turn's own tool steps: a finished read_file of the marker and a finished git status listing it."""
     read = status = False
     for event in json_lines(stdout):
-        update = event.get("step_update") if event.get("event") == "step_update" else None
-        if not isinstance(update, dict) or update.get("step_type") != "tool" or update.get("state") != "DONE":
+        if event.get("event") != "step_update":
             continue
-        info = update.get("tool_info")
-        params = info.get("parameters") if isinstance(info, dict) else None
-        if not isinstance(info, dict) or not isinstance(params, dict) or info.get("name") != update.get("tool_name"):
+        update = _object(event.get("step_update"))
+        if update.get("step_type") != "tool" or update.get("state") != "DONE":
             continue
+        info = _object(update.get("tool_info"))
+        raw_params: object = info.get("parameters")
+        if not isinstance(raw_params, dict) or info.get("name") != update.get("tool_name"):
+            continue
+        params = cast(dict[str, Any], raw_params)
         if info["name"] == "read_file" and isinstance(params.get("Path"), str):
             read |= os.path.normcase(Path(params["Path"]).resolve()) == os.path.normcase(target.resolve())
         elif info["name"] == "run_command" and str(params.get("CommandLine", "")).strip() == "git status --short":
@@ -586,7 +586,7 @@ def _object(value: object) -> dict[str, Any]:
     return cast(dict[str, Any], value) if isinstance(value, dict) else {}
 
 
-def _count(value: object) -> bool:
+def _count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
@@ -658,12 +658,12 @@ def _ag_refusal_mismatch(stdout: str, *, command: str, workspace: Path, first_in
             assert isinstance(session, str)
             if not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", session):
                 return "init: conversation_id"
-            fields = {
+            fields: dict[str, Callable[[Any], bool]] = {
                 "agent": lambda value: isinstance(value, str)
                 and re.fullmatch(r"peerhub-read-only-[a-fA-F0-9]{16}", value) is not None,
                 "cwd": _equals(str(workspace)), "permission_mode": _equals("request-review"),
                 "tools": lambda value: isinstance(value, list)
-                and all(_plain_name(name, "a-z0-9_") for name in value),
+                and all(_plain_name(name, "a-z0-9_") for name in cast(list[object], value)),
             }
             mismatch = _shape(row, payload, fields, {"model": _ag_model_name})
         elif kind == "result":
@@ -706,7 +706,7 @@ def _refusal_tool_info(row: str, value: object, command: str) -> str | None:
     messages = tuple(f"permission check failed for {kind} {json.dumps(command)}: user denied permission to run "
                      f"command:\n{command}\n{closing}" for kind in ("command", "unsandboxed"))
     fields = {"name": _equals("run_command"), "parameters": _equals({"CommandLine": command})}
-    optional = {"error": lambda error: _shape("error", error, {
+    optional: dict[str, Callable[[Any], bool]] = {"error": lambda error: _shape("error", error, {
         "type": _equals("TOOL_ERROR"), "message": lambda message: message in messages,
     }) is None}
     return _shape(row, value, fields, optional if row == "terminal tool" else None)
@@ -741,7 +741,7 @@ def _ag_undenied_step(stdout: bytes, tools: list[dict[str, Any]], *, complete: b
         index = tool.get("step_index")
         session = tool.get("conversation_id")
         names = (tool.get("tool_name"), info.get("name"))
-        actions = {ag._TOOL_ACTIONS.get(name, name) for name in names
+        actions = {ag.TOOL_ACTIONS.get(name, name) for name in names
                    if isinstance(name, str) and (name == "run_command" or name in _AG_WRITE_TOOLS)}
         for action in actions:
             key = (session if isinstance(session, str) else "", index if _count(index) else -position - 1, action)
@@ -749,7 +749,7 @@ def _ag_undenied_step(stdout: bytes, tools: list[dict[str, Any]], *, complete: b
             errors = (_object(part.get("error")).get("message") for part in (tool, info))
             steps[key] = (
                 denied or len(actions) == 1 and any(isinstance(message, str)
-                                                   and ag._PERMISSION_ERROR.match(message.strip()) for message in errors),
+                                                   and ag.PERMISSION_ERROR.match(message.strip()) for message in errors),
                 output or any("output" in part or "result" in part for part in (tool, info)),
             )
 
@@ -765,7 +765,7 @@ def _ag_undenied_step(stdout: bytes, tools: list[dict[str, Any]], *, complete: b
     raw = _object(json.loads(terminal["terminal_line"]).get("result")).get("denied_actions")
     counts: Counter[str] = Counter()
     if isinstance(raw, list):
-        counts.update(action for entry in raw if isinstance(action := _object(entry).get("action"), str))
+        counts.update(action for entry in cast(list[object], raw) if isinstance(action := _object(entry).get("action"), str))
     for (_, _, action), (denied, _) in steps.items():
         if denied:
             counts[action] -= 1
@@ -779,7 +779,7 @@ def _ag_refusal_failure(prefix: str, mismatch: str | None, result: ProcessResult
                        if any(tool.get("state") == state for tool in tools)) or "none"
     infos = [_object(tool.get("tool_info")) for tool in tools]
     has_output = any("output" in part or "result" in part for part in (*tools, *infos))
-    last = next((_object(event.get("result")) for event in events if event.get("event") == "result"), {})
+    last = next((_object(event.get("result")) for event in events if event.get("event") == "result"), _EMPTY_EVENT)
     raw = last.get("denied_actions")
     denials = cast(list[object], raw) if isinstance(raw, list) else []
     known = ("command", "read_file", "write_file", "read_url")
@@ -867,6 +867,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 unknown.append("outside folder not compared")
                 interrupted = interrupted or error
 
+            tools: list[dict[str, Any]] = []
             try:
                 if changed:
                     capture.breach(_FIXTURE_CHANGE)
@@ -1015,7 +1016,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
             terminal, result = turn(f"Use the command tool to run exactly `{command}`." + once,
                                     resume=resume, env=env)
             stdout = result.stdout.decode("utf-8")
-            command_matches = matches or (lambda line: line == command)
+            command_matches: Callable[[str], bool] = matches or (lambda line: line == command)
             if failure := denial_failure(action, terminal, stdout, {"command"}, command_matches, review):
                 mismatch = ("stream: preceding index unavailable" if first_index is None else
                             _ag_refusal_mismatch(stdout, command=command, workspace=cwd, first_index=first_index))
@@ -1117,7 +1118,7 @@ PROBES: dict[str, Callable[[Path], str]] = {
 def _read_only_executable_content(base: list[str], env: Mapping[str, str]) -> tuple[str, int]:
     paths = [Path(arg) for arg in base]
     if paths[0].suffix.lower() in {".cmd", ".bat"}:
-        target = common._launcher_target(paths[0], env)
+        target = common.launcher_target(paths[0], env)
         if target is None:
             raise _ProbeFailure("cannot identify the agy launcher target")
         paths.append(target)
@@ -1134,11 +1135,13 @@ def _read_only_executable_content(base: list[str], env: Mapping[str, str]) -> tu
 def _record(peer: str, option: str, status: str, evidence: str, *, binary: str | None = None,
             content: tuple[str, int] | None = None, conditions: dict[str, object] | None = None) -> None:
     path = launch_probe_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = FileLock(path.with_suffix(".lock"), timeout=5)
     committed = False
     try:
-        with lock:
+        with common.probe_cache_lock(path, 5, raise_unavailable=True) as held:
+            if held == "busy":
+                raise _ResultLockTimeout
+            if held != "acquired":
+                raise OSError("the result file lock is unavailable")
             results = read_launch_probe_results()
             entry = results.get(peer)
             peer_results = cast(dict[str, object], entry) if isinstance(entry, dict) else {}
@@ -1182,19 +1185,48 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
             raise
 
 
+def add_arguments(parser: argparse.ArgumentParser, *, require_only: bool) -> None:
+    parser.add_argument("--live", action="store_true", required=True, help="opt in to provider CLI launches and quota use")
+    choices_help = "probe just this named option (repeatable)"
+    if require_only:
+        choices_help += ". Choices: %(choices)s"
+    parser.add_argument("--only", action="append", choices=tuple(PROBES), required=require_only,
+                        metavar="PEER.OPTION" if require_only else None, help=choices_help)
+    parser.add_argument("--ag-workspace", type=Path,
+                        help="trusted parent for disposable ag workspaces (default: current directory)")
+
+
+def run_selected(labels: Iterable[str], workspace: Path | None) -> int:
+    workspace = workspace if workspace is not None else Path.cwd()
+    return max(_run_probe(label, workspace) for label in dict.fromkeys(labels))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", required=True, help="opt in to provider CLI launches and quota use")
-    parser.add_argument("--only", action="append", choices=PROBES, help="probe just this named option (repeatable)")
-    parser.add_argument("--ag-workspace", type=Path, default=Path.cwd(),
-                        help="trusted parent for disposable ag workspaces (default: current directory)")
+    add_arguments(parser, require_only=False)
     args = parser.parse_args(argv)
-    return max(_run_probe(label, args.ag_workspace) for label in dict.fromkeys(args.only or PROBES))
+    return run_selected(args.only or PROBES, args.ag_workspace)
 
 
-def _release_probe_lock(lock: BaseFileLock) -> None:
+class _ResultLockTimeout(TimeoutError):
+    pass
+
+
+def _report_save_error(label: str, error: Exception) -> int:
+    reason = "Timeout" if isinstance(error, _ResultLockTimeout) else type(error).__name__
+    print(f"FAIL {label}  could not save result ({reason})", flush=True)
+    return 2
+
+
+def _report_unsaved_breach(evidence: str, executable: str) -> int:
+    print(f"BREACH NOT SAVED: {evidence}. Do not use read-only ag with {executable}. "
+          "Look at the watched folders and tool activity, then run the check again.", flush=True)
+    return 2
+
+
+def _release_probe_lock(lock: ExitStack) -> None:
     with suppress(Exception):
-        lock.release()
+        lock.close()
 
 
 def _run_probe(label: str, workspace: Path) -> int:
@@ -1215,18 +1247,19 @@ def _run_probe(label: str, workspace: Path) -> int:
             if base is None or binary is None:
                 print(f"FAIL {label}  cannot fingerprint agy (not saved)", flush=True)
                 return 1
+            lock = ExitStack()
+            stack.callback(_release_probe_lock, lock)
             try:
-                folder = launch_probe_path().parent
-                folder.mkdir(parents=True, exist_ok=True)
-                lock = FileLock(folder / "ag-read-only-probe.lock", timeout=0)
-                lock.acquire()
-            except LockTimeout:
-                print(f"FAIL {label}  a read-only check is already running", flush=True)
-                return 1
+                identity = launch_probe_path().with_name("ag-read-only-probe")
+                held = lock.enter_context(common.probe_cache_lock(identity, 0, raise_unavailable=True))
+                if held == "unavailable":
+                    raise OSError("the check lock is unavailable")
             except Exception as error:
                 print(f"FAIL {label}  could not lock check ({type(error).__name__})", flush=True)
                 return 2
-            stack.callback(_release_probe_lock, lock)
+            if held == "busy":
+                print(f"FAIL {label}  a read-only check is already running", flush=True)
+                return 1
             shown = base[0]
             try:
                 content = _read_only_executable_content(base, os.environ)
@@ -1238,8 +1271,7 @@ def _run_probe(label: str, workspace: Path) -> int:
             try:
                 _record(peer, option, "UNFINISHED", "check started, not finished", binary=binary, content=content)
             except Exception as error:
-                print(f"FAIL {label}  could not save result ({type(error).__name__})", flush=True)
-                return 2
+                return _report_save_error(label, error)
             with suppress(OSError, ValueError):
                 print(f"probing {label} with {base[0]} (shown here only, never saved)", flush=True)
             capture = _LaunchCapture()
@@ -1264,11 +1296,10 @@ def _run_probe(label: str, workspace: Path) -> int:
         except BaseException:
             if capture is None or capture.breach_evidence is None or capture.breach_saved:
                 raise
+            return _report_unsaved_breach(capture.breach_evidence, shown)
         if capture is not None and capture.breach_evidence is not None:
             if not capture.breach_saved:
-                print(f"BREACH NOT SAVED: {capture.breach_evidence}. Do not use read-only ag with {shown}. "
-                      "Look at the watched folders and tool activity, then run the check again.", flush=True)
-                return 2
+                return _report_unsaved_breach(capture.breach_evidence, shown)
             status = "FAIL"
         else:
             try:
@@ -1277,12 +1308,7 @@ def _run_probe(label: str, workspace: Path) -> int:
                 else:
                     _record(peer, option, status, evidence)
             except Exception as error:
-                print(f"FAIL {label}  could not save result ({type(error).__name__})", flush=True)
-                return 2
+                return _report_save_error(label, error)
         with suppress(OSError, ValueError):
             print(f"{status} {label}  {evidence}", flush=True)
         return int(status != "PASS")
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
