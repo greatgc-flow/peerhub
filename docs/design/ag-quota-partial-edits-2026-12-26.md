@@ -35,7 +35,8 @@ limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagn
    processed and requested prompt IDs, certainty other than `NOT_STARTED`, and a status other
    than `delivered`, `recovered_terminal`, `not_executed` and `blocked_uncertain`.
    Use the `workspace_changes` key (including unavailable evidence) to identify native results.
-   In `ask.replay_receipt`, require native observation before adding the replay marker (`ask.py:1755-1773`).
+   In `ask.replay_receipt`, add the replay marker to every writable ask, also with an injected CLI runtime (`ask.py:1755-1773`).
+   It keeps `scope_breach` "unavailable" for `--expect-paths`.
    When host-check retries run under one ask, merge all turns' observed paths, retain any moved HEAD
    or partial flag, and require complete comparisons for every turn that started. A missing comparison
    makes the merged result partial and prevents a reported zero. Apply the advice and receipt
@@ -81,7 +82,7 @@ Land after `fix/ag-probe-early-notice`. Keep its `read_only_check` branch and co
 `run_ask` / `_print_ask_result` and `_receipt_bytes` / `_CORE_ROW_FIELDS`. Writable advice does not
 use that field. Budget about 40 product lines plus tests in `ask_cmd.py`, `ask_receipts.py`, `ask.py` /
 `workspace_changes.py` and the explain entry. Update `docs/commands.md`, `docs/requirements.md`, `docs/adapters/ag.md`
-and affected explain goldens. In `CHANGELOG.md`, note that non-native writable replays omit the workspace marker.
+and affected explain goldens.
 **Workspace advice for batch and follow-up turns** covers their separate envelopes (`batch.py:676,994,1018`,
 `followup_cmd.py:416-429`), `docs/batch.md` and pointing a replay to its saved comparison for callers who may read it.
 Keep **Low-quota advisory before dispatch** separate. A cached estimate cannot tell which files changed.

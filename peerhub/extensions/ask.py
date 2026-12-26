@@ -1786,7 +1786,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             replay = _read_delivery_result(conn, delivery, peer_id, kind)
             replay.update(lineage_receipt)
             replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id, web=web)
-            if observe and native and workspace_writable:  # #515: a replay observes nothing
+            if workspace_writable:  # #515: a replay observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
             elif (observe and not workspace_writable
                     and (replay.get("status"), replay.get("reason")) == ("cancelled", "cancelled_before_invoke")
@@ -2163,13 +2163,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
-            if observe and native and workspace_writable:
+            if workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         elif refused:
             result = asdict(CycleResult("not_executed", rec.record_id, refused["delivery_id"], "STARTED",
                                        session_generation=refused["session_generation"],
                                        detail=bridge.delivery_details(refused["delivery_id"])))
-            if observe and native and workspace_writable:
+            if workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             def refresh_before_dispatch() -> None:
