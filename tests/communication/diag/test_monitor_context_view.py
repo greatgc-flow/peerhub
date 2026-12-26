@@ -195,7 +195,7 @@ def test_a_real_cc_ask_shows_its_estimate_in_expand_from_the_store_to_the_frame(
     assert row["session"]["provider"] == "cc" and row["session"]["context"]["state"] == "ESTIMATED"
     lines = expanded(payload, width=160)
     ended = part(lines, "RECENT ", ("LEADS ",))
-    assert ended[0] == "RECENT 1 (0 running)" and "ctx 26K/1M 2% now" in ended[1]
+    assert ended[0] == "RECENT 1 (0 running)" and "ctx 25.8K/1M 2% now" in ended[1]
     assert any("ctx ..... 2% est, 3m ago" in line for line in part(lines, "-- SESSIONS [", ("-- ",)))
     assert any(line.startswith("b ctx ..... 2% est, 3m ago ") and line.endswith("| 25,848 of 1,000,000 tokens")
                for line in part(lines, "-- CONTEXT [", ("-- ",)))
@@ -203,4 +203,4 @@ def test_a_real_cc_ask_shows_its_estimate_in_expand_from_the_store_to_the_frame(
     compact = render_grouped_frame(deepcopy(payload), view="plain", unicode=False, width=100)
     assert "% est," not in compact and "ctx" not in compact and "62K" not in compact
     row_line = next(line for line in compact.splitlines() if line.startswith(" ok"))
-    assert "26K/2%" in row_line  # the compact RECENT row: tokens/percent of the stream's newest session
+    assert "25.8K/2%" in row_line  # the compact RECENT row: tokens/percent of the stream's newest session
