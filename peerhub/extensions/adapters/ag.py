@@ -712,8 +712,9 @@ def _refused_probe(base: list[str] | None, reason: str, *, blocked: str | None =
     return common.ReadOnlyCheck("refused", reason, f"{prefix} {reason} {action}", READ_ONLY_PROBE_COMMAND)
 
 
-def _blocked_probe(base: list[str] | None, entry: Mapping[str, object]) -> common.ReadOnlyCheck:
+def _blocked_probe(base: list[str] | None, entry: Mapping[str, object], *, own_file: bool = False) -> common.ReadOnlyCheck:
     shared = _current_probe(entry) and _probe_content(entry) is not None
+    clears_with_copy = shared and not (own_file and entry.get("previous_fail") is not None)
     subject = "these agy bytes" if shared else "this file"
     checked = entry.get("checked_at")
     when = f" on {checked}" if _probe_time(checked) is not None else ""
@@ -721,7 +722,7 @@ def _blocked_probe(base: list[str] | None, entry: Mapping[str, object]) -> commo
     evidence = evidence.strip() if isinstance(evidence, str) else ""
     verdict = "did not finish" if entry.get("status") == "UNFINISHED" else f"recorded: {evidence or 'a blocking result'}"
     reason = f"A check of {subject}{when} {verdict.rstrip('.')}."
-    return _refused_probe(base, reason, blocked="any copy of these bytes" if shared else "this file",
+    return _refused_probe(base, reason, blocked="any copy of these bytes" if clears_with_copy else "this file",
                           timeout="timed out" in evidence.casefold() or "timeout" in evidence.casefold())
 
 
@@ -746,7 +747,7 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
             return _refused_probe(base, "The agy executable changed while its bytes were being verified.")
 
     if own is not None and (own.get("status") == "FAIL" or (_current_probe(own) and _blocking_probe(own))):
-        return _blocked_probe(base, own)
+        return _blocked_probe(base, own, own_file=True)
     blocked = [entry for entry in current if _blocking_probe(entry)]
     if content is not None:
         if match := next((entry for entry in blocked if _probe_content(entry) == content), None):

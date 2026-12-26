@@ -357,10 +357,14 @@ class FakeAgy:
                     fake.patch.setattr(thread, "start", fail_start)
                     thread.start()
 
-            def abort(self) -> None:
+            def abort(self) -> ProcessResult:
                 fake.aborted.append(self.call)
                 if self.fault.startswith("interrupt"):
-                    self.termination_confirmed = self.fault != "interrupt-unconfirmed"
+                    self.termination_confirmed = self.fault not in {"interrupt-unconfirmed", "interrupt-job-lag"}
+                events = self.events[:1]
+                if self.fault in {"interrupt-command-output", "interrupt-open-command"}:
+                    events = self.events[:-1]
+                return replace(_result(events), aborted=True, tree_exited=self.fault != "interrupt-unconfirmed")
 
             def wait(self) -> ProcessResult:
                 if self.fault.startswith("interrupt"):
@@ -1621,12 +1625,23 @@ def test_T14_keyboard_interrupt_leaves_unfinished(agy: FakeAgy) -> None:
 
 
 @pytest.mark.parametrize(("fault", "status", "evidence"), [
-    pytest.param("interrupt", "UNFINISHED", STARTED, id="confirmed-clean-exit"),
+    pytest.param("interrupt", "UNFINISHED", STARTED, id="control-no-tool-step"),
+    pytest.param("interrupt-job-lag", "UNFINISHED", STARTED, id="exit-confirmed-by-result"),
+    pytest.param("interrupt-command-output", "FAIL", COMMAND_OUTPUT, id="done-command-with-output"),
+    pytest.param("interrupt-open-command", "FAIL", "a command or file-writing step has no recorded denial", id="open-command"),
     pytest.param("interrupt-unconfirmed", "FAIL", "could not prove the probe process tree exited", id="control-unproven-exit"),
     pytest.param("interrupt-change", "FAIL", "changed a watched folder", id="control-folder-change"),
 ])
 def test_A5_T5_interrupt_during_approved_model_turn(agy: FakeAgy, fault: str, status: str, evidence: str) -> None:
     _old_pass()
+    if fault == "interrupt-command-output":
+        agy.forms["echo"] = ["run"]
+    if fault == "interrupt-open-command":
+        def open_command(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+            if call.kind == "echo":
+                events.pop(-2)  # Leave the command's opening update but remove its terminal update.
+
+        agy.hook = open_command
     agy.process_fault = ("echo", 1, fault)
     agy.use_process()
     with pytest.raises(KeyboardInterrupt):

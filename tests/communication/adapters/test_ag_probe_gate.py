@@ -446,6 +446,19 @@ def test_A5_T8_control_copy_pass_keeps_file_specific_fail(tmp_path, policy):
     assert ag.read_only_check(copy, {}, _results(entries)).status == "passed"
 
 
+@pytest.mark.parametrize("own_file", [True, False], ids=["own-file", "control-identical-copy"])
+def test_A6_T8_refusal_names_which_file_needs_a_pass(tmp_path, monkeypatch, own_file):
+    monkeypatch.setattr(ag.sys, "platform", "win32")
+    base, key = _file(tmp_path, "failed", "X")
+    copy, _ = _file(tmp_path, "copy", "X")
+    saved = ag.merge_read_only_probe(None, key, _row(F, None, 1, policy=12))
+    saved = ag.merge_read_only_probe(saved, key, _row(U, "X", 2))
+    check = ag.read_only_check(base if own_file else copy, {}, _results(ag.read_only_probe_entries(saved)))
+    assert check.status == "refused"
+    target = "this file" if own_file else "any copy of these bytes"
+    assert f"a full PASS with {target} clears it." in (check.refusal or "")
+
+
 def test_A2_T9_eviction_orders_evidence_and_always_keeps_saved_file(monkeypatch):
     rows = {"v2:old-fail": _row(F, None, 1, 12), "v2:killed": _row(U, "U", 1),
             "v2:pass": _row(P, "P", 3), "v2:older-proof": _row(I, "I", 8, last_pass=2),

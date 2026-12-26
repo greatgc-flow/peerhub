@@ -195,9 +195,11 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 result = proc.wait()
             except BaseException as error:
                 with suppress(Exception):
-                    proc.abort()
-                if capture is not None and isinstance(error, KeyboardInterrupt):
-                    capture.interrupted_tree_exited = proc.termination_confirmed is True
+                    aborted = proc.abort()
+                    if capture is not None and isinstance(error, KeyboardInterrupt):
+                        # Keep the evidence without marking the interrupted turn complete.
+                        capture.stdout = _whole_lines(aborted)
+                        capture.interrupted_tree_exited = aborted.tree_exited
                 raise
             finally:
                 if capture is not None:

@@ -344,6 +344,16 @@ def test_dead_parent_with_surviving_child_unconfirmed(tmp_path, bridge_h):
                     pass
 
 
+def test_abort_returns_the_result_from_wait(monkeypatch):
+    proc = BoundedProcess([PY], stdin=None, cwd=".", env={}, timeout_s=1)
+    result = ProcessResult(1, 1, b"captured", b"", False, False, 0.1, aborted=True)
+    wait = Mock(return_value=result)
+    monkeypatch.setattr(proc, "wait", wait)
+
+    assert proc.abort() is result
+    wait.assert_called_once_with()
+
+
 def test_abort_with_confirmed_kill(tmp_path, bridge_h):
     """When aborting a running process tree and kill succeeds, termination_confirmed is True."""
     # 1. BoundedProcess direct assertion

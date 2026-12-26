@@ -157,7 +157,8 @@ line that fits decides:
   in its place. Expect about 2 minutes for a full check. Each of its 14 or more launches has a 90 s ceiling (`tool:42`).
 - **Line 2 text:** "A check of these agy bytes on <checked_at> recorded: <evidence>" (or "did not finish"), then "Run <command>;
   a full PASS with any copy of these bytes clears it." For a timeout add "If the host was only slow, one new check is enough."
-  For an old FAIL, or a blocking row without `content`, it says "with this file" instead of "with any copy of these bytes".
+  It says "with this file" for an old FAIL, a blocking row without `content`, or the resolved file's own recheck
+  row with `previous_fail`.
 - A PASS needs evidence text, `content` and the exact policy version.
 
 `ag.read_only_check(base, env, results)` returns state, cause and the refusal text. `require_read_only_probe` raises on `refused`
