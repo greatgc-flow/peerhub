@@ -2,13 +2,14 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md. Keep this file at most 30 lines (`test_now_handoff_contract`).
 
-Updated: 2026-12-26
+Updated: 2026-12-27
 
 ## State
 
-- Released [v0.47.20](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.20) on 2026-12-26 via release-prep #1399 (PyPI run 51851773346): `peerhub statusline` for Claude Code (#1389, [statusline](docs/statusline.md)). Open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
-- Venvs: each host moves to 0.47.20 when it has no running ask or open monitor. Observed versions: cc 2.1.358, codex 0.180.0, agy 1.6.4 ([live check](docs/model-profiles/live-check-2026-12-25.md)).
+- Released [v0.47.21](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.21) on 2026-12-27 via release-prep #1412 (PyPI run 51977450109): own running asks in the status line and compact K/M/G numbers (#1408), and a Codex notice before the turn no longer withholds a good reply (first part of #1401). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
+- Venvs: each host moves to 0.47.21 when it has no running ask or open monitor. Observed versions: cc 2.1.358, codex 0.180.0, agy 1.6.4 ([live check](docs/model-profiles/live-check-2026-12-25.md)).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). Probe event shapes before adopting a new version: [upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
+- On main for the next release: NVIDIA GPUs are read in process (#1413). In work: the read-only ag gate (#1403, #1404), then the reason of a withheld reply (rest of #1401) and the partly done writable ask (#1402).
 - Open limits: a big folder is still refused (#1366), #1369. Killing only the ask does not stop a writable turn (#1362).
 - Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released).
 
