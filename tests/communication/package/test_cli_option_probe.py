@@ -179,8 +179,38 @@ def test_probe_json_reports_persisted_breach_when_cleanup_fails(tmp_path, monkey
     monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", breach)
     assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 1
     assert json.loads(capsys.readouterr().out) == {"checks": [
-        {"name": "ag.read_only_tools", "status": "FAIL", "evidence": "changed a watched folder", "saved": True},
+        {"name": "ag.read_only_tools", "status": "FAIL", "evidence": "changed a watched folder; clean-up also failed (PermissionError)",
+         "saved": True},
     ]}
+
+
+def test_probe_json_warns_about_a_breach_that_was_not_saved(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import main
+
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+    record = probe._record
+
+    def refuse_breach(peer, option, status, *args, **kwargs):
+        if status == "FAIL":
+            raise PermissionError("fixture sharing violation")
+        return record(peer, option, status, *args, **kwargs)
+
+    def breach(_):
+        capture = probe._READ_ONLY_CAPTURE.get()
+        assert capture is not None
+        capture.breach("changed a watched folder")
+
+    monkeypatch.setattr(probe, "_record", refuse_breach)
+    monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", breach)
+    assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 2
+    printed = capsys.readouterr()
+    row, = json.loads(printed.out)["checks"]
+    assert (row["status"], row["saved"]) == ("FAIL", False)
+    assert row["evidence"].startswith("BREACH NOT SAVED: changed a watched folder.")
+    assert "Do not use read-only ag with " in row["evidence"] and "BREACH NOT SAVED:" in printed.err
 
 
 def test_probe_json_reports_inconclusive_result_retained_behind_breach(tmp_path, monkeypatch, capsys):

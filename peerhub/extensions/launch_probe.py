@@ -1209,9 +1209,9 @@ def _release_probe_lock(lock: ExitStack) -> None:
 
 def _run_probe(label: str, workspace: Path, *, results: list[ProbeResult] | None = None) -> int:
     def finish(status: Literal["PASS", "FAIL", "INCONCLUSIVE"], evidence: str, rc: int,
-               *, saved: bool | None = None, text: str | None = None, recorded_evidence: str | None = None) -> int:
+               *, saved: bool | None = None, text: str | None = None) -> int:
         if results is not None:
-            results.append(ProbeResult(name=label, status=status, evidence=recorded_evidence or evidence, saved=saved is True))
+            results.append(ProbeResult(name=label, status=status, evidence=evidence, saved=saved is True))
             if text is not None:
                 with suppress(OSError, ValueError):
                     print(text, file=sys.stderr, flush=True)
@@ -1288,11 +1288,13 @@ def _run_probe(label: str, workspace: Path, *, results: list[ProbeResult] | None
         except BaseException:
             if capture is None or capture.breach_evidence is None or capture.breach_saved:
                 raise
-            return finish("FAIL", capture.breach_evidence, 2, text=_unsaved_breach(capture.breach_evidence, shown))
+            warning = _unsaved_breach(capture.breach_evidence, shown)
+            return finish("FAIL", warning, 2, text=warning)
         if capture is not None and capture.breach_evidence is not None:
             if not capture.breach_saved:
-                return finish("FAIL", capture.breach_evidence, 2, text=_unsaved_breach(capture.breach_evidence, shown))
-            return finish("FAIL", evidence, 1, saved=True, recorded_evidence=capture.breach_evidence)
+                warning = _unsaved_breach(capture.breach_evidence, shown)
+                return finish("FAIL", warning, 2, text=warning)
+            return finish("FAIL", evidence, 1, saved=True)
         try:
             if capture is not None:
                 saved = _record(peer, option, status, evidence, binary=binary, content=content, conditions=capture.conditions())
