@@ -118,7 +118,7 @@ peer review before the lead ticks its box.
    Pass: snapshot check exits 0 and each changed output has a fragment.
 5. **Launch options.** Read report section 5. Pass: every recorded probe is
    `PASS`, or none is recorded and no launch option changed since the tag.
-   Live reprobing (`python -m tools.cli_option_probe --live`) spends quota and
+   Live reprobing (`peerhub probe --live --only PEER.OPTION`) spends quota and
    stays an explicit lead decision.
 6. **Judgment items** (lead; plus one independent peer for a safety-changing
    (a) or (b) finding). Tick each section 6 box as `- [x]`:

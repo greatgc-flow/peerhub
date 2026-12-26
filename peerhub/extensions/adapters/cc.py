@@ -284,6 +284,7 @@ class CcSpec(ProviderSpec):
                    "with PATH from the repository root. Grep and Glob may skip directory junctions (#854): a miss "
                    "there proves nothing; pass the junction or its target as the search path, or Read by path.")
     kind, binary, resume_flag, stdin_prompt = "cc", "claude", "--resume", True
+    probe_session_paths = ("CLAUDE_CONFIG_DIR", ".claude", ("projects",))
     can_resume = True
     include_tools_in_prompt = True  # #676: the peer sees its grant, so it stops trying denied commands
     needs_rules_preflight = True

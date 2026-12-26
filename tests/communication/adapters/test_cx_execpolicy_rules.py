@@ -183,9 +183,10 @@ def test_unlistable_rules_folder_refuses(tmp_path, monkeypatch):
             raise PermissionError(13, "Access is denied")
         return original(self)
 
-    monkeypatch.setattr(Path, "iterdir", deny)
-    with pytest.raises(RulesRefusal, match="cannot list Codex rules folder .*Access is denied"):
-        check_rules(workspace, env)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", deny)
+        with pytest.raises(RulesRefusal, match="cannot list Codex rules folder .*Access is denied"):
+            check_rules(workspace, env)
 
 
 # ---- finding 3: keep-rules is single-ask only
@@ -226,16 +227,16 @@ def test_model_ping_cx_refuses_before_launch_and_honours_keep_rules(tmp_path, mo
     assert launched[0][launched[0].index("approval_policy='never'") - 1] == "-c"
 
 
-def test_cli_option_probe_cx_refuses_before_launch(tmp_path, monkeypatch):
-    from tools import cli_option_probe
+def test_launch_probe_cx_refuses_before_launch(tmp_path, monkeypatch):
+    from peerhub.extensions import launch_probe
 
     workspace, env = _layout(tmp_path, project=FORBID)
     launched: list[list[str]] = []
-    monkeypatch.setattr(cli_option_probe, "resolve_binary", lambda spec: ["codex"])
-    monkeypatch.setattr(cli_option_probe, "launch_option_states", lambda peer, cwd: {})
-    monkeypatch.setattr(cli_option_probe, "run_bounded", lambda argv, **kwargs: launched.append(argv))
+    monkeypatch.setattr(launch_probe, "resolve_binary", lambda spec: ["codex"])
+    monkeypatch.setattr(launch_probe, "launch_option_states", lambda peer, cwd: {})
+    monkeypatch.setattr(launch_probe, "run_bounded", lambda argv, **kwargs: launched.append(argv))
     with pytest.raises(RulesRefusal, match=r"team\.rules has forbidden rules"):
-        cli_option_probe._launch("cx", "ephemeral", workspace, "PONG", env=env)
+        launch_probe._launch("cx", "ephemeral", workspace, "PONG", env=env)
     assert launched == []
 
 

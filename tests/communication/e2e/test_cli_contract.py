@@ -24,7 +24,7 @@ def test_inventory_file_equals_the_real_parser():
     assert [c["command"] for c in committed["commands"]] == [
         "account bind", "account list", "account show", "ask", "batch run", "diag health", "diag integrity", "diag permissions", "diag quota", "diag readiness", "diag running", "download", "explain",
         "followup cancel", "followup enqueue", "followup import", "followup list", "followup revise", "followup show", "guide", "host-check approve", "host-check list", "host-check show", "host-check verify", "monitor abandon", "monitor inspect-efficiency", "monitor open", "monitor orphan-override", "monitor repair", "observation refresh", "offset advance", "offset get", "outcome", "peer get", "peer list", "peer register",
-        "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
+        "probe", "profile check", "profile list", "profile show", "profile stats", "record append", "record read", "result", "review summary",
         "run ack", "run await", "run inbox", "run submit", "run work", "sandbox grant-read", "session list", "session show", "show ask", "statusline install", "statusline status", "statusline uninstall", "store retarget", "stream create", "stream list", "stream show", "temp", "update"]  # literal oracle: a new/removed leaf must be a conscious edit here and in the file
 
 
@@ -920,6 +920,49 @@ def _temp_json_effect(e):
 EFFECT["temp --json"] = _temp_json_effect
 
 
+def _probe_option_effects(e):
+    from peerhub.extensions import launch_probe
+
+    db = e.tmp / "unused.db"
+    calls = []
+
+    def check(label, workspace):
+        calls.append((label, workspace))
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(launch_probe, "_run_probe", check)
+        code, _, err = e.run(db, "probe", "--only", "cc.restricted")
+        assert code == 2 and "required: --live" in err
+        code, _, err = e.run(db, "probe", "--live")
+        assert code == 2 and "required: --only" in err
+        assert calls == []
+        assert e.run(db, "probe", "--live", "--only", "cc.restricted")[0] == 0
+        assert e.run(db, "probe", "--live", "--only", "ag.read_only_tools", "--only", "cc.restricted",
+                     "--ag-workspace", str(e.tmp))[0] == 0
+    assert calls == [("cc.restricted", Path.cwd()), ("ag.read_only_tools", e.tmp), ("cc.restricted", e.tmp)]
+    assert not db.exists()
+
+
+EFFECT.update(dict.fromkeys(("probe --live", "probe --only", "probe --ag-workspace"), _probe_option_effects))
+
+
+def _probe_json_effect(e):
+    from peerhub.extensions import launch_probe
+
+    db = e.tmp / "unused.db"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(launch_probe.PROBES, "cc.restricted", lambda _: "observed restrictions")
+        patch.setattr(launch_probe, "_record", lambda *args, **kwargs: True)
+        assert e.j(db, "probe", "--live", "--only", "cc.restricted") == {
+            "checks": [{"name": "cc.restricted", "status": "PASS", "evidence": "observed restrictions", "saved": True}],
+        }
+    assert not db.exists()
+
+
+EFFECT["probe --json"] = _probe_json_effect
+
+
 def _statusline_effect(e, key):
     from peerhub.cli import statusline_cmd, statusline_install
 
@@ -1028,6 +1071,8 @@ def test_leaf_help_exit_zero_lists_every_option_and_unknown_option_exits_2(leaf,
         req = ["x", "--full"]  # Keep the required prompt before options in the unknown-option probe.
     if argv == ["update"]:
         req = ["--check"]  # The mode group is required, so supply a mode to exercise unknown-option handling.
+    if argv == ["probe"]:
+        req = ["--live", "--only", "cc.restricted"]
     code, out, err = run(capsys, "unused.db", *argv, *req, "--definitely-unknown")
     assert code == 2 and "Traceback" not in err and "unrecognized arguments: --definitely-unknown" in err
 

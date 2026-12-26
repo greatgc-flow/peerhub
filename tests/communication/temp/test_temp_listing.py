@@ -72,6 +72,23 @@ def _entries(report: dict[str, Any]) -> dict[str, Any]:
     return {Path(row["path"]).name: row for row in report["entries"]}
 
 
+def test_ag_probe_scratch_is_listed_by_name_without_removal(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folders = [root / f"{prefix}sample" for prefix in (temp_names.AG_HOME, temp_names.AG_DENY)]
+    with ExitStack() as stack:
+        markers = []
+        for folder in folders:
+            folder.mkdir()
+            marker = folder / "marker"
+            marker.write_bytes(b"active")
+            markers.append(stack.enter_context(marker.open("rb")))
+        assert main(["temp", "--json"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert {row["path"]: row["label"] for row in report["entries"]} == {str(path): "ag" for path in folders}
+        assert report["ownership_proven"] is False
+        assert all((folder / "marker").is_file() for folder in folders)
+        assert all(marker.read() == b"active" for marker in markers)
+
+
 def _with_inode(info: os.stat_result, inode: int) -> os.stat_result:
     attributes = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
     attributes["st_ino"] = inode

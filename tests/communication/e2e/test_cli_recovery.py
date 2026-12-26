@@ -568,11 +568,14 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
         check([*store, "result", "absent"], "scope_changed")
     check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor", 2)
 
-    unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None}
+    unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None,
+                           "peerhub.extensions.launch_probe": None}
     with pytest.MonkeyPatch.context() as monkeypatch, patch.dict(sys.modules, unavailable_modules):
         monkeypatch.delattr(extensions, "run_worker")
+        monkeypatch.delattr(extensions, "launch_probe", raising=False)
         check([*store, "run", "inbox"], "run_unavailable", 5)
         check([*store, "followup", "list", "s"], "followup_unavailable", 5)
+        check(["probe", "--live", "--only", "ag.read_only_tools"], "probe_unavailable", 5)
 
     with patch.object(run_worker, "enabled", return_value=False):
         check([*store, "run", "inbox"], "run_disabled", 2)

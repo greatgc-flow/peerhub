@@ -108,7 +108,7 @@ def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
 
     empty = prerelease_check.render(_report(surface=None, sources=[], fragments=[], probes=[]))
     assert "No golden CLI snapshot at v1.2.2" in empty and "Changed CLI and guidance sources: none" in empty
-    assert "## 4. Pending changelog fragments\n\nNone." in empty and "cli_option_probe --live" in empty
+    assert "## 4. Pending changelog fragments\n\nNone." in empty and "peerhub probe --live --only PEER.OPTION" in empty
     assert "No help or explain output changed." in prerelease_check.render(_report(surface=[]))
 
 

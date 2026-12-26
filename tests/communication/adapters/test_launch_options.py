@@ -36,11 +36,11 @@ def isolated_config(monkeypatch):
 
 
 def test_packaged_launch_options_are_named_switchable_and_gated(monkeypatch):
-    from tools import cli_option_probe
+    from peerhub.extensions import launch_probe
 
     default_on = {"cc": {"no_chrome", "add_dir"}, "cx": {"disable_analytics", "disable_workspace_network", "add_dir"},
                   "ag": {"add_dir"}}
-    assert set(cli_option_probe.PROBES) == {f"{kind}.{option}" for kind, options in PROBE_OPTIONS.items() for option in options}
+    assert set(launch_probe.PROBES) == {f"{kind}.{option}" for kind, options in PROBE_OPTIONS.items() for option in options}
     for kind, on in default_on.items():
         assert profiles.launch_option_states(kind, WORKSPACE) == {
             **dict.fromkeys(on, "on"), **dict.fromkeys(PROBE_OPTIONS[kind], "probe")

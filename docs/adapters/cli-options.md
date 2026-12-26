@@ -65,13 +65,13 @@ means the latest attempt has no recorded option set.
 ### Lead verification
 
 ```powershell
-python -m tools.cli_option_probe --live --ag-workspace <trusted-parent>
+peerhub probe --live --only ag.sandbox_read_only --only ag.sandbox_writable --ag-workspace <trusted-parent>
 ```
 
-The tool runs live checks and writes their results with evidence to `launch-option-probes.json` in the global
-PeerHub configuration directory. Use the repeatable `--only PEER.OPTION` to select checks. After upgrading to
-policy 13, run `python -m tools.cli_option_probe --live --only ag.read_only_tools` once per config home.
-The Antigravity read-only probe runs first when both ag checks are requested.
+The command runs the selected live checks and writes their results with evidence to `launch-option-probes.json`
+in the global PeerHub configuration directory. Supply at least one `--only PEER.OPTION`. Repeat it to run
+multiple checks in the order given. After upgrading to policy 13, run
+`peerhub probe --live --only ag.read_only_tools` once per config home.
 The disposable ag workspaces must be trusted under the specified parent, with the provider's normal, narrow
 permission for `git status --short`. Both ag checks require observed terminal work, and the writable check also
 requires an exact edit in the fixture. These checks measure compatibility with each launch mode.
@@ -80,7 +80,8 @@ init tool inventory, and the instruction-file probe checks a disposable marker. 
 emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
 The structured-output checks request a fixed AGREE 90 verdict and require it in the structured result.
-The command exits 1 for a failed check or an inconclusive ag read-only check, and 2 when it cannot save a result.
+The command exits 1 for a failed check or an inconclusive ag read-only check. It exits 2 for invalid arguments,
+an unavailable lock or a result that could not be saved. It exits 5 when the launch probe extension is unavailable.
 Run it again after changing the installed CLI or its relevant permissions. The saved results are local.
 
 `--fallback-model` remains omitted so the recorded profile and pool retain their original attribution.

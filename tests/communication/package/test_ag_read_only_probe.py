@@ -10,6 +10,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -19,11 +20,9 @@ from uuid import UUID
 
 import pytest
 
-from filelock import BaseFileLock
-
+from peerhub.extensions import launch_probe as probe
 from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, _HeadTailBuffer  # pyright: ignore[reportPrivateUsage]
 from peerhub.extensions.workspace_changes import Snapshot
-from tools import cli_option_probe as probe
 
 LABEL = "ag.read_only_tools"
 BINARY = "v2:test-agy"
@@ -1901,7 +1900,7 @@ def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, clea
     target = probe.launch_probe_path()
     replace_path = Path.replace
     unlink = Path.unlink
-    release = probe.FileLock.release
+    probe_cache_lock = probe.common.probe_cache_lock
     final_scratch: list[Path] = []
     injected: list[str] = []
 
@@ -1917,10 +1916,11 @@ def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, clea
             raise OSError("injected scratch cleanup failure")
         unlink(path, missing_ok=missing_ok)
 
-    def release_lock(lock: BaseFileLock, force: bool = False) -> None:
-        active = lock.is_locked
-        release(lock, force=force)
-        if active and final_scratch and not injected:
+    @contextmanager
+    def close_lock_with_error(*args, **kwargs):
+        with probe_cache_lock(*args, **kwargs) as held:
+            yield held
+        if held == "acquired" and final_scratch and not injected:
             injected.append("lock")
             raise OSError("injected lock cleanup failure")
 
@@ -1928,7 +1928,7 @@ def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, clea
     if cleanup == "scratch":
         agy.patch.setattr(Path, "unlink", unlink_scratch)
     else:
-        agy.patch.setattr(probe.FileLock, "release", release_lock)
+        agy.patch.setattr(probe.common, "probe_cache_lock", close_lock_with_error)
     if status == "INCONCLUSIVE":
         def fail_launch(*_args: Any) -> None:
             raise RuntimeError("injected launch failure")

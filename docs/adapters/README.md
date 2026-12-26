@@ -20,3 +20,10 @@ mode can miss a tool that writes ([batch](../batch.md)); `ask` observes workspac
 in shared code; its allowlist of existing branches can only shrink. A branch that is not about a provider is cleared with
 `# provider-ok: <reason>`. As of 0.32.0, the ratchet still tracks provider branches in shared code.
 When a branch moves behind the adapter boundary, remove its allowlist entry in the same change.
+
+The launch option verifier uses `ProviderSpec.probe_turn` for arguments, temporary settings, and stdin, including any
+gate on releasing the prompt. It uses `probe_reply` for terminal evidence and `execpolicy_options` for any command
+rules check. Adapters declare `probe_session_paths` when a persistence check needs to locate session files,
+`probe_workspace_scratch` when a probe must run under the trusted workspace, and `read_only_probe_option` when a
+permission check inherits the normal launch options and requires process containment. The verifier's `PROBES` table
+registers the checks and their provider-specific evidence readers.

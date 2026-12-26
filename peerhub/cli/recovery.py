@@ -344,6 +344,17 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/adapters/cc.md",
         exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
                {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
+    "probe_unavailable": GuidanceEntry(
+        code="probe_unavailable",
+        meaning="PeerHub could not load its launch probe extension. No provider CLI was started.",
+        why="The extensions may be disabled, or the PeerHub installation may be incomplete.",
+        recover=[{"argv": ["peerhub", "probe", "--live", "--only", "ag.read_only_tools"],
+                  "purpose": "Retry the read-only ag check. For a different check, use its name from peerhub probe --help.",
+                  "prereqs": "Restore a PeerHub installation with extensions enabled. The check can use provider quota."}],
+        avoid="A prior saved result does not tell you whether the requested check would pass now.",
+        docs="docs/commands.md#launch-option-checks",
+        scope_to_db=False,
+        exits=[{"code": 5, "context": "The extension could not load, so there is no saved result from this run."}]),
     "download_refused": GuidanceEntry(
         code="download_refused",
         meaning="peerhub download refused before it contacted a server, or a file in its result failed. Refusals: "

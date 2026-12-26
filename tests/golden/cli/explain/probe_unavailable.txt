@@ -1,0 +1,12 @@
+Guidance Code: probe_unavailable
+Meaning:       PeerHub could not load its launch probe extension. No provider CLI was started.
+Why:           The extensions may be disabled, or the PeerHub installation may be incomplete.
+Exit Code:     5
+Avoid:         A prior saved result does not tell you whether the requested check would pass now.
+Recovery Steps:
+  1. Command: peerhub probe --live --only ag.read_only_tools
+     Purpose: Retry the read-only ag check. For a different check, use its name from peerhub probe
+              --help.
+     Prereqs: Restore a PeerHub installation with extensions enabled. The check can use provider
+              quota.
+Documentation: docs/commands.md#launch-option-checks
