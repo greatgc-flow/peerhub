@@ -29,6 +29,7 @@ def forbid_host_probes(patch: pytest.MonkeyPatch) -> list[str]:
 
     for name in ("cpu_percent", "virtual_memory", "Process", "process_iter"):
         patch.setattr(monitor_system.psutil, name, reject(name))
+    patch.setattr(monitor_system, "_load_nvml", reject("NVML"))
     patch.setattr(subprocess, "Popen", guarded_popen)
     return calls
 

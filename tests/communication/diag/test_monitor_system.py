@@ -37,6 +37,7 @@ def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     monkeypatch.setattr(monitor_system.psutil, "virtual_memory",
                         lambda: SimpleNamespace(available=round(6.6 * gb), total=32 * gb))
     monkeypatch.setattr(monitor_system.shutil, "disk_usage", disk_usage)
+    monkeypatch.setattr(monitor_system, "_load_nvml", lambda: None)
     monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: None)
     return intervals
 
@@ -412,7 +413,8 @@ def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch
         returncode = -9
 
         def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
-            if timeout == monitor_system.GPU_PROBE_TIMEOUT_SECONDS:
+            if not killed:
+                assert timeout is not None and 0 < timeout <= monitor_system.GPU_PROBE_TIMEOUT_SECONDS
                 raise subprocess.TimeoutExpired("nvidia-smi", timeout)
             drained.append(True)
             return b"", b""

@@ -17,9 +17,11 @@ The command reduces quota detail only after wrapping, and `+N` counts pools omit
 padding can reduce the actual space. On a tight first row, detail shrinks before CPU, RAM, RUN, GPU and
 context are dropped in that order.
 
-CPU and RAM are sampled directly. The GPU probe has a 0.5-second limit and the draw leaves out late or
-unavailable GPU readings. The draw has 2.5 seconds including output. If collection runs late it prints
-`peerhub`. A closed or stalled output pipe ends the draw with exit 0.
+CPU and RAM are sampled directly. The status line uses the [monitor's NVIDIA GPU reader](monitor.md#system).
+Its 0.5-second budget covers both the in-process NVML read and any `nvidia-smi` fallback. The draw leaves
+out late or unavailable GPU readings. The draw targets 2.5 seconds including output. If collection runs
+late, the draw gives the `peerhub` fallback up to 150 ms to write, even if the collection wait has overrun.
+A closed or stalled output pipe ends the draw with exit 0.
 
 Use `--color auto|always|never` to control ANSI color. `NO_COLOR` always disables it.
 Use `--glyphs auto|unicode|ascii` to control the glyphs.
