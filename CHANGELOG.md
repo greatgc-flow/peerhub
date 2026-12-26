@@ -8,6 +8,23 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.22] - 2026-12-26
+
+- Run `peerhub probe --live --only ag.read_only_tools` once after this PeerHub upgrade to save a policy-13 PASS. The check is included in the installed package.
+- A passing read-only ag check covers byte-identical executables. An eligible prior PASS can let changed executables run as unconfirmed. Diagnostics show the current state. Ask receipts and replay keep the notice even if a check passes before a denial continuation. A breach or unfinished check blocks identical copies, including when the check started over an older FAIL.
+- The external write check requests the exact command and saves a detected breach immediately.
+- Interrupting a check leaves it unfinished if the process tree is confirmed ended, both watched folders are unchanged and there is no breach evidence.
+- Loading CLI help and running core commands works with extensions disabled. `peerhub probe` reports when its extension is unavailable.
+- `peerhub probe --json` reports each check's status, evidence, and save state, with progress on stderr.
+- Failed writable native asks now show Git workspace evidence before the recovery hint and include a workspace state in single-ask receipts (#1402).
+- Writable cx asks combine workspace evidence across host-check retries. Writable added directories inside the scanned workspace no longer make that comparison incomplete (#1402).
+- Withheld-reply receipts keep a bounded prefix of the first Antigravity sandbox bypass command when it would exceed the receipt limit.
+- Read NVIDIA GPU utilization and VRAM in process for the Claude Code status line and monitor. Report used VRAM separately from driver reservations and round to whole MiB like `nvidia-smi`, with a bounded `nvidia-smi` fallback when NVML memory info v2 is unavailable.
+- Give the Claude Code status line time to print `peerhub` when collection overruns its deadline.
+- `show ask PROMPT_ID --full --json` now exits 3 for eligible held prompts and returns the incomplete-reply diagnosis with a null response. Pollers previously received exit 1 for these prompts.
+- Incomplete asks now explain why PeerHub withheld the reply and whether reply text was found. Fresh asks and same-request replays show the same stored diagnosis, and receipts keep its code and prompt reference.
+- Withheld replies include a next step. When wrapper output breaks JSON capture, the next step is to fix stdout before asking again. Receipts retain the sandbox-bypass warning when it fits within the size limit.
+
 ## [0.47.21] - 2026-12-26
 
 - `peerhub explain orchestrator-check` says that a Claude Code subagent started without a model runs on the lead's model, so name a model on every delegation.
