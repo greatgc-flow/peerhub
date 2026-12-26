@@ -149,19 +149,23 @@ def test_incomplete_capture_explains_fresh_and_same_id_replay(tmp_path, monkeypa
     harness = CaptureHarness(tmp_path, [prefix, thread, turn, *middle, *([] if no_text else [final]), completed],
                              monkeypatch, capsysbinary)
     finding = b"No reply text was found." if no_text else b"Reply text was found and withheld."
+    wrapper = issue == "non_json_output"
+    action = "fix_stdout_wrapper" if wrapper else "resume_report_only"
+    first_step = b"fix the stdout wrapper" if wrapper else b"report-only"
     for result in (harness.ask("r", mode=mode), harness.ask("r", mode=mode)):
         assert result.rc == 1 and b"\nOK\n" not in result.stdout and b'"OK"' not in result.stdout
         if mode in ("--json", "--final-only"):
             payload = json.loads(result.stdout)
             assert payload["response"] is None and payload["response_output_cause"] == "reply_incomplete"
             assert payload["reply_issue"] == issue
+            assert payload["next_action"] == action
             assert payload.get("unknown_event_types", []) == names
             assert finding in payload["response_output_error"].encode()
             assert payload.get("class", payload["status"]) == "response_output_failed"
         elif mode == "--receipt-only":
             row = json.loads(result.stdout)["rows"][0]
             assert row["reply_issue"] == issue and row["evidence_ref"].startswith("rec-")
-            assert row["next_action"] == "resume_report_only"
+            assert row["next_action"] == action
             assert not {"message", "unknown_event_types", "response_output_error"}.intersection(row)
         else:
             assert finding in result.stderr
@@ -170,6 +174,13 @@ def test_incomplete_capture_explains_fresh_and_same_id_replay(tmp_path, monkeypa
                 assert f"reply_issue={issue}".encode() in result.stdout
             if mode == "--quiet":
                 assert b"chars=0" in result.stdout
+                guidance = result.stdout.split(b" next=", 1)[1]
+            else:
+                guidance, = [line for line in result.stderr.splitlines() if line.startswith(b"next: ")]
+            assert first_step in guidance.lower()
+            assert b"peerhub explain reply_incomplete" in guidance
+            if wrapper:
+                assert b"report-only" not in guidance
     assert harness.provider_starts == 1
 
 
@@ -200,3 +211,24 @@ def test_incomplete_receipt_preserves_diagnosis_in_size_fallback():
     assert row["reply_issue"] == "open_reply_item"
     assert row["evidence_ref"] == prompt and row["next_action"] == "resume_report_only"
     assert "message" not in row and "unknown_event_types" not in row
+
+
+@pytest.mark.parametrize("model_size", [0, 2000])
+def test_incomplete_receipt_preserves_bypass_warning_in_size_fallback(model_size):
+    from peerhub.cli.ask_receipts import _receipt_bytes
+
+    prompt = "rec-123456abcdef"
+    first, second = ("check " + arg * 600 for arg in ("x", "y"))
+    result = dict(
+        status="delivered", certainty="TERMINAL", record_id=prompt, requested_record_id=prompt, reply_complete=False,
+        reply_issue="detail_unavailable", response_output_cause="reply_incomplete",
+        answering_model="m" * model_size,
+        ag_sandbox_bypass=[first, second], ag_bypass_check={"status": "verified"},
+    )
+    encoded = _receipt_bytes(SimpleNamespace(task_class="review", expect_paths=[]), result)
+    assert len(encoded) <= 1000
+    row, = json.loads(encoded)["rows"]
+    assert row["reply_issue"] == "detail_unavailable" and row["evidence_ref"] == prompt
+    assert row["next_action"] == "resume_report_only"
+    assert row["ag_sandbox_bypass"] == [first]
+    assert row["ag_bypass_check"] == "verified"

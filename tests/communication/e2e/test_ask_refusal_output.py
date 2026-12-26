@@ -93,14 +93,17 @@ def test_incomplete_reply_keeps_its_hint(monkeypatch, capsys, mode):
     assert main([*ARGV, mode]) == 1
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
-    hint = "Ask 'cx' on the same stream 'review' with a new request ID for a report-only turn about the prior work."
-    assert f"next: {hint}" in captured.err
+    hint = ("Ask 'cx' on the same stream 'review' with a new request ID for a report-only turn about the prior work. "
+            "Details: peerhub explain reply_incomplete.")
+    next_lines = [line for line in captured.err.splitlines() if "next: " in line]
+    assert len(next_lines) == 1 and next_lines[0].endswith(f"next: {hint}")
     if mode == "--receipt-only":
         row, = payload["rows"]
         assert row["reason"] == "uncertain" and row["next_action"] == "resume_report_only"
         assert "message" not in row and "next" not in row
     elif mode == "--final-only":
-        assert payload == {"response": None, "status": "uncertain", "requested_record_id": None, "session": None}
+        assert payload == {"response": None, "status": "uncertain", "requested_record_id": None, "session": None,
+                           "next_action": "resume_report_only"}
     else:
         assert payload["reason"] == "reply_incomplete"
         assert payload["detail"] == {"error": message}

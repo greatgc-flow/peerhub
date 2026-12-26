@@ -1,1 +1,2 @@
 - Incomplete asks now explain why PeerHub withheld the reply and whether reply text was found. Fresh asks and same-request replays show the same stored diagnosis, and receipts keep its code and prompt reference.
+- Withheld replies include a next step. When wrapper output breaks JSON capture, the next step is to fix stdout before asking again. Receipts retain the sandbox-bypass warning when it fits within the size limit.

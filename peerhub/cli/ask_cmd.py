@@ -678,7 +678,8 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
     payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause",
-                                                  "response_output_code", "reply_issue", "unknown_event_types") if key in result})
+                                                  "response_output_code", "reply_issue", "unknown_event_types",
+                                                  "next_action") if key in result})
     if result.get("response_output_cause") in ("reply_incomplete", "reply_missing"):
         payload["response_output_error"] = result["response_output_error"]
     if error := result.get("error"):
@@ -1194,11 +1195,17 @@ def run_ask(args: argparse.Namespace) -> int:
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     action_hint = render_hold_receipt(result)
-    if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
-        result["next_action"] = "resume_report_only"
-        stream = result.get("stream_id") or args.stream_id
-        if isinstance(stream, str):
-            action_hint = incomplete_hint(args.peer, stream)
+    incomplete = "reply_incomplete" in (result.get("reason"), facts.get("cause"))
+    if incomplete:
+        explain = "peerhub explain reply_incomplete"
+        if result.get("reply_issue") == "non_json_output":
+            result["next_action"] = "fix_stdout_wrapper"
+            action_hint = f"Fix the stdout wrapper before asking again. Details: {explain}."
+        else:
+            result["next_action"] = "resume_report_only"
+            stream = result.get("stream_id") or args.stream_id
+            action_hint = (f"{incomplete_hint(args.peer, stream)} Details: {explain}."
+                           if isinstance(stream, str) else explain)
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
     hint = action_hint or ("retry with the same request ID and a writable --response-out path"
@@ -1337,6 +1344,8 @@ def run_ask(args: argparse.Namespace) -> int:
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
+    elif advice and incomplete:
+        print(f"next: {action_hint}", file=sys.stderr)
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)
