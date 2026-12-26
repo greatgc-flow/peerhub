@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub.cli import ask_cmd
 from peerhub.cli.app import main
 from peerhub.core.store import CoreStore
 from peerhub.extensions import ask as ask_module
@@ -105,7 +106,7 @@ SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outsi
 @pytest.mark.parametrize(("status", "trigger_changes", "retry_changes", "expected", "state"), [
     pytest.param("uncertain", {"first.txt": "added"}, {}, "1 file ([redacted].txt)", "changed", id="edits-then-timeout"),
     pytest.param("not_executed", {"first.txt": "added"}, None,
-                 "1 file ([redacted].txt) (not everything was compared)", "changed", id="edits-then-not-executed"),
+                 "1 file ([redacted].txt)", "changed", id="edits-then-not-executed"),
     pytest.param("uncertain", {}, {}, SCOPED_ZERO, "none_seen", id="no-edits-control"),
     pytest.param("uncertain", None, {}, "unknown (comparison incomplete)", "unknown", id="uncompared-first-turn"),
     pytest.param("uncertain", {"first.txt": "added", "last.txt": "added"}, {"last.txt": "modified"},
@@ -150,9 +151,102 @@ def test_host_check_retry_workspace_evidence(monkeypatch, capsys, status, trigge
             assert {item["path"]: item["change"] for item in changes["files"]} == {
                 **(trigger_changes or {}), **(retry_changes or {}),
             }
-            assert changes["head_changed"] is union and changes["partial"] is union
-            assert changes["comparison_complete"] is (trigger_changes is not None and retry_changes is not None and not union)
+            partial = union or trigger_changes is None
+            assert changes["head_changed"] is union and changes["partial"] is partial
+            assert changes["comparison_complete"] is (not partial)
             assert set(changes) == {"status", "count", "files", "head_changed", "partial", "comparison_complete", "summary"}
+
+
+@pytest.mark.parametrize("end", ["delivered", "failed"])
+@pytest.mark.parametrize(("first_turn", "retry", "count", "complete"), [
+    pytest.param("edits", "edits", 2, True, id="both-edit-control"),
+    pytest.param("edits", "none", 1, True, id="first-edits-control"),
+    pytest.param("edits", "uncompared", 1, False, id="edits-then-uncompared"),
+    pytest.param("edits", "unstarted", 1, True, id="edits-then-unstarted"),
+    pytest.param("none", "edits", 1, True, id="retry-edits-control"),
+    pytest.param("none", "none", 0, True, id="both-clean-control"),
+    pytest.param("none", "uncompared", None, False, id="clean-then-uncompared"),
+    pytest.param("none", "unstarted", 0, True, id="clean-then-unstarted"),
+    pytest.param("uncompared", "edits", 1, False, id="uncompared-then-edits"),
+    pytest.param("uncompared", "none", None, False, id="uncompared-then-clean"),
+    pytest.param("uncompared", "uncompared", None, False, id="both-uncompared"),
+    pytest.param("uncompared", "unstarted", None, False, id="uncompared-then-unstarted"),
+])
+def test_host_check_retry_comparison_matrix(monkeypatch, capsys, end, first_turn, retry, count, complete):
+    def evidence(turn, path):
+        if turn in ("uncompared", "unstarted"):
+            return {"status": "unavailable"}
+        paths = {path: "added"} if turn == "edits" else {}
+        return workspace_changes.DisplayChangeEvidence(
+            dict(workspace_changes.change_evidence(paths), comparison_complete=True),
+            {name: name for name in paths},
+        )
+
+    delivered = dict(status="delivered", certainty="TERMINAL", response="done", stream_id="stream",
+                     response_record_id="rec-aaaaaaaaaaaa", response_position=2,
+                     **reply_evidence(terminal=True, answer_loss=False))
+    check = dict(id="pytest-node", status="fail", base="base", attempts=[])
+    first = _failed_writable_result(**delivered, request_id="first", timeout_policy={"total_seconds": 600},
+                                    host_check=check, workspace_changes=evidence(first_turn, "first.txt"))
+    last = _failed_writable_result(workspace_changes=evidence(retry, "retry.txt"))
+    if end == "delivered":
+        last.update(delivered, host_check=dict(check, status="pass"))
+    if retry == "unstarted":
+        # The delivered case is synthetic to exercise both renderers with NOT_STARTED evidence.
+        last.update(certainty="NOT_STARTED")
+        if end == "failed":
+            last.update(status="not_executed", record_id=None)
+
+    argv = [*ARGV, "--writable", "--expect-paths", "*.txt", "--host-check", "pytest-node", "--host-check-retries", "1"]
+    monkeypatch.setattr(ask_cmd, "_write_response", Mock())
+    expected_paths = [path for turn, path in ((first_turn, "first.txt"), (retry, "retry.txt")) if turn == "edits"]
+    observed = first_turn != "uncompared" or retry in ("edits", "none")
+    unknown = "comparison incomplete" if observed else "comparison unavailable"
+    for flags in ([], ["--quiet"], ["--response-out", "unused-workspace-reply.txt"], ["--verbose"],
+                  ["--json"], ["--receipt-only"]):
+        ask = Mock(side_effect=[first.copy(), last.copy()])
+        monkeypatch.setattr(ask_module, "ask", ask)
+        rc = main([*argv, *flags])
+        if end == "failed" or retry != "unstarted":
+            assert rc == (0 if end == "delivered" else 1)
+        assert ask.call_count == 2
+        output = capsys.readouterr()
+        if flags[:1] in (["--quiet"], ["--response-out"]):
+            assert f"changed={count if count is not None else '?'}" in output.out.splitlines()[0].split()
+            continue
+
+        stderr = output.err
+        if flags == ["--json"]:
+            payload = json.loads(output.out)
+            changes = payload["workspace_changes"]
+            assert changes.get("count") == count
+            assert [item["path"] for item in changes.get("files", [])] == expected_paths
+            assert changes["partial"] is (not complete)
+            assert changes["comparison_complete"] is complete
+            if count is None:
+                assert "no files" not in (changes.get("summary") or "")
+            stderr = payload["stderr"]
+        if flags == ["--receipt-only"]:
+            row, = json.loads(output.out)["rows"]
+            if end == "failed":
+                assert row["workspace"] == ("changed" if count else "none_seen" if count == 0 else "unknown")
+            else:
+                assert "workspace" not in row
+        if end == "failed":
+            if expected_paths:
+                line, = [line for line in stderr.splitlines() if line.endswith(INSPECT_WORKSPACE)]
+                assert all(path in line for path in expected_paths)
+                assert ("not everything was compared" in line) is (not complete)
+            else:
+                expected = SCOPED_ZERO if complete else f"unknown ({unknown})"
+                assert f"changed: {expected}{INSPECT_WORKSPACE}" in stderr.splitlines()
+        elif flags != ["--json"]:
+            if count is None:
+                assert f"changed: unknown ({unknown})" in stderr.splitlines()
+            elif expected_paths and (flags or not complete):
+                line, = [line for line in stderr.splitlines() if line.startswith("changed:")]
+                assert all(path in line for path in expected_paths)
+                assert ("(partial)" in line) is (not complete)
 
 
 @pytest.mark.parametrize(("paths", "head_moved", "complete", "partial", "extra_root", "expected"), [

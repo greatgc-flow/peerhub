@@ -896,6 +896,8 @@ def summary(evidence: object) -> str | None:
     files = [clean_text(str(cast(dict[str, Any], item).get("path"))) for item in items if isinstance(item, dict)]
     partial = " (partial)" if evidence.get("partial") else ""
     head = "; HEAD moved" if evidence.get("head_changed") else ""
+    if partial and evidence.get("count") is None:
+        return f"changed: unknown (comparison incomplete){head}"
     if not count:
         return f"changed: no files{partial}{head}"
     if not files:

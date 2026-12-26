@@ -37,7 +37,8 @@ limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagn
    Use the `workspace_changes` key (including unavailable evidence) to identify native results.
    In `ask.replay_receipt`, require native observation before adding the replay marker (`ask.py:1755-1773`).
    When host-check retries run under one ask, merge all turns' observed paths, retain any moved HEAD
-   or partial flag, and require complete comparisons for every turn. Apply the advice and receipt
+   or partial flag, and require complete comparisons for every turn that started. A missing comparison
+   makes the merged result partial and prevents a reported zero. Apply the advice and receipt
    to a failed final turn even if it was `not_executed`. Each retained turn still has its own evidence.
 2. Classify once for advice and receipt. Order is `changed` when any path or a moved HEAD was seen,
    else `unknown`, else `none_seen`. Unknown covers missing, malformed, partial or incomplete comparison,
@@ -52,7 +53,7 @@ limit today (`ask_cmd.py:382`). Workspace advice has no dependency on that diagn
    receipt-only send the line to stderr. Suppress the later duplicate summary for those results.
    Full JSON keeps `workspace_changes` and captures the line in its existing `stderr` field only
    (`ask_cmd.py:873,1213`). Final-only JSON stays the same. Compact modes keep their current single
-   line and stderr contract. Their `changed=0` still counts file entries when HEAD alone moved.
+   line and stderr contract. With complete coverage, their `changed=0` still counts file entries when HEAD alone moved.
 5. Pass the computed state as an optional argument to `_receipt_bytes` for the row field `workspace`. Keep inspection and
    evidence references as today. Add the field to `_CORE_ROW_FIELDS` and reuse the 1,000-byte fallback
    (`ask_receipts.py:15,46,103-167`, `batch.py:882`). Omit the field for delivered, read-only, API and entirely unstarted asks. Add a smaller fallback only if the cap test requires it.

@@ -242,7 +242,8 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     check["attempts"] = attempts
     if retried:
         check["retried_requests"] = retried
-        comparisons.append(_record(final.get("workspace_changes")) or {})
+        if final.get("certainty") != "NOT_STARTED" and final.get("status") != "not_executed":
+            comparisons.append(_record(final.get("workspace_changes")) or {})
         final["workspace_changes"] = _merge_workspace_comparisons(comparisons)
     if stop is not None:
         check["retry_skipped"] = stop
@@ -255,16 +256,20 @@ def _merge_workspace_comparisons(comparisons: list[dict[str, Any]]) -> dict[str,
 
     observed = [evidence for evidence in comparisons if evidence.get("status") == "observed"]
     if not observed:
-        return {"status": "unavailable"}
+        return {"status": "unavailable", "partial": True, "comparison_complete": False,
+                "summary": "changed: unknown (comparison unavailable)"}
     files = {item["path"]: item for evidence in observed for item in evidence["files"]}
     display_paths = {path: name for evidence in observed if isinstance(evidence, DisplayChangeEvidence)
                      for path, name in evidence.display_paths.items()}
     # A truncated turn's full count still bounds the union from below.
     count = max(len(files), *(evidence["count"] for evidence in observed))
-    merged = dict(status="observed", count=count, files=[files[path] for path in sorted(files)],
+    missing_comparison = len(observed) != len(comparisons)
+    partial = missing_comparison or any(evidence["partial"] for evidence in observed)
+    merged = dict(status="observed", count=None if partial and count == 0 else count,
+                  files=[files[path] for path in sorted(files)],
                   head_changed=any(evidence["head_changed"] for evidence in observed),
-                  partial=any(evidence["partial"] for evidence in observed),
-                  comparison_complete=(len(observed) == len(comparisons)
+                  partial=partial,
+                  comparison_complete=(not missing_comparison
                                        and all(evidence.get("comparison_complete") is True for evidence in observed)))
     return DisplayChangeEvidence(merged, display_paths)
 
@@ -618,6 +623,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         return
 
     changes: dict[str, Any] = result.get("workspace_changes") or {}
+    changed_count = changes.get("count")
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
     fields: dict[str, object] = {"rc": rc, "class": facts.get("class"), "cause": facts.get("cause"), "reset_in": facts.get("reset_in"),
@@ -627,7 +633,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "request": result.get("request_id") or args.request_id,
               "started_at": getattr(args, "ask_started_at_utc", None) or _utc_now(), "ms": elapsed_ms,
               "chars": reply_chars, "out": result.get("response_out"),
-              "changed": changes.get("count", "?"), "outside": breach.get("count"),
+              "changed": "?" if changed_count is None else changed_count, "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None,
               "denied_outside_roots": ",".join(result.get("denied_outside_roots") or []) or None,
               "scratch_unavailable": (scratch.get("reason") if (scratch := _record(result.get("test_scratch"))) is not None
@@ -1273,6 +1279,8 @@ def run_ask(args: argparse.Namespace) -> int:
                 line += " (not everything was compared)"
         elif changes and changes.get("reason") == "replay":
             line = "changed: not compared again (replay)"
+        elif count is None and observed.get("partial") is True:
+            line = f"changed: unknown ({incomplete_coverage or 'comparison incomplete'})"
         elif type(count) is not int or count != 0 or observed.get("head_changed") is not False:
             line = "changed: unknown (comparison unavailable)"
         elif incomplete_coverage or observed.get("partial") is not False:
@@ -1333,7 +1341,8 @@ def run_ask(args: argparse.Namespace) -> int:
             print(f"downstream candidate: {child}", file=sys.stderr)
         if command := facts.get("inspect_command"):
             print(command, file=sys.stderr)
-    if workspace_state is None and not (args.json or args.final_only or summary) and changes:
+    if (workspace_state is None and not (args.json or args.final_only) and changes
+            and (not summary or (retried and changes.get("partial") is True))):
         if isinstance(changed := changes.get("summary"), str):
             print(changed, file=sys.stderr)  # #515
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
