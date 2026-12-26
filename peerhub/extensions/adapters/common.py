@@ -396,6 +396,10 @@ class ProviderSpec:
     # (`CliRuntimeTarget.remember_session`, #1209).
     session_memory_keys: tuple[str, ...] = ()
 
+    @property
+    def has_read_only_gate(self) -> bool:
+        return type(self).read_only_check is not ProviderSpec.read_only_check
+
     def read_only_check(self, base: list[str] | None, env: Mapping[str, str],
                         results: Mapping[str, object]) -> ReadOnlyCheck | None:
         """Return the saved read-only tool policy state for providers that have a check."""

@@ -16,6 +16,7 @@ import pytest
 from peerhub.extensions import accounts
 from peerhub.extensions.adapters import SPECS, CliRuntimeTarget
 from peerhub.extensions.adapters import cli_runtime, common
+from peerhub.extensions.adapters.cc import CcSpec
 from peerhub.extensions.runtime_contract import PrespawnError
 from peerhub.extensions.diag_readiness import _matches_binding
 from tests.communication.adapters.conftest import calls
@@ -90,6 +91,65 @@ def test_reference_and_validated_snapshot_are_immutable(tmp_path):
         ref.slot_id = SLOT_B
     with pytest.raises(FrozenInstanceError):
         snapshot.root_realpath = tmp_path / "elsewhere"
+
+
+@pytest.mark.parametrize("kind", ["cc", "cx"])
+def test_read_only_preflight_without_gate_needs_no_launch_inputs(monkeypatch, kind):
+    target = CliRuntimeTarget(kind, Path.cwd(), account=accounts.AccountRef(SLOT_A))
+
+    def forbidden():
+        pytest.fail("a provider without a gate must not read probe results or resolve a binary for policy validation")
+
+    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", forbidden)
+    monkeypatch.setattr(target, "_base", forbidden)
+    for snapshot in (None, accounts.AccountSnapshot(SLOT_A, kind, Path.cwd() / "account")):
+        if snapshot is not None:
+            target.bind_account_env(snapshot)
+        assert target.validate_execution_policy() is None
+        assert "read_only_check" not in target.execution_metadata()
+
+
+@pytest.mark.parametrize("collect_metadata", [False, True], ids=["direct", "bridge"])
+def test_bound_read_only_gate_rechecks_before_launch(monkeypatch, collect_metadata):
+    root = Path.cwd() / "account"
+    checked = []
+    saved = {"allow": True}
+
+    class GatedSpec(CcSpec):
+        def read_only_check(self, base, env, results):
+            assert base == ["fixture"]
+            assert env["CLAUDE_CONFIG_DIR"] == str(root)
+            assert "ANTHROPIC_API_KEY" not in env
+            checked.append(results["allow"])
+            if results["allow"]:
+                return common.ReadOnlyCheck("passed", "saved proof")
+            return common.ReadOnlyCheck("refused", "proof withdrawn", "proof withdrawn")
+
+    monkeypatch.setitem(SPECS, "cc", GatedSpec())
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "ambient-test-credential")
+    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: saved)
+    target = CliRuntimeTarget("cc", Path.cwd(), command=["fixture"], account=accounts.AccountRef(SLOT_A))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a turn reached subprocess setup without a passing gate")
+
+    monkeypatch.setattr(target, "_check_workspace", forbidden)
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", forbidden)
+    assert target.validate_execution_policy() is None
+    assert checked == []
+    with pytest.raises(PrespawnError, match="account environment has not been bound"):
+        drain(target.deliver(target.create_session(), rec(), []))
+    assert checked == []
+
+    target.bind_account_env(accounts.AccountSnapshot(SLOT_A, "cc", root))
+    check = target.validate_execution_policy()
+    assert check is not None and check.status == "passed"
+    if collect_metadata:
+        assert "read_only_check" not in target.execution_metadata()
+    saved["allow"] = False
+    with pytest.raises(PrespawnError, match="proof withdrawn"):
+        drain(target.deliver(target.create_session(), rec(), []))
+    assert checked == ([True, True, False] if collect_metadata else [True, False])
 
 
 @pytest.mark.parametrize("kind", ["cc", "cx"])

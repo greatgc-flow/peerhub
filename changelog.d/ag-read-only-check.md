@@ -1,3 +1,4 @@
 - Run `python -m tools.cli_option_probe --live --only ag.read_only_tools` once after this PeerHub upgrade to save a policy-13 PASS.
 - A passing read-only ag check covers byte-identical executables. An eligible prior PASS can let changed executables run as unconfirmed, with the state shown in ask receipts, replay and diagnostics. A breach or unfinished check blocks the affected bytes.
 - The external write check requests the exact command and saves a detected breach immediately.
+- Read-only asks using a bound account can complete preflight before its environment is attached. Providers with a saved gate check it against the bound environment before launch.

@@ -21,6 +21,7 @@ from peerhub import _model_config
 from peerhub.extensions import workspace_changes
 from peerhub.extensions.adapters import ag_transport
 from peerhub.extensions.adapters.cli_runtime import CliRuntimeTarget
+from tests.communication.adapters.conftest import FAKE
 from tests.communication.helpers import READ_ONLY_HOST
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="requires Git on PATH")
@@ -417,7 +418,7 @@ def test_a_failed_read_only_check_overrules_a_limit_after_tool_steps(evidence, e
                                       "cc-probe-store", "ag-probe-store", "probe-and-turn"])
 def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mutation) -> None:
     from peerhub.extensions import ask as ask_mod
-    from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime, common
+    from peerhub.extensions.adapters import CliRuntimeTarget, ag, cli_runtime, common
     from peerhub.extensions.bridge_delivery import BridgeDelivery
 
     bridge = _workspace_delivery()
@@ -436,7 +437,8 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     bridge._note.side_effect = lambda *_args, **_kw: contents.update({db + "-wal": "launch recorded"})
     bridge._transition_in.side_effect = lambda *_args, **_kw: contents.update({db: "start recorded", db + "-shm": "index"})
     kind = "ag" if mutation in ("continuation", "ag-probe-store") else "cc"
-    runtime = CliRuntimeTarget(kind, Path.cwd(), command=[sys.executable, "mock-provider"],
+    command = [sys.executable, FAKE]
+    runtime = CliRuntimeTarget(kind, Path.cwd(), command=command,
                                env_unset=[ag_transport.AG_TRANSPORT_ENV])
 
     def probe(_base, flags, **_kwargs):
@@ -481,6 +483,17 @@ def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mu
     token = SimpleNamespace(peer_id=kind, stream_id="stream")
     ask_mod._WorkspaceEvidence.attach(bridge, token, runtime, writable=False)
     if mutation == "ag-probe-store":
+        # Admit the fake command through the real gate before exercising transport detection.
+        identity = common.executable_identity(command, runtime.env)
+        assert identity is not None
+        saved_pass = {
+            "status": "PASS", "checked_at": "2026-01-01T00:00:00+00:00", "policy_version": ag.READ_ONLY_POLICY_VERSION,
+            "evidence": "fake tool-denial check passed", "content": common.executable_content(identity),
+            "size": identity.size,
+        }
+        monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: {
+            "ag": {ag.READ_ONLY_PROBE: {ag.READ_ONLY_PROBE_BINARIES: {identity.fingerprint: saved_pass}}},
+        })
         # Bridge collects execution metadata before taking the delivery baseline.
         assert runtime.execution_metadata(renew=lambda: contents.update({db: "renewed"}))["ag_transport"] == "stream"
     with ExitStack() as cleanup:

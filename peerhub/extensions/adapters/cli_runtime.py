@@ -316,6 +316,8 @@ class CliRuntimeTarget:
         if self._account is not None:
             metadata["env_scrubbed"] = list(self.env_scrubbed)
         self._ag_transport = None
+        if self._child_env is None:
+            return metadata
         try:
             check = self.validate_execution_policy()
         except PrespawnError:
@@ -384,13 +386,13 @@ class CliRuntimeTarget:
         return None if base is None else [*base, *self._spec.launch_prefix(options=self._launch_options)]
 
     def validate_execution_policy(self) -> common.ReadOnlyCheck | None:
-        """Check mandatory provider policy before a turn can launch."""
+        """Check launch policy, deferring the saved gate until the account environment is bound."""
         if self.add_dirs and "add_dir" not in self._launch_options:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
         if self.read_dirs and not self._allow_add_dir:  # #997: the same switch stops every extra folder
             raise PrespawnError(f"--read-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
-        if not self._writable:  # the env exists only once an account is bound
-            return self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
+        if not self._writable and self._spec.has_read_only_gate and self._child_env is not None:
+            return self._spec.require_read_only_launch(self._base(), self._child_env, read_launch_probe_results())
         return None
 
     # ---- discovery (LIVE-004/005): never spends model tokens
@@ -736,6 +738,7 @@ class CliRuntimeTarget:
         if web and not self._web:
             raise PrespawnError("the queued prompt requires --web; retry that ask with its original grant")
         # ---- genuine pre-spawn failures: nothing was created
+        env = self._env  # a turn, including a continuation, requires the environment before checking policy
         read_only_check = self.validate_execution_policy()
         stream = False
         decision = continuation.transport if continuation is not None else None
@@ -794,7 +797,7 @@ class CliRuntimeTarget:
             bypass_baseline = ag_bypass.baseline(requested_vendor_session, agy_version)
             earlier = self._earlier_turns(external_session_id)  # #1209: also a delegation seen only in a stream
         # #514: mark the peer process so project hooks can tell it from the owner's own session.
-        peer_env = common.launch_environment(self._spec, self._env, model_turn=True, options=self._launch_options)
+        peer_env = common.launch_environment(self._spec, env, model_turn=True, options=self._launch_options)
         peer_env.update({PEER_ENV: self.runtime_kind, STREAM_ENV: str(getattr(record, "stream_id", "") or "")})
         self._require_read_dirs(peer_env)  # here, ahead of scratch's own refusal of a moved temp, and again before the spawn
         # #978: a spec may refuse before launch (ValueError) or add per-turn options, with receipt evidence.
