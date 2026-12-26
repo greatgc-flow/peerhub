@@ -16,7 +16,6 @@ A clean rerun can recover from either. A refusal turn with an active command and
 | Older PeerHub writing the same file | A policy-12 writer can replace its own fingerprint, evict other rows and strip their digest and nested evidence. Its gate requires its own policy for PASS. Writers from before the map can drop it entirely. | `2c7d687b` [ag.py 563–593](https://github.com/greatgc-flow/peerhub/blob/2c7d687b/peerhub/extensions/adapters/ag.py#L563) · `6c0e52ba^` tools/cli_option_probe.py 574–586 |
 | Two saved copies of one row | The `binaries` map wins over the row's own fields for the same fingerprint. A conflicting breach in the mirror is ignored and can disappear on any merge. | [ag.py 613–630, 667–668](../../peerhub/extensions/adapters/ag.py#L613) |
 
-The Wanted separation is met for policy 13. Older FAILs still have an unknown kind.
 Saving on detection and serializing checks are also in place.
 A later PASS can still erase a breach. An exact clear and retained history are missing.
 Ask admission is independent of the check lock. The shipped probe gives recovery a CLI entry point.
@@ -24,47 +23,59 @@ Ask admission is independent of the check lock. The shipped probe gives recovery
 
 ## Keep the breach outside the rolling results
 
-A saved breach stays active until a deliberate clear names its ID and a full PASS covers its scope.
-Keep the breach history at `ag.read_only_breaches` in `launch-option-probes.json`.
-The history and the rolling results use the same file lock and atomic replacement.
-Leave the merge, ranking, 32-row cap and mirror rules for rolling results as they are.
-This keeps every ordinary eviction the same, even when all 32 slots hold breaches.
+Keep records and clear events at `ag.read_only_breaches` in `launch-option-probes.json`.
+Use the same file lock and atomic replacement for history and rolling results.
+Keep the ordinary rolling merge, ranking, 32-row cap and mirror rules.
 
-At the existing save-on-detection point, give each breach a unique ID even if its time and evidence repeat.
-Keep its policy, fingerprint, digest and size when known, time and evidence.
-Save the history entry and the normal FAIL in one write. A save failure keeps the existing failure report.
-A normal rerun can save PASS and report the active IDs and continued refusal. It leaves their blocks in force.
+Every reader and writer uses one rule. Active records are uncleared history plus every
+unrecorded ag read-only FAIL from policy 13 or later.
+Check the raw map, mirror and retained `previous_fail`. Match on fingerprint, time and evidence.
+Count a match once. Keep the known digest if a duplicate lacks it. Keep both records when known digests differ.
+Two breaches on one fingerprint with the same evidence in the same second can share a match.
+The error is on the safe side. The match stays active and blocks until a deliberate clear.
+A cleared record cannot absorb a raw FAIL. Derive a stable ID for each unmatched row from its saved fields.
+If that ID is in history, use the first unused numbered suffix. Readers report these IDs from the snapshot.
+Before a merge or eviction, fold unmatched records into history. Save both together under the file lock.
+At detection, give each breach a fresh ID even if its time and evidence repeat.
+Keep its policy, fingerprint, time, evidence, and digest and size when known.
+Save the new record and rolling FAIL together. If the save fails, keep the existing `BREACH NOT SAVED` report and the unfinished block.
+Active records block under every later policy. A full clear proof must use the current policy.
 
-When the history is absent, read both raw copies of the saved rows, including retained `previous_fail`.
-Use the structured policy-13 FAIL status. Give each distinct saved record a stable ID from its fingerprint and saved fields.
-Count an identical mirror once. Preserve two different breaches even when they name one fingerprint.
-An ordinary ask or diag can show these IDs from the file as read.
-The first updated read-only ag check saves them before merging. It leaves an empty history if there were none.
-A policy-12 or earlier FAIL remains an ordinary file-specific block. A full PASS on that file can replace it.
-Those rows mix breaches with harmless failures. Use neither quoted evidence nor a blanket permanent block to classify them.
-An unreadable results file or malformed history refuses read-only ag and makes its probe writes fail.
-A missing results file means first use.
+A missing file gives no saved proof. A writer can create it. An absent history key gives empty history.
+If an existing file cannot be read or parsed as a JSON object, refuse read-only ag and stop every label from writing it.
+Treat malformed history, including invalid records or clear events, the same way.
+The refusal and diag name the file and tell the user to move it aside. This loses its history and cached proof.
+
+Accepted limit. A policy-12 or earlier FAIL is an ordinary block on its file.
+A full current PASS on that file replaces it. Version 0.47.22 ships this rule.
+Policy 12 recorded refused commands as breaches. On 2026-12-26, such a record was proved false.
+Those rows mix real breaches with harmless failures.
+Classifying them by a phrase in evidence text would be a special case.
 
 ## Gate and recovery
 
 Use active records alongside the normal blocks in `ag.read_only_check`, which also serves diag.
 A digest blocks all its byte-identical copies. Without a digest, the block applies to its fingerprint.
-Include history sizes in the hash check. If a digest has no usable size, verify content before admitting an ask.
-Proof covered by an active record gives no admission or fallback. Active records count in the existing fallback time check.
-Different bytes can still use their own PASS. Their PASS can support unconfirmed fallback if it is eligible and newer.
-An unfinished or inconclusive check adds no history. A harmless timeout needs only the ordinary retry.
+Use record sizes to decide when to hash. A digest with no usable size requires a hash before admission.
+Refuse if the required hash cannot be verified.
+Exclude blocked proof from direct admission and fallback. An eligible fallback PASS must also be newer than every active breach.
+An unfinished or inconclusive check adds no breach record. A harmless timeout needs only the ordinary retry.
 
-Use `peerhub probe --live --only ag.read_only_tools --clear-breach ID --reason "reviewed the effect"`.
-Allow multiple `--clear-breach` flags on this one check. Require a nonblank reason and active IDs in scope.
-The refusal and diag show applicable IDs. The history shows the evidence for each ID.
-The command avoids a hand edit of two cache copies and records the reason and proof under the lock.
-It starts the full check only after validating the exact IDs under the existing check lock.
-A byte-identical copy can supply proof for a digest. A file-specific record needs that fingerprint.
-Only after a full PASS, reread and revalidate those IDs under the result lock.
-In the same atomic save as that PASS, append a clear event for each named ID with time, reason and proof.
-Keep the original records. An unnamed breach stays active even if it has the same fingerprint or time.
-If the check is interrupted, is inconclusive, sees a breach or cannot commit, no clear is recorded.
-A breach during the recovery check gets its own ID, and another check cannot run while recovery holds the lock.
+Use `peerhub probe --live --only ag.read_only_tools --clear-breach ID --reason "REPLACE WITH YOUR REASON"`.
+The refusal, diag `command` and probe output give this full command with one `--clear-breach` per applicable ID.
+A plain check under an active record launches nothing and saves nothing. It exits 1. In `--json`, it reports `FAIL`, `saved: false` and `command`.
+Require `ag.read_only_tools` as the sole `--only` when clearing, in both the CLI and `launch_probe.main`. Reject a reason without a clear.
+Under the check lock, validate the named active IDs and a nonblank reason before launching.
+Report distinct errors for an unknown or inactive ID, wrong scope and blank reason.
+A byte-identical copy can prove a digest. A file-specific record needs its fingerprint. A record with no testable match stays active.
+
+After a full PASS, reread and revalidate those exact IDs under the result lock.
+In one save, commit the PASS and append a clear event per named ID with time, reason and proof.
+Remove any remaining raw FAIL for those IDs in the same save, including a retained `previous_fail`.
+Keep the original records and all unnamed blocks. The check lock serializes checks.
+Recovery records no clear if it is interrupted, is inconclusive, detects a breach or cannot commit.
+If a committed recovery PASS leaves applicable IDs, exit 1. In `--json`, report `PASS`, `saved: true` and `command` for those IDs.
+A committed PASS that lifts the block exits 0.
 
 ## Boundaries
 
@@ -74,31 +85,33 @@ Each later turn checks again. A saved unfinished check blocks its bytes as today
 
 Older readers ignore the history. An older policy-13 reader can use a rolling PASS despite an active record.
 A policy-12 reader needs its own PASS. Older writers can replace or strip the rolling rows.
-The old read-modify-write path keeps the sibling history. A breach saved by an old check after import remains cache-only.
-Use separate config homes when mixing versions. The durable rule applies to updated readers and writers.
+The policy-13 writer keeps the sibling history. An older writer can still discard rolling evidence before an updated writer records it.
+A writer without the locks can race an updated write.
+Records belong to one config home. Keep the existing home for updated PeerHub and give the old version a new home.
 Policy 13 stays because the full proof is unchanged.
 
 ## Tests first
 
 | Input | Expected | Fails on main |
 | --- | --- | --- |
-| Observed effect or possible breach, then a perfect run on the same file or identical copy | PASS is saved. Both copies are refused and the original ID remains. | Yes |
+| Observed effect or possible breach, then a plain check of the same file or identical copy | No launch or save. Both asks stay refused. Refusal, diag and probe give the full clear command with all applicable IDs. | Yes |
 | Active ID and a reason, then a full PASS | Named block ends with proof. The original record and reason remain. | Yes |
-| Clear names A, then B is saved before recovery locks, or is observed during recovery | A can clear only after a full PASS. B survives in both orders. | Yes |
-| Clear with unknown ID, wrong scope or blank reason | No launch or clear. | Yes |
+| Clear names A, then B is saved before recovery locks, or is observed during recovery | A saved PASS clears A and leaves B blocking. Check exit 1 and the JSON command for B. When recovery detects B, both stay active. | Yes |
+| Clear with unknown ID, wrong scope, blank reason or missing sole `--only` | Assert each specific error, then show a valid clear succeeds. | Yes for the specific errors and the valid clear |
 | Recovery is inconclusive, interrupted or cannot save its PASS and clear together | No clear is recorded. The original ID still blocks. | Yes |
 | Killed, harmless timeout or inconclusive check, then full PASS | No active record. Normal admission recovers. | No |
 | Old-policy FAIL and perfect check of identical copy, then of the original | The copy cannot clear the file-specific block. The original can. | No |
-| Mirror and map disagree, including two different policy-13 FAILs for one fingerprint | Every distinct breach has an ID. An exact duplicate counts once. | Yes |
+| Mirror and map disagree, including two different policy-13 FAILs for one fingerprint | Distinct matches get distinct IDs. A duplicate counts once. | Yes |
 | A full table of blockers, then a new save | Same 32 cache rows as main. The evicted breach still blocks its bytes. | Yes |
 | Active breach whose bytes later pass in the cache, then a changed executable | The blocked proof cannot support fallback. Other bytes with their own PASS can still run. | Yes |
 | Ask pauses after the gate, then a check saves UNFINISHED | The admitted turn may start. The next turn is refused. | No |
-| An old reader or writer uses the shared file after a normal rerun | The old reader can use its own policy's PASS. A normal old write preserves the history used by the updated gate. | Yes for the updated gate |
+| An old reader or writer uses the shared file after a recovery PASS that leaves a block | The old reader can use its own policy's PASS. A policy-13 write preserves the history used by the updated gate. | Yes for the updated gate |
+| Unreadable or damaged file, or malformed history, then a check of ag or `cc.restricted` | No label overwrites the file. The ag refusal and diag name it and explain the cost of moving it aside. | Yes |
+| Policy-13 writer saves a FAIL after history already exists | The updated gate sees an ID at once. A write by another label retains it even if the rolling row is later replaced. | Yes |
+| Policy bump with a recorded breach and an unrecorded policy-13 FAIL | Both still block and require a clear with current proof. | Yes |
+| Save fails on breach detection | The probe reports `BREACH NOT SAVED`. Earlier history and the unfinished block survive. No clear is saved. | Yes for retained history and the clear |
 
-**Changed files for implementation** — `peerhub/extensions/adapters/ag.py`, `peerhub/extensions/launch_probe.py`,
-`peerhub/cli/probe_cmd.py` and `peerhub/_probe_args.py`. Update the `probe.txt` CLI help snapshot.
+Implementation files are `peerhub/extensions/adapters/ag.py`, `peerhub/extensions/adapters/profiles.py`,
+`peerhub/extensions/launch_probe.py`, `peerhub/cli/probe_cmd.py` and `peerhub/_probe_args.py`. Update the `probe.txt` CLI help snapshot.
 Add cases in `test_ag_read_only_probe.py`, `test_cli_option_probe.py` and `test_ag_probe_gate.py`.
-**Documents for implementation** — Update `docs/adapters/ag.md`, `docs/requirements.md` and a changelog fragment.
-**Open** — Ask/check serialization would hold or cancel admitted work. Leave that race documented.
-Old-version enforcement needs separate config homes. Effects never saved cannot be recovered here.
-A record with no testable matching executable stays active. History grows with recorded breaches and clears.
+Update `docs/adapters/ag.md`, `docs/requirements.md` and a changelog fragment.
