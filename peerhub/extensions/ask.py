@@ -213,8 +213,16 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "denied_outside_roots", "test_scratch") if key in stored})
     if status == "failed_not_started":
         _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
-    for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
+    for evidence_kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('started','terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
+        if evidence_kind == "started":
+            if "read_only_check" in data:
+                result.pop("read_only_check", None)
+                if data["read_only_check"] is not None:
+                    result["read_only_check"] = data["read_only_check"]
+            continue
+        if evidence_kind == "execution_metadata" and delivery["certainty"] != NOT_STARTED and "read_only_check" in data:
+            result["read_only_check"] = data["read_only_check"]
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options",
                     "denied_outside_roots", "test_scratch"):
@@ -1844,7 +1852,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
 
                 launch_env = {**launch_env, ROOT_VARS[account_binding.provider]: account_binding.config_root}
             launch_target.checked_read_dirs(launch_env)
-        validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
+        validate_policy: Callable[[], object] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
         if previous is None and not dry_run and not getattr(target, "stateless", False):

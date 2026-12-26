@@ -746,10 +746,12 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
     return _refused_probe(base, _missing_probe_reason(own, entries))
 
 
-def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
+def require_read_only_probe(base: list[str] | None, env: Mapping[str, str],
+                            results: Mapping[str, object]) -> common.ReadOnlyCheck:
     check = read_only_check(base, env, results)
     if check.status == "refused":
         raise PrespawnError(check.refusal or check.reason)
+    return check
 
 
 def stream_next_action(source: str | None, version: str | None) -> str:
@@ -963,8 +965,8 @@ class AgSpec(common.ProviderSpec):
         return read_only_check(base, env, results)
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
-                                 results: Mapping[str, object]) -> None:
-        require_read_only_probe(base, env, results)
+                                 results: Mapping[str, object]) -> common.ReadOnlyCheck:
+        return require_read_only_probe(base, env, results)
 
     def applicable_options(self, options: frozenset[str], *, writable: bool, task_class: str | None,
                            file_only: bool = False) -> frozenset[str]:

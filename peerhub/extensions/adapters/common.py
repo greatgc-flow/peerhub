@@ -402,10 +402,11 @@ class ProviderSpec:
         return None
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
-                                 results: Mapping[str, object]) -> None:
+                                 results: Mapping[str, object]) -> ReadOnlyCheck | None:
         check = self.read_only_check(base, env, results)
         if check is not None and check.status == "refused":
             raise PrespawnError(check.refusal or check.reason)
+        return check
 
     # #979: the launch option that asks the CLI for a schema-validated vote/review verdict, or None.
     structured_option: str | None = None

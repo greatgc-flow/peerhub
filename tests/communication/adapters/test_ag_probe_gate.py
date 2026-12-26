@@ -10,9 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from peerhub.cli import diag_cmd
+from peerhub.cli.app import main
+from peerhub.extensions import batch, diag_permissions
 from peerhub.extensions.adapters import ag, cli_runtime, common, profiles, registry
+from peerhub.extensions.adapters.ag_transport import AgTransport
 from peerhub.extensions.adapters.process import FirstLineGate
+from peerhub.extensions.diag import DiagnosticReport, ReadonlyDiag
 from peerhub.extensions.runtime_contract import PrespawnError
+from tests.communication.adapters.test_ag_stdin_stream import FAKE, PY, _read_only_ws, kit
+from tests.communication.helpers import READ_ONLY_HOST
 
 
 def _time(second: int) -> str:
@@ -84,7 +91,7 @@ P, F, I, U = "PASS", "FAIL", "INCONCLUSIVE", "UNFINISHED"
     pytest.param({"a": (F, "X", 1)}, "b", "X", "refused 2", ("b", I, "X", 2), id="inconclusive-copy-keeps-breach"),
     pytest.param({"a": ("unknown", "X", 1)}, "b", "X", "refused 2", None, id="unknown-status-blocks-copy"),
 ])
-def test_A2_T1_T7_state_table(tmp_path, monkeypatch, rows, name, content, expected, completion):
+def test_A2_T1_T7_state_table(tmp_path, monkeypatch, capsys, check_diag, rows, name, content, expected, completion):
     files = {alias: _file(tmp_path, alias, args[1] or (content if alias == name else "other"))
              for alias, args in rows.items()}
     if name is not None and name not in files:
@@ -116,8 +123,148 @@ def test_A2_T1_T7_state_table(tmp_path, monkeypatch, rows, name, content, expect
         assert check.reason.startswith("A check of ") is (rule == "2")
     else:
         assert check.refusal is None
+    monkeypatch.setattr(registry, "resolve_binary", lambda _spec: base)
+    assert main([*check_diag, "permissions", "--json"]) == 0
+    peers = json.loads(capsys.readouterr().out)["peers"]
+    assert next(peer for peer in peers if peer["peer"] == "ag")["read_only_check"]["status"] == status
     assert path.read_bytes() == before
     assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.fixture
+def check_diag(tmp_path, monkeypatch):
+    monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [])
+    monkeypatch.setattr(diag_cmd, "_sandbox_bypass_check_state", lambda _peer: None)
+    monkeypatch.setattr(diag_cmd, "_instruction_section", lambda _args: ({}, ""))
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *_args, **_kw: {})
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kw: DiagnosticReport("OK", 1., {}, {}))
+    monkeypatch.setattr(diag_permissions, "permissions_report", lambda: {
+        "status": "OK", "peers": [{"peer": peer, "status": "OK", "files": [], "findings": [], "fixes": []}
+                                   for peer in registry.SPECS],
+    })
+    db = tmp_path / "store.db"
+    db.touch()
+    return ["--db", str(db), "diag"]
+
+
+@pytest.mark.parametrize("status", ["passed", "unconfirmed", "refused"])
+def test_A3_T1_diag_views(tmp_path, monkeypatch, capsys, check_diag, status):
+    base, key = _file(tmp_path, "checked", "X")
+    if status == "unconfirmed":
+        base, _ = _file(tmp_path, "updated", "Y")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    before = json.dumps(_results({key: _row(F if status == "refused" else P, "X", 1)})).encode()
+    path.write_bytes(before)
+    check = ag.read_only_check(base, os.environ, profiles.read_launch_probe_results())
+    assert check.status == status
+    monkeypatch.setattr(registry, "resolve_binary", lambda _spec: base)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("diag launched a process"))
+    files = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    for options in (["--json"], ["--brief", "--json"], ["--plan", "--json"]):
+        assert main([*check_diag, *options]) == 0
+        data = json.loads(capsys.readouterr().out)
+        code = f"read_only_{status}"
+        if "--plan" in options:
+            alerts = [alert["code"] for alert in data["alerts"] or []]
+        else:
+            rows = data.get("read_only_checks", [])
+            alerts = rows if "--brief" in options else [alert["code"] for alert in rows]
+            assert ("read_only_checks" in data) is (status != "passed")
+        assert (code in alerts) is (status != "passed")
+    assert main([*check_diag, "permissions", "--json"]) == 0
+    peers = json.loads(capsys.readouterr().out)["peers"]
+    assert next(peer for peer in peers if peer["peer"] == "ag")["read_only_check"]["status"] == status
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == files
+    if status != "passed":
+        assert main(check_diag) == 0
+        lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("ALERT ag:")]
+        assert len(lines) == 1 and status in lines[0] and len(lines[0].replace(base[0], "")) <= 200
+
+
+def test_A3_T1_failed_lookup_is_a_diag_alert(monkeypatch, capsys, check_diag):
+    def resolve(spec):
+        if spec is registry.AG_SPEC:
+            raise OSError("lookup failed")
+        return None
+
+    monkeypatch.setattr(registry, "resolve_binary", resolve)
+    assert main([*check_diag, "--json"]) == 0
+    alert, = json.loads(capsys.readouterr().out)["read_only_checks"]
+    assert (alert["code"], alert["subject"], alert["action"]) == ("read_only_refused", "ag", None)
+    assert "OSError" in alert["kind"]
+
+
+@READ_ONLY_HOST
+@pytest.mark.parametrize("status", ["unconfirmed", "passed", "writable", "refused", "pass-during-setup", "fail-during-setup"])
+def test_A3_T10_ask_notice(kit, tmp_path, monkeypatch, capsys, status):
+    from peerhub.extensions import ask as ask_module
+
+    _read_only_ws(kit)
+    _, old_key = _file(tmp_path, "previous", "X")
+    command = [PY, FAKE]
+    key = common.executable_fingerprint(command, os.environ)
+    assert key is not None
+    rows = {old_key: _row(P, "X", 1)}
+    if status in {"passed", "refused"}:
+        rows[key] = _row(P if status == "passed" else F, "Y", 2)
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    path.write_text(json.dumps(_results(rows)), encoding="utf-8")
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: cli_runtime.CliRuntimeTarget(
+        kind, workspace, command=command, env_extra=kit.env(), **kw))
+    transport_checks = []
+
+    def transport(*_a, **_kw):
+        transport_checks.append(True)
+        if status in {"pass-during-setup", "fail-during-setup"}:
+            new_row = _row(P if status == "pass-during-setup" else F, "Y", 2)
+            path.write_text(json.dumps(_results({key: new_row})), encoding="utf-8")
+        return AgTransport("stream", "help", None)
+
+    monkeypatch.setattr(cli_runtime.CliRuntimeTarget, "_ag_transport_decision", transport)
+    argv = ["--db", str(tmp_path / "store.db"), "ask", "ag", "Reply briefly", "-w", str(kit.ws)]
+    if status == "writable":
+        launch_options = cli_runtime.enabled_launch_options
+        monkeypatch.setattr(cli_runtime, "enabled_launch_options",
+                            lambda kind, workspace: launch_options(kind, workspace) - {"add_dir"})
+        argv.append("--writable")
+    rc = main([*argv, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    if status in {"refused", "fail-during-setup"}:
+        assert rc != 0 and kit.launches == 0
+        assert transport_checks == ([True] if status == "fail-during-setup" else [])
+        assert "recorded: probe evidence" in json.dumps(result)
+        assert "read_only_check" not in result
+        return
+    assert rc == 0 and result["status"] == "delivered" and kit.launches == 1, result.get("error")
+    assert not kit.probes
+    if status != "unconfirmed":
+        assert "read_only_check" not in result
+        return
+    check = ag.read_only_check(command, os.environ, profiles.read_launch_probe_results())
+    notice = {"status": "unconfirmed", "reason": check.reason, "command": check.command}
+    assert result["read_only_check"] == notice
+    assert json.loads(batch.format_receipt([result], batch_id="fixture"))["rows"][0]["read_only_check"] == "unconfirmed"
+    # A replay keeps the original notice even after the executable gets its PASS.
+    path.write_text(json.dumps(_results({key: _row(P, "Y", 3)})), encoding="utf-8")
+    replay = [*argv, "--request-id", result["request_id"]]
+    assert main([*replay, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["read_only_check"] == notice
+    assert main([*replay, "--receipt-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["rows"][0]["read_only_check"] == "unconfirmed"
+    assert main(replay) == 0
+    captured = capsys.readouterr()
+    assert "read_only_check=unconfirmed" in captured.out
+    assert len([line for line in captured.err.splitlines() if "read-only check: unconfirmed" in line]) == 1
+    assert kit.launches == 1
+
+
+@pytest.mark.parametrize("kind", ["cc", "cx"])
+def test_A3_T10_control_other_peers_have_no_notice(tmp_path, kind):
+    assert "read_only_check" not in cli_runtime.CliRuntimeTarget(kind, tmp_path).execution_metadata()
 
 
 def test_A2_T1_control_first_use_refuses(tmp_path):
@@ -239,14 +386,22 @@ def test_A2_T13_control_missing_init_pin_withholds_prompt():
     assert gate.decided.is_set() and not gate.allowed
 
 
-def test_A2_provider_hook_is_used_by_the_gate(tmp_path, monkeypatch):
+def test_A3_T11_provider_hook_is_used_by_the_gate_and_diag(tmp_path, monkeypatch, capsys, check_diag):
     class Spec(common.ProviderSpec):
         def read_only_check(self, base, env, results):
             assert base == ["fixture"] and results == {"fixture": {}}
             return common.ReadOnlyCheck("refused", "fixture denied", "fixture denied")
 
     monkeypatch.setitem(registry.SPECS, "cc", Spec())
-    monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: {"fixture": {}})
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    path.write_text('{"fixture": {}}', encoding="utf-8")
+    monkeypatch.setattr(registry, "resolve_binary", lambda _spec: ["fixture"])
     target = cli_runtime.CliRuntimeTarget("cc", tmp_path, command=["fixture"])
     with pytest.raises(PrespawnError, match="fixture denied"):
         target.validate_execution_policy()
+    assert main([*check_diag, "--json"]) == 0
+    alerts = json.loads(capsys.readouterr().out)["read_only_checks"]
+    assert any(alert["subject"] == "cc" and alert["code"] == "read_only_refused"
+               and "fixture denied" in alert["kind"] for alert in alerts)

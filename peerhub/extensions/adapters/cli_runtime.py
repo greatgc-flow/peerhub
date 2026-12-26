@@ -315,6 +315,14 @@ class CliRuntimeTarget:
         metadata: dict[str, Any] = {"launch_options": sorted(self._launch_options)}
         if self._account is not None:
             metadata["env_scrubbed"] = list(self.env_scrubbed)
+        self._ag_transport = None
+        try:
+            check = self.validate_execution_policy()
+        except PrespawnError:
+            # Delivery will report the refusal through its pre-spawn failure path.
+            return metadata
+        if notice := self._read_only_notice(check):
+            metadata["read_only_check"] = notice
         if self.runtime_kind == "ag":
             try:
                 decision = self._ag_transport_decision(renew=renew)
@@ -323,6 +331,12 @@ class CliRuntimeTarget:
             self._ag_transport = decision
             metadata.update(decision.metadata())
         return metadata
+
+    def _read_only_notice(self, check: common.ReadOnlyCheck | None) -> dict[str, str | None] | None:
+        if check is None or check.status != "unconfirmed":
+            return None
+        return {"status": check.status, "reason": self._san.clean(check.reason, common.EXCERPT_CHARS),
+                "command": check.command}
 
     def _ag_transport_decision(self, *, renew: Callable[[], None] | None = None) -> ag_transport.AgTransport:
         return ag_transport.select_transport(self._launch_base, self._env, self._workspace, self._spec.binary, renew=renew,
@@ -369,14 +383,15 @@ class CliRuntimeTarget:
         base = self._base()
         return None if base is None else [*base, *self._spec.launch_prefix(options=self._launch_options)]
 
-    def validate_execution_policy(self) -> None:
+    def validate_execution_policy(self) -> common.ReadOnlyCheck | None:
         """Check mandatory provider policy before a turn can launch."""
         if self.add_dirs and "add_dir" not in self._launch_options:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
         if self.read_dirs and not self._allow_add_dir:  # #997: the same switch stops every extra folder
             raise PrespawnError(f"--read-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
         if not self._writable:  # the env exists only once an account is bound
-            self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
+            return self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
+        return None
 
     # ---- discovery (LIVE-004/005): never spends model tokens
     def discover(self, timeout_s: float = 20.0) -> dict[str, Any]:
@@ -721,7 +736,7 @@ class CliRuntimeTarget:
         if web and not self._web:
             raise PrespawnError("the queued prompt requires --web; retry that ask with its original grant")
         # ---- genuine pre-spawn failures: nothing was created
-        self.validate_execution_policy()
+        read_only_check = self.validate_execution_policy()
         stream = False
         decision = continuation.transport if continuation is not None else None
         if continuation is None and is_ag:
@@ -1001,6 +1016,9 @@ class CliRuntimeTarget:
                 created = None
             process: dict[str, object] = dict(provider_pid=proc.pid, provider_created=created,
                                               provider_identity=capture_process_identity(proc.pid))
+            if read_only_check is not None:
+                # A check can finish during transport setup. The launch state supersedes the earlier metadata.
+                process["read_only_check"] = self._read_only_notice(read_only_check)
             if scratch_evidence:
                 process["test_scratch"] = scratch_evidence
             if scratch is not None:
