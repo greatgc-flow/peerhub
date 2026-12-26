@@ -706,10 +706,10 @@ ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
 ASK_RESOURCE_POLL_SECONDS = load_limits.RESOURCE_POLL_SECONDS
 
 
-def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int) -> int:
+def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int, workspace: str | None = None) -> int:
     from peerhub.cli.ask_receipts import emit_receipt as render
 
-    return render(args, result, rc)
+    return render(args, result, rc, workspace)
 
 
 def _wait_for_ask_resources(
@@ -1225,6 +1225,36 @@ def run_ask(args: argparse.Namespace) -> int:
 
             deliver_after_ask(args, result, rc, turn_options, show_budget_warning)
 
+    workspace_state = None
+    changes = _record(result.get("workspace_changes"))
+    if (args.writable and "workspace_changes" in result and result.get("record_id")
+            and result["record_id"] == result.get("requested_record_id") and result.get("certainty") != "NOT_STARTED"
+            and result.get("status") not in ("delivered", "recovered_terminal", "not_executed", "blocked_uncertain")):
+        observed = changes if changes and changes.get("status") == "observed" else {}
+        count = observed.get("count")
+        head_moved = observed.get("head_changed") is True
+        incomplete_coverage = ("writable added roots outside the scan" if args.add_dir else
+                               "comparison incomplete" if observed.get("comparison_complete") is not True else None)
+        workspace_state = "unknown"
+        if (type(count) is int and count > 0) or head_moved:
+            workspace_state = "changed"
+            line = observed.get("summary") if type(count) is int and count > 0 else "changed: HEAD moved"
+            if not isinstance(line, str):
+                line = f"changed: {count} file{'s' if count != 1 else ''}"
+            if incomplete_coverage:
+                line += " (not everything was compared)"
+        elif changes and changes.get("reason") == "replay":
+            line = "changed: not compared again (replay)"
+        elif type(count) is not int or count != 0 or observed.get("head_changed") is not False:
+            line = "changed: unknown (comparison unavailable)"
+        elif incomplete_coverage or observed.get("partial") is not False:
+            line = f"changed: unknown ({incomplete_coverage or 'comparison incomplete'})"
+        else:
+            workspace_state = "none_seen"
+            line = "changed: none seen by Git in -w (ignored files and other folders are outside the scan)"
+        if not compact:
+            notice(f"{line}. The ask gave no reply: inspect before new work.")
+
     if compact:
         _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0,
                           metrics=metrics)
@@ -1235,7 +1265,7 @@ def run_ask(args: argparse.Namespace) -> int:
         mark_ask_terminal(args, rc, terminal_reason)
         return rc
     if args.receipt_only:
-        rc = emit_receipt(args, result, rc)
+        rc = emit_receipt(args, result, rc, workspace_state)
     elif args.final_only:
         final = {**result, "response": display_response}
         if facts["class"] == "response_output_failed":
@@ -1260,7 +1290,6 @@ def run_ask(args: argparse.Namespace) -> int:
             if has_streamed:
                 print()
             print(display_response, end="" if legacy_response is not None and display_response.endswith("\n") else "\n")
-    changes: object = result.get("workspace_changes")
     advice = text_output or summary  # stderr the caller must act on, kept by the default one-line output
     if advice and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
         if text_output and "timeout_policy" in result:
@@ -1276,8 +1305,8 @@ def run_ask(args: argparse.Namespace) -> int:
             print(f"downstream candidate: {child}", file=sys.stderr)
         if command := facts.get("inspect_command"):
             print(command, file=sys.stderr)
-    if not (args.json or args.final_only or summary) and isinstance(changes, dict):
-        if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
+    if workspace_state is None and not (args.json or args.final_only or summary) and changes:
+        if isinstance(changed := changes.get("summary"), str):
             print(changed, file=sys.stderr)  # #515
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
         show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused

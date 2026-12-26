@@ -1,0 +1,2 @@
+- Failed writable native asks now show Git workspace evidence before the recovery hint and include a workspace state in single-ask receipts (#1402). Non-native writable replays omit the workspace comparison marker.
+- Withheld-reply receipts keep a bounded prefix of the first Antigravity sandbox bypass command when it would exceed the receipt limit.

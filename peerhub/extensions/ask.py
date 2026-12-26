@@ -1371,7 +1371,11 @@ class _WorkspaceEvidence:
             if after_at_s < self.before_at_s or not self.primary.alone(self.writer, workspace):
                 return unknown
             self._note("workspace_comparison_v1", before_at_s=self.before_at_s, after_at_s=after_at_s, **comparison)
-            return workspace_changes.changes(self.before, after)
+            evidence = workspace_changes.changes(self.before, after)
+            display_files = [dict(item, path=self._display_path(item["path"])) for item in evidence["files"]]
+            evidence.update(comparison_complete=comparison["comparison_complete"],
+                            summary=workspace_changes.summary(dict(evidence, files=display_files)))
+            return evidence
         except (OSError, RuntimeError, sqlite3.Error, InvocationMarkerError):
             return unknown
 
@@ -1783,7 +1787,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             replay = _read_delivery_result(conn, delivery, peer_id, kind)
             replay.update(lineage_receipt)
             replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id, web=web)
-            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+            if observe and native and workspace_writable:  # #515: a replay observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
             elif (observe and not workspace_writable
                     and (replay.get("status"), replay.get("reason")) == ("cancelled", "cancelled_before_invoke")
@@ -2160,13 +2164,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
-            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+            if observe and native and workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         elif refused:
             result = asdict(CycleResult("not_executed", rec.record_id, refused["delivery_id"], "STARTED",
                                        session_generation=refused["session_generation"],
                                        detail=bridge.delivery_details(refused["delivery_id"])))
-            if writable and runtime is None:
+            if observe and native and workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             def refresh_before_dispatch() -> None:
