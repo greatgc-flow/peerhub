@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import io
 import math
 import os
 import shutil
 import subprocess
+import sys
+import sysconfig
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import Future
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import psutil
 
@@ -20,14 +24,165 @@ from peerhub.core.load_limits import CPU_SAMPLE_SECONDS
 from peerhub.core.text import clean_text
 
 _GB = 1024 ** 3
+_MIB = 1024 ** 2
 GPU_PROBE_TIMEOUT_SECONDS = 2.0
 GPU_WATCH_CACHE_SECONDS = 5.0
 GPU_WATCH_RETRY_SECONDS = 30.0
 _MAX_NVIDIA_SMI_OUTPUT_BYTES = 64 * 1024
+_NVIDIA_SMI_CLEANUP_RESERVE_SECONDS = 0.15
 _NVIDIA_SMI_ARGS = (
     "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
     "--format=csv,noheader,nounits",
 )
+_LINUX_NVML_DIRS = ("/usr/lib64", "/usr/lib", "/lib64", "/lib", "/usr/lib/wsl/lib")
+_LINUX_MULTIARCH = frozenset({"x86_64-linux-gnu", "aarch64-linux-gnu", "i386-linux-gnu"})
+_LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x100
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+_NVML_ERROR_NOT_SUPPORTED = 3
+
+_GpuReading = tuple[list[dict[str, Any]], str, str | None]
+_gpu_lock = threading.Lock()
+_gpu_in_flight: Future[_GpuReading] | None = None
+
+
+class _NvmlUtilization(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+    gpu: int
+
+
+class _NvmlMemoryV2(ctypes.Structure):
+    _fields_ = [
+        ("version", ctypes.c_uint),
+        ("total", ctypes.c_ulonglong),
+        ("reserved", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+    total: int
+    used: int
+
+
+class _NvmlError(Exception):
+    pass
+
+
+def _windows_system_directory() -> Path:
+    from ctypes import wintypes
+
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    get_directory = kernel32.GetSystemDirectoryW
+    get_directory.argtypes = (wintypes.LPWSTR, wintypes.UINT)
+    get_directory.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_directory(buffer, len(buffer))
+    directory = Path(buffer.value)
+    if not 0 < length < len(buffer) or not directory.is_absolute():
+        raise OSError("Windows system directory unavailable")
+    return directory
+
+
+def _windows_program_files() -> Path:
+    import winreg
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0,
+        winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY,
+    ) as key:
+        value, kind = winreg.QueryValueEx(key, "ProgramFilesDir")
+    if kind == winreg.REG_SZ and isinstance(value, str) and Path(value).is_absolute():
+        return Path(value)
+    raise OSError("Windows Program Files directory unavailable")
+
+
+def _load_nvml() -> ctypes.CDLL:
+    if sys.platform == "win32":
+        winmode = _LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | _LOAD_LIBRARY_SEARCH_SYSTEM32
+        try:
+            return ctypes.CDLL(str(_windows_system_directory() / "nvml.dll"), winmode=winmode)
+        except OSError:
+            driver = _windows_program_files() / "NVIDIA Corporation" / "NVSMI"
+            return ctypes.CDLL(str(driver / "nvml.dll"), winmode=winmode)
+    if sys.platform == "linux":
+        multiarch = sysconfig.get_config_var("MULTIARCH")
+        directories = _LINUX_NVML_DIRS
+        if multiarch in _LINUX_MULTIARCH:
+            directories = (f"/usr/lib/{multiarch}", f"/lib/{multiarch}", *directories)
+        for directory in directories:
+            try:
+                return ctypes.CDLL(f"{directory}/libnvidia-ml.so.1")
+            except OSError:
+                continue
+    raise OSError("NVML unavailable")
+
+
+def _nvml_function(lib: ctypes.CDLL, name: str, *argtypes: type[Any]) -> Callable[..., int]:
+    function = getattr(lib, name)
+    function.argtypes = argtypes
+    function.restype = ctypes.c_int
+    return cast(Callable[..., int], function)
+
+
+def _gpu_reading(cards: list[dict[str, Any]], partial: bool) -> _GpuReading:
+    if not cards:
+        return [], "unavailable", "no_devices"
+    if partial:
+        return cards, "partial", "partial_fields"
+    return cards, "ok", None
+
+
+def _read_nvml(deadline: float) -> _GpuReading:
+    lib = _load_nvml()
+    init = _nvml_function(lib, "nvmlInit_v2")
+    shutdown = _nvml_function(lib, "nvmlShutdown")
+    get_count = _nvml_function(lib, "nvmlDeviceGetCount_v2", ctypes.POINTER(ctypes.c_uint))
+    get_handle = _nvml_function(lib, "nvmlDeviceGetHandleByIndex_v2", ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
+    get_name = _nvml_function(lib, "nvmlDeviceGetName", ctypes.c_void_p, ctypes.POINTER(ctypes.c_char), ctypes.c_uint)
+    get_utilization = _nvml_function(
+        lib, "nvmlDeviceGetUtilizationRates", ctypes.c_void_p, ctypes.POINTER(_NvmlUtilization),
+    )
+    get_memory = _nvml_function(lib, "nvmlDeviceGetMemoryInfo_v2", ctypes.c_void_p, ctypes.POINTER(_NvmlMemoryV2))
+    memory_version = ctypes.sizeof(_NvmlMemoryV2) | (2 << 24)
+
+    def checked(call: Callable[..., int], *args: object, allow_unsupported: bool = False) -> bool:
+        if time.monotonic() >= deadline:
+            raise _NvmlError("deadline")
+        status = call(*args)
+        if status == 0:
+            return True
+        if allow_unsupported and status == _NVML_ERROR_NOT_SUPPORTED:
+            return False
+        raise _NvmlError("NVML call failed")
+
+    checked(init)
+    try:
+        count = ctypes.c_uint()
+        checked(get_count, ctypes.byref(count))
+        cards: list[dict[str, Any]] = []
+        had_partial = False
+        for index in range(count.value):
+            handle = ctypes.c_void_p()
+            name = ctypes.create_string_buffer(96)  # NVML_DEVICE_NAME_V2_BUFFER_SIZE
+            utilization = _NvmlUtilization()
+            memory = _NvmlMemoryV2(memory_version)
+            checked(get_handle, ctypes.c_uint(index), ctypes.byref(handle))
+            checked(get_name, handle, name, ctypes.c_uint(len(name)))
+            has_utilization = checked(get_utilization, handle, ctypes.byref(utilization), allow_unsupported=True)
+            has_memory = checked(get_memory, handle, ctypes.byref(memory), allow_unsupported=True)
+            label = clean_text(name.value.decode("utf-8", errors="replace").strip())
+            if not label or label == "[N/A]" or (has_utilization and utilization.gpu > 100):
+                raise _NvmlError("invalid NVML fields")
+            had_partial |= not (has_utilization and has_memory)
+            cards.append({
+                "index": index, "name": label, "utilization_pct": utilization.gpu if has_utilization else None,
+                "vram_used_mib": (memory.used + _MIB // 2) // _MIB if has_memory else None,
+                "vram_total_mib": (memory.total + _MIB // 2) // _MIB if has_memory else None,
+            })
+    finally:
+        # Balance a successful init even when the caller's wait has expired.
+        shutdown_status = shutdown()
+    if shutdown_status != 0:
+        raise _NvmlError("NVML shutdown failed")
+    return _gpu_reading(cards, had_partial)
 
 
 def resolve_nvidia_smi() -> str | None:
@@ -115,13 +270,16 @@ def parse_nvidia_smi_csv(text: str) -> tuple[list[dict[str, Any]], str, str | No
             "vram_used_mib": used_mib,
             "vram_total_mib": total_mib,
         }
-    if not by_index:
-        return [], "unavailable", ("invalid_output" if saw_non_empty else "no_devices")
+    if not by_index and saw_non_empty:
+        return [], "unavailable", "invalid_output"
     gpus = [by_index[idx] for idx in sorted(by_index)]
-    return gpus, ("partial" if had_partial else "ok"), ("partial_fields" if had_partial else None)
+    return _gpu_reading(gpus, had_partial)
 
 
-def _run_nvidia_smi(exe: str, timeout: float) -> tuple[str | None, str | None]:
+def _run_nvidia_smi(exe: str, deadline: float) -> tuple[str | None, str | None]:
+    child_deadline = deadline - _NVIDIA_SMI_CLEANUP_RESERVE_SECONDS
+    if time.monotonic() >= child_deadline:
+        return None, "timeout"
     creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         proc = subprocess.Popen(
@@ -135,11 +293,13 @@ def _run_nvidia_smi(exe: str, timeout: float) -> tuple[str | None, str | None]:
     except OSError:
         return None, "utility_unavailable"
     try:
-        raw_out, raw_err = proc.communicate(timeout=timeout)
+        raw_out, raw_err = proc.communicate(timeout=max(0.0, child_deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         proc.kill()
         try:
-            proc.communicate(timeout=1.0)
+            # Leave part of the reserve for the worker to publish its result.
+            drain_timeout = min(_NVIDIA_SMI_CLEANUP_RESERVE_SECONDS / 2, deadline - time.monotonic())
+            proc.communicate(timeout=max(0.0, drain_timeout))
         except (OSError, subprocess.TimeoutExpired):
             pass
         return None, "timeout"
@@ -153,20 +313,56 @@ def _run_nvidia_smi(exe: str, timeout: float) -> tuple[str | None, str | None]:
     return raw_out.decode("utf-8", errors="replace"), None
 
 
-def probe_gpus(*, wall_fn: Callable[[], float] | None = None,
-               timeout: float = GPU_PROBE_TIMEOUT_SECONDS) -> dict[str, Any]:
-    """Probe local NVIDIA GPUs once via nvidia-smi."""
+def _read_gpus(deadline: float) -> _GpuReading:
+    if time.monotonic() >= deadline:
+        return [], "unavailable", "timeout"
+    try:
+        return _read_nvml(deadline)
+    except (OSError, AttributeError, _NvmlError):
+        pass
+    if time.monotonic() >= deadline:
+        return [], "unavailable", "timeout"
     exe = resolve_nvidia_smi()
     if exe is None:
-        return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": "utility_unavailable", "gpus": []}
-    text, err = _run_nvidia_smi(exe, timeout)
+        return [], "unavailable", "utility_unavailable"
+    text, err = _run_nvidia_smi(exe, deadline)
     if err is not None or text is None:
-        return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": err or "probe_failed", "gpus": []}
-    gpus, status, reason = parse_nvidia_smi_csv(text)
-    if status == "unavailable":
-        return {"gpu_status": "unavailable", "gpu_observed_at": None, "gpu_reason": reason, "gpus": []}
-    now = (wall_fn or time.time)()
-    return {"gpu_status": status, "gpu_observed_at": now, "gpu_reason": reason, "gpus": gpus}
+        return [], "unavailable", err or "probe_failed"
+    return parse_nvidia_smi_csv(text)
+
+
+def _finish_gpu_read(result: Future[_GpuReading], deadline: float) -> None:
+    try:
+        reading = _read_gpus(deadline)
+    except BaseException as exc:
+        result.set_exception(exc)
+    else:
+        result.set_result(reading if time.monotonic() < deadline else ([], "unavailable", "timeout"))
+
+
+def probe_gpus(*, wall_fn: Callable[[], float] | None = None,
+               timeout: float = GPU_PROBE_TIMEOUT_SECONDS) -> dict[str, Any]:
+    """Probe local NVIDIA GPUs within a single NVML and fallback budget."""
+    global _gpu_in_flight
+    deadline = time.monotonic() + timeout
+    with _gpu_lock:
+        result = _gpu_in_flight
+        if result is None or result.done():
+            result = Future[_GpuReading]()
+            # ctypes releases the GIL, but a native call cannot be cancelled. Share
+            # the outstanding read so later draws cannot pile up blocked workers.
+            threading.Thread(target=_finish_gpu_read, args=(result, deadline), daemon=True).start()
+            _gpu_in_flight = result
+    try:
+        gpus, status, reason = result.result(timeout=max(0.0, deadline - time.monotonic()))
+    except TimeoutError:
+        gpus, status, reason = [], "unavailable", "timeout"
+    if time.monotonic() >= deadline:
+        gpus, status, reason = [], "unavailable", "timeout"
+    return {
+        "gpu_status": status, "gpu_observed_at": (wall_fn or time.time)() if gpus else None,
+        "gpu_reason": reason, "gpus": [dict(gpu) for gpu in gpus],
+    }
 
 
 class GpuWatchSampler:

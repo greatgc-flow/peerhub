@@ -175,6 +175,8 @@ def _draw_with_status(
     store_selector: Callable[[str | None], Path | None] | None = None,
     frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
 ) -> tuple[str, bool]:
+    if time.monotonic() >= deadline_at:
+        return "peerhub", True
     result: list[str] = []
 
     def collect() -> None:
@@ -247,6 +249,11 @@ def run_statusline(args: argparse.Namespace) -> int:
     deadline_at = time.monotonic() + DRAW_DEADLINE_SECONDS
     try:
         rendered, stalled = _draw_with_status(args, deadline_at=deadline_at - OUTPUT_RESERVE_SECONDS)
+        output_start = time.monotonic()
+        if stalled or output_start >= deadline_at:
+            rendered, stalled = "peerhub", True
+            # A late wake-up can consume the reserve before output even starts.
+            deadline_at = max(deadline_at, output_start + OUTPUT_RESERVE_SECONDS)
         written = threading.Event()
 
         def write_output() -> None:

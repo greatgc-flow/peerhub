@@ -1,0 +1,2 @@
+- Read NVIDIA GPU utilization and VRAM in process for the Claude Code status line and monitor. Report used VRAM separately from driver reservations and round to whole MiB like `nvidia-smi`, with a bounded `nvidia-smi` fallback when NVML memory info v2 is unavailable.
+- Give the Claude Code status line time to print `peerhub` when collection overruns its deadline.
