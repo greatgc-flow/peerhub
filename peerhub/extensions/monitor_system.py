@@ -320,7 +320,7 @@ def _read_gpus(deadline: float) -> _GpuReading:
         return _read_nvml(deadline)
     except (OSError, AttributeError, _NvmlError):
         pass
-    if time.monotonic() >= deadline:
+    if time.monotonic() >= deadline - _NVIDIA_SMI_CLEANUP_RESERVE_SECONDS:
         return [], "unavailable", "timeout"
     exe = resolve_nvidia_smi()
     if exe is None:

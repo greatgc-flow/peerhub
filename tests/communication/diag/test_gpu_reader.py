@@ -171,6 +171,22 @@ def test_statusline_and_monitor_share_nvml_reader(driver, monkeypatch):
     assert calls == ["init", "shutdown", "init", "shutdown"]
 
 
+def test_no_fallback_starts_when_only_its_cleanup_time_is_left(driver, monkeypatch):
+    nvml, _, _ = driver
+    now = [0.0]
+    resolved = []
+
+    def failing_count(_out):
+        now[0] = 1.99  # the caller may already have given up: clocks tick coarsely
+        return 3
+
+    nvml.nvmlDeviceGetCount_v2 = failing_count
+    monkeypatch.setattr(monitor_system, "time", SimpleNamespace(monotonic=lambda: now[0], time=lambda: 0.0))
+    monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: resolved.append(True))
+    assert monitor_system._read_gpus(2.0) == ([], "unavailable", "timeout")
+    assert resolved == []
+
+
 def test_hung_nvml_keeps_probe_and_draw_deadlines(driver, monkeypatch):
     nvml, _, calls = driver
     entered = threading.Event()
