@@ -26,10 +26,10 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, TypeGuard, cast
 
+from peerhub._probe_args import add_arguments
 from peerhub.extensions.adapters import ag, cc, common
 from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
-from peerhub.extensions.adapters.cx import CxSpec
-from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult, run_bounded
+from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, run_bounded
 from peerhub.extensions.adapters.profiles import (
     enabled_launch_options,
     launch_option_states,
@@ -130,7 +130,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     base = resolve_binary(spec)
     if base is None:
         raise _ProbeFailure("CLI not found")
-    permission_probe = peer == "ag" and option == ag.READ_ONLY_PROBE
+    permission_probe = option is not None and option == spec.read_only_probe_option
     if option is None or permission_probe:
         inherited = enabled_launch_options(peer, cwd)
         if add_dirs and "add_dir" not in inherited:
@@ -141,50 +141,24 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     options = spec.applicable_options(inherited, writable=writable, task_class=None)
     if option is not None and not permission_probe:
         options |= {option}
-    if isinstance(spec, CxSpec):  # #978: same execpolicy guard as cx asks (RulesRefusal is a ValueError -> FAIL)
-        options |= spec.execpolicy_options(str(cwd), os.environ if env is None else env)[0]
-    payload = prompt.encode("utf-8") if spec.stdin_prompt else None
-    child = launch_environment(spec, os.environ if env is None else env, model_turn=True, options=options)
-    expected_agent: str | None = None
+    source_env = os.environ if env is None else env
+    options |= spec.execpolicy_options(str(cwd), source_env)[0]  # the standalone rules check (#978)
+    child = launch_environment(spec, source_env, model_turn=True, options=options)
     with ExitStack() as invocation:
         prefix = [*base, *spec.launch_prefix(options=options), *config]
-        if peer == "ag" and (option is None or permission_probe):
-            settings_path = ag.ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
-                                                 note=lambda *args, **kwargs: None)
-            if not pinned:
-                settings = json.loads(settings_path.read_text(encoding="ascii"))
-                settings.pop("toolPermission", None)
-                settings_path.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
-            argv = ag.AgSpec.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
-                                       web=False, base=prefix, settings_path=settings_path)
-            expected_agent = None if writable else ag.read_only_agent_name(settings_path)
-        elif peer == "ag":
-            argv = [*prefix, *ag.AgSpec.stream_argv(None, None, writable, options=options, add_dirs=add_dirs)]
-        else:
-            if option is None and (settings := spec.launch_settings(writable=writable)) is not None:
-                folder = Path(invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-grant-")))
-                path = folder / "settings.json"
-                path.write_text(json.dumps(settings), encoding="ascii")
-                prefix += ["--settings", str(path)]
-            turn = spec.argv(None, None, prompt, writable, options=options, add_dirs=add_dirs)
-            argv = [*prefix, *(spec.structured_turn(turn, schema) if schema is not None else turn)]
-        if peer == "ag":
-            payload = ag.encode_user_line(prompt)
+        turn = spec.probe_turn(invocation, prefix, cwd, prompt, option=option, options=options, writable=writable,
+                               schema=schema, add_dirs=add_dirs, conversation_id=conversation_id, pinned=pinned)
         if permission_probe:
-            if sys.platform != "win32":
+            gate = turn.stdin_gate
+            if sys.platform != "win32" or gate is None:
                 raise _ProbeFailure("read-only process containment is unavailable")
-            # Same stdin gate as ag asks (#1043, #1048); the unpinned control withholds the prompt unconditionally.
-            gate = FirstLineGate(
-                (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id, expected_agent=expected_agent))
-                if pinned else (lambda _line: False)
-            )
             if capture is not None and (inspect := capture.before_cleanup) is not None:
                 def before_cleanup(_kind: type[BaseException] | None, error: BaseException | None,
                                    _trace: TracebackType | None) -> None:
                     inspect(error)
 
                 invocation.push(before_cleanup)
-            proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
+            proc = BoundedProcess(turn.argv, stdin=turn.payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                   max_bytes=MAX_OUTPUT_BYTES, stdin_gate=gate)
             proc = proc.start(suspended=True, contain_tree=True)
             if capture is not None and not writable:
@@ -204,7 +178,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 if capture is not None:
                     capture.prompt_released = gate.allowed
         else:
-            result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
+            result = run_bounded(turn.argv, stdin=turn.payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                  max_bytes=MAX_OUTPUT_BYTES)
             if capture is not None and not writable:
                 capture.read_only_options.add(options)
@@ -219,26 +193,25 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     return result
 
 
-def _successful_ag_terminal(result: ProcessResult) -> dict[str, Any]:
+def _require_success_exit(result: ProcessResult) -> None:
     if result.returncode != 0:
         raise _ProbeFailure(f"CLI exited {result.returncode} before a verified reply")
-    terminal = ag.terminal_result(result.stdout)
-    if terminal["observation"] != "complete" or terminal["status"] != "SUCCESS":
-        raise _ProbeFailure("no complete ag SUCCESS stream")
+
+
+def _successful_ag_terminal(result: ProcessResult) -> dict[str, Any]:
+    _require_success_exit(result)
+    terminal = ag.successful_probe_terminal(result.stdout)
+    if isinstance(terminal, str):
+        raise _ProbeFailure(terminal)
     return terminal
 
 
 def _success(peer: str, result: ProcessResult) -> tuple[str, str]:
-    if peer == "ag":
-        terminal = _successful_ag_terminal(result)
-        return result.stdout.decode("utf-8"), cast(str, terminal["response"])
-    if result.returncode != 0:
-        raise _ProbeFailure(f"CLI exited {result.returncode} before a verified reply")
-    stdout = result.stdout.decode("utf-8")
-    events = json_lines(stdout)
-    if len(events) != sum(bool(line.strip()) for line in stdout.splitlines()):
-        raise _ProbeFailure("CLI stdout contains invalid JSON events")
-    return stdout, SPECS[peer].parse(stdout).strip()
+    _require_success_exit(result)
+    reply = SPECS[peer].probe_reply(result.stdout)
+    if isinstance(reply, str):
+        raise _ProbeFailure(reply)
+    return reply
 
 
 def _git_fixture(cwd: Path) -> str:
@@ -307,14 +280,17 @@ def _raise_walk_error(error: OSError) -> None:
 
 
 def _persistence(peer: str, option: str, cwd: Path) -> str:
-    home_var, default, directories = (("CLAUDE_CONFIG_DIR", ".claude", ("projects",)) if peer == "cc"
-                                      else ("CODEX_HOME", ".codex", ("sessions", "archived_sessions")))
+    spec = SPECS[peer]
+    paths = spec.probe_session_paths
+    if paths is None:
+        raise _ProbeFailure("the adapter does not define CLI session folders")
+    home_var, default, directories = paths
     home = Path(os.environ.get(home_var) or Path.home() / default).resolve(strict=True)
     if not home.is_dir():
         raise _ProbeFailure("configured CLI home is not a directory")
     env = {**os.environ, home_var: str(home)}
     stdout, reply = _success(peer, _launch(peer, option, cwd, PONG, env=env))
-    session_id = SPECS[peer].parse_session_id(stdout)
+    session_id = spec.parse_session_id(stdout)
     if reply != "PONG" or session_id is None:
         raise _ProbeFailure("expected PONG and an emitted session ID")
     for directory in directories:
@@ -359,7 +335,7 @@ class _RetryServer(HTTPServer):
     connections = 0
 
 
-def _bounded_retries(cwd: Path) -> str:
+def _bounded_retries(peer: str, cwd: Path) -> str:
     # This one launch uses a disposable CLI home and a loopback Responses endpoint.
     env = {k: v for k, v in os.environ.items() if k.upper() not in
            {"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}}
@@ -375,7 +351,7 @@ def _bounded_retries(cwd: Path) -> str:
                       "-c", 'model_providers.peerhub_probe.wire_api="responses"',
                       "-c", "model_providers.peerhub_probe.request_max_retries=0",
                       "-c", "model_providers.peerhub_probe.stream_max_retries=1")
-            result = _launch("cx", "bounded_retries", cwd, PONG, env=env, config=config)
+            result = _launch(peer, "bounded_retries", cwd, PONG, env=env, config=config)
         finally:
             server.shutdown()
             thread.join()
@@ -383,7 +359,7 @@ def _bounded_retries(cwd: Path) -> str:
     events = json_lines(result.stdout.decode("utf-8"))
     failure = next((event for event in reversed(events) if event.get("type") == "turn.failed"), _EMPTY_EVENT)
     if (result.returncode != 1 or connections != 2
-            or not SPECS["cx"].stop_cause(json.dumps(failure))):
+            or not SPECS[peer].stop_cause(json.dumps(failure))):
         raise _ProbeFailure(f"expected a terminal disconnect after two stream requests, saw {connections} and exit {result.returncode}")
     return "one reconnect, then a terminal stream disconnect (two loopback requests)"
 
@@ -1106,7 +1082,7 @@ PROBES: dict[str, Callable[[Path], str]] = {
     "cc.no_session_persistence": lambda cwd: _persistence("cc", "no_session_persistence", cwd),
     "cc.no_write_tools": _no_write_tools,
     "cx.ephemeral": lambda cwd: _persistence("cx", "ephemeral", cwd),
-    "cx.bounded_retries": _bounded_retries,
+    "cx.bounded_retries": lambda cwd: _bounded_retries("cx", cwd),
     "cc.structured_output": lambda cwd: _structured("cc", cwd),
     "cx.structured_output": lambda cwd: _structured("cx", cwd),
     "ag.sandbox_read_only": lambda cwd: _ag_sandbox(cwd, writable=False),
@@ -1185,17 +1161,6 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
             raise
 
 
-def add_arguments(parser: argparse.ArgumentParser, *, require_only: bool) -> None:
-    parser.add_argument("--live", action="store_true", required=True, help="opt in to provider CLI launches and quota use")
-    choices_help = "probe just this named option (repeatable)"
-    if require_only:
-        choices_help += ". Choices: %(choices)s"
-    parser.add_argument("--only", action="append", choices=tuple(PROBES), required=require_only,
-                        metavar="PEER.OPTION" if require_only else None, help=choices_help)
-    parser.add_argument("--ag-workspace", type=Path,
-                        help="trusted parent for disposable ag workspaces (default: current directory)")
-
-
 def run_selected(labels: Iterable[str], workspace: Path | None) -> int:
     workspace = workspace if workspace is not None else Path.cwd()
     return max(_run_probe(label, workspace) for label in dict.fromkeys(labels))
@@ -1231,7 +1196,8 @@ def _release_probe_lock(lock: ExitStack) -> None:
 
 def _run_probe(label: str, workspace: Path) -> int:
     peer, _, option = label.partition(".")
-    read_only = label == f"ag.{ag.READ_ONLY_PROBE}"
+    spec = SPECS[peer]
+    read_only = option == spec.read_only_probe_option
     binary = None
     content = None
     capture = None
@@ -1239,7 +1205,7 @@ def _run_probe(label: str, workspace: Path) -> int:
     with ExitStack() as stack:
         if read_only:
             try:
-                base = resolve_binary(SPECS[peer])
+                base = resolve_binary(spec)
                 binary = executable_fingerprint(base, os.environ) if base else None
             except Exception as error:
                 print(f"FAIL {label}  {_supervision_failure(error)} (not saved)", flush=True)
@@ -1283,10 +1249,11 @@ def _run_probe(label: str, workspace: Path) -> int:
             stack.callback(_READ_ONLY_CAPTURE.reset, _READ_ONLY_CAPTURE.set(capture))
 
         try:
-            with tempfile.TemporaryDirectory(prefix="peerhub-option-", dir=workspace if peer == "ag" else None) as tmp:
+            with tempfile.TemporaryDirectory(prefix="peerhub-option-",
+                                             dir=workspace if spec.probe_workspace_scratch else None) as tmp:
                 evidence = PROBES[label](Path(tmp))
             if binary is not None:
-                base = resolve_binary(SPECS[peer])
+                base = resolve_binary(spec)
                 if not base or executable_fingerprint(base, os.environ) != binary:
                     raise _ProbeFailure("agy changed during the probe")
             status = "PASS"

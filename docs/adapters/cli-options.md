@@ -81,7 +81,7 @@ emitted ID under the selected CLI's session directories. The reconnect check use
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
 The structured-output checks request a fixed AGREE 90 verdict and require it in the structured result.
 The command exits 1 for a failed check or an inconclusive ag read-only check. It exits 2 for invalid arguments,
-an unavailable lock or a result that could not be saved.
+an unavailable lock or a result that could not be saved. It exits 5 when the launch probe extension is unavailable.
 Run it again after changing the installed CLI or its relevant permissions. The saved results are local.
 
 `--fallback-model` remains omitted so the recorded profile and pool retain their original attribution.

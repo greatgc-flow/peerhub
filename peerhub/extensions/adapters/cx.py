@@ -322,6 +322,7 @@ class CxSpec(ProviderSpec):
         "No approval is possible: when an operation is denied, continue with other tools and report what was denied."
     )
     kind, binary, resume_flag, stdin_prompt = "cx", "codex", "resume", True
+    probe_session_paths = ("CODEX_HOME", ".codex", ("sessions", "archived_sessions"))
     can_resume = True
     checks_venv_base = True
     supports_host_check = True  # #1213: its Windows sandbox cannot run some suites, so a host check may run them

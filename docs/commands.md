@@ -16,6 +16,10 @@ See `peerhub temp --help` for the locations outside the search and the limits of
 
 ## Launch option checks
 
+| Command | Purpose |
+| --- | --- |
+| `probe` | Verify selected provider CLI launch options. |
+
 `peerhub probe --live --only PEER.OPTION` runs a live provider CLI check and can spend quota. Repeat
 `--only` to select multiple checks. The command uses the PeerHub config home and needs no store.
 Set `--ag-workspace` to the trusted parent for disposable ag workspaces. It defaults to the current directory.
