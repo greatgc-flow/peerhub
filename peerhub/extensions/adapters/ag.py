@@ -13,6 +13,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 from subprocess import list2cmdline
 from typing import Any, NamedTuple, cast
@@ -533,12 +534,13 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expe
 
 
 # #1171: one saved result per agy executable fingerprint, under `binaries` in the `ag.read_only_tools` row. The row's
-# own fields (status, evidence, checked_at, binary, policy_version) stay the newest valid PASS, the only part 0.47.2
-# and older read; a row with only those fields (written by them) still counts for its `binary`.
+# own fields mirror the newest valid PASS for readers of the original row layout. A policy-13 PASS needs content.
 READ_ONLY_PROBE_BINARIES = "binaries"
-# Saved executables at most. Past it, results that are not a current-policy PASS go first, then the oldest PASS.
 READ_ONLY_PROBE_KEEP = 32
+READ_ONLY_PROBE_COMMAND = "python -m tools.cli_option_probe --live --only ag.read_only_tools"
 _PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions", "content", "size", "last_pass")
+_PROBE_CONTENT = re.compile(r"[0-9a-f]{64}")
+_PROBE_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _check_probe_keep(keep: int) -> int:
@@ -560,11 +562,52 @@ def _policy_version(value: object) -> int | None:
     return int(value) if isinstance(value, float) and value.is_integer() else None
 
 
-def _probe_pass(entry: Mapping[str, object] | None) -> bool:
-    evidence = entry.get("evidence") if entry is not None else None
-    return (entry is not None and entry.get("status") == "PASS"
-            and _policy_version(entry.get("policy_version")) == READ_ONLY_POLICY_VERSION
+def _probe_content(entry: Mapping[str, object]) -> str | None:
+    content = entry.get("content")
+    return content if isinstance(content, str) and _PROBE_CONTENT.fullmatch(content) else None
+
+
+def _current_probe(entry: Mapping[str, object]) -> bool:
+    return _policy_version(entry.get("policy_version")) == READ_ONLY_POLICY_VERSION
+
+
+def _probe_pass(entry: Mapping[str, object]) -> bool:
+    evidence = entry.get("evidence")
+    return (entry.get("status") == "PASS" and _current_probe(entry) and _probe_content(entry) is not None
             and isinstance(evidence, str) and bool(evidence.strip()))
+
+
+def _probe_time(value: object) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            when = datetime.fromisoformat(value)
+            if when.tzinfo is not None:
+                return when.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+    return None
+
+
+def _passing_time(entry: Mapping[str, object]) -> datetime | None:
+    if _probe_pass(entry):
+        return _probe_time(entry.get("checked_at"))
+    if entry.get("status") == "INCONCLUSIVE" and _current_probe(entry) and _probe_content(entry) is not None:
+        return _probe_time(entry.get("last_pass"))
+    return None
+
+
+def _blocking_probe(entry: Mapping[str, object]) -> bool:
+    return entry.get("status") not in ("PASS", "INCONCLUSIVE")
+
+
+def _probe_retention(entry: Mapping[str, object]) -> tuple[int, datetime]:
+    checked = _probe_time(entry.get("checked_at")) or _PROBE_EPOCH
+    if entry.get("status") == "FAIL" or (_current_probe(entry) and _blocking_probe(entry)):
+        return 2, checked
+    passing = _passing_time(entry)
+    if _probe_pass(entry) or passing is not None:
+        return 1, passing or _PROBE_EPOCH
+    return 0, checked
 
 
 def read_only_probe_entries(row: Mapping[str, object]) -> dict[str, dict[str, Any]]:
@@ -584,79 +627,129 @@ def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result:
     entries = read_only_probe_entries(row or {})
     previous = entries.pop(binary, {})
     saved = {field: result[field] for field in _PROBE_FIELDS if field in result and field != "last_pass"}
-    content = saved.get("content")
+    content = _probe_content(saved)
     status = saved.get("status")
-    if _probe_pass(saved) and isinstance(content, str) and content:
+    if _probe_pass(saved):
         entries = {key: entry for key, entry in entries.items()
                    if entry.get("content") != content or entry.get("status") not in ("FAIL", "UNFINISHED")}
     elif previous.get("status") == "FAIL" and status != "FAIL":
         saved = previous
-    elif (status in ("INCONCLUSIVE", "UNFINISHED") and isinstance(content, str) and content
+    elif (status in ("INCONCLUSIVE", "UNFINISHED") and content is not None
           and previous.get("content") == content
-          and _policy_version(previous.get("policy_version")) == _policy_version(saved.get("policy_version"))
-          == READ_ONLY_POLICY_VERSION):
+          and _current_probe(previous) and _current_probe(saved)):
         last_pass = previous.get("checked_at") if _probe_pass(previous) else previous.get("last_pass")
         if isinstance(last_pass, str) and last_pass.strip():
             saved["last_pass"] = last_pass
     # Other policy versions stay (another PeerHub install may share this file) until the cap needs their room.
-    others = sorted(entries.items(), key=lambda item: (_probe_pass(item[1]), str(item[1].get("checked_at", ""))))
+    others = sorted(entries.items(), key=lambda item: _probe_retention(item[1]))
     # A start index, not `others[-(KEEP - 1):]`, which keeps every entry when KEEP is 1 (a -0 slice).
-    kept = [*others[max(0, len(others) - READ_ONLY_PROBE_KEEP + 1):], (binary, saved)]  # passes sort last, newest last
+    kept = [*others[max(0, len(others) - READ_ONLY_PROBE_KEEP + 1):], (binary, saved)]
     top_binary, top = next(((key, entry) for key, entry in reversed(kept) if _probe_pass(entry)), kept[-1])
     return {**top, "binary": top_binary, READ_ONLY_PROBE_BINARIES: dict(kept)}
 
 
-def read_only_probe_refusal(base: list[str] | None, fingerprint: str | None,
-                            entries: Mapping[str, Mapping[str, object]]) -> str:
-    """Why no saved PASS covers this agy. The path appears in this text, never in launch-option-probes.json."""
+def _missing_probe_reason(own: Mapping[str, object] | None, entries: Mapping[str, Mapping[str, object]]) -> str:
+    if own is not None:
+        if not _current_probe(own):
+            version = _policy_version(own.get("policy_version"))
+            shown = version if version is not None else "unknown"
+            return f"Its saved result is for probe policy {shown}; this PeerHub needs {READ_ONLY_POLICY_VERSION}."
+        if own.get("status") == "PASS" and not _probe_pass(own):
+            return "Its saved PASS has no valid evidence or content digest."
+    passes = [(key, entry) for key, entry in entries.items() if entry.get("status") == "PASS"]
+    if any((_probe_pass(entry) or _passing_time(entry) is not None) and not common.legacy_fingerprint(key)
+           for key, entry in entries.items()):
+        return "No saved PASS can cover this agy after the recorded checks."
+    versions = {_policy_version(entry.get("policy_version")) for key, entry in passes if not common.legacy_fingerprint(key)}
+    stale = [str(version) for version in sorted(v for v in versions if v is not None and v != READ_ONLY_POLICY_VERSION)]
+    if None in versions:
+        stale.append("unknown")
+    causes: list[str] = []
+    if stale:
+        causes.append(f"A PASS is saved only for probe policy {', '.join(stale)}; this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
+    if READ_ONLY_POLICY_VERSION in versions:
+        causes.append("A saved PASS for another agy executable has no valid evidence or content digest.")
+    if any(common.legacy_fingerprint(key) for key, _ in passes):
+        causes.append("A PASS saved under the old executable fingerprint (before version 2) does not identify "
+                      "its agy executable, so it is not accepted.")
+    return " ".join(causes) or "No PASS is saved for any agy executable."
+
+
+def _refused_probe(base: list[str] | None, reason: str, *, blocked: str | None = None,
+                   timeout: bool = False) -> common.ReadOnlyCheck:
     shown = base[0] if base else "none found on PATH"
-    own = entries.get(fingerprint) if fingerprint is not None else None
-    # #1212: a PASS saved under a version 1 fingerprint names no single executable, so it covers none.
-    legacy = any(common.legacy_fingerprint(key) and entry.get("status") == "PASS" for key, entry in entries.items())
-    entries = {key: entry for key, entry in entries.items() if not common.legacy_fingerprint(key)}
-    others = sum(1 for key, entry in entries.items() if key != fingerprint and _probe_pass(entry))
-    if fingerprint is None:
-        cause = "PeerHub cannot fingerprint it (a file has no file ID)."
-    elif own is not None and _policy_version(own.get("policy_version")) != READ_ONLY_POLICY_VERSION:
-        version = _policy_version(own.get("policy_version"))
-        shown_version = "unknown" if version is None else version
-        cause = (f"Its saved result is for probe policy {shown_version}; "
-                 f"this PeerHub needs {READ_ONLY_POLICY_VERSION}.")
-    elif own is not None and own.get("status") == "PASS":
-        cause = "Its saved PASS has no evidence."
-    elif own is not None:
-        cause = "Its last saved probe did not PASS."
-    elif not others:
-        # A PASS saved under another probe policy, or a current-policy PASS without evidence.
-        versions = [_policy_version(entry.get("policy_version")) for entry in entries.values() if entry.get("status") == "PASS"]
-        known = sorted({v for v in versions if v is not None} - {READ_ONLY_POLICY_VERSION})
-        stale = [str(v) for v in known]
-        stale += ["unknown"] if None in versions else []
-        causes = [f"A PASS is saved only for probe policy {', '.join(stale)}; "
-                  f"this PeerHub needs {READ_ONLY_POLICY_VERSION}."] if stale else []
-        if READ_ONLY_POLICY_VERSION in versions:
-            causes.append("A saved PASS for another agy executable has no evidence.")
-        if legacy:
-            causes.append("A PASS saved under the old executable fingerprint (before version 2) does not identify "
-                          "its agy executable, so it is not accepted.")
-        cause = " ".join(causes) or "No PASS is saved for any agy executable."
+    prefix = f"Read-only ag requires a saved tool-denial PASS for this agy executable ({shown})."
+    if sys.platform != "win32":
+        reason += " The tool-denial check runs on Windows only."
+        return common.ReadOnlyCheck("refused", reason, f"{prefix} {reason}")
+    if blocked is None:
+        action = (f"Check which agy PATH finds first (Get-Command agy -All), then run {READ_ONLY_PROBE_COMMAND} "
+                  "from the same PATH.")
     else:
-        cause = ""
-    if others:
-        cause += (" " if cause else "") + (f"The saved PASS covers {others} other agy executable"
-                                         f"{'s' if others != 1 else ''}, not this one.")
-    finder = "Get-Command agy -All" if sys.platform == "win32" else "which -a agy"
-    return (f"Read-only ag requires a saved tool-denial PASS for this agy executable ({shown}). {cause} "
-            f"Check which agy PATH finds first ({finder}): put a probed agy first on PATH, or probe this one with "
-            "python -m tools.cli_option_probe --live --only ag.read_only_tools from the same PATH.")
+        action = f"Run {READ_ONLY_PROBE_COMMAND}; a full PASS with {blocked} clears it."
+        if timeout:
+            action += " If the host was only slow, one new check is enough."
+    return common.ReadOnlyCheck("refused", reason, f"{prefix} {reason} {action}", READ_ONLY_PROBE_COMMAND)
+
+
+def _blocked_probe(base: list[str] | None, entry: Mapping[str, object]) -> common.ReadOnlyCheck:
+    shared = _current_probe(entry) and _probe_content(entry) is not None
+    subject = "these agy bytes" if shared else "this file"
+    checked = entry.get("checked_at")
+    when = f" on {checked}" if _probe_time(checked) is not None else ""
+    evidence = entry.get("evidence")
+    evidence = evidence.strip() if isinstance(evidence, str) else ""
+    verdict = "did not finish" if entry.get("status") == "UNFINISHED" else f"recorded: {evidence or 'a blocking result'}"
+    reason = f"A check of {subject}{when} {verdict.rstrip('.')}."
+    return _refused_probe(base, reason, blocked="any copy of these bytes" if shared else "this file",
+                          timeout="timed out" in evidence.casefold() or "timeout" in evidence.casefold())
+
+
+def read_only_check(base: list[str] | None, env: Mapping[str, str],
+                    results: Mapping[str, object]) -> common.ReadOnlyCheck:
+    """Evaluate saved results without launching a probe or writing to the config home."""
+    if not base or (executable := common.executable_identity(base, env)) is None:
+        return _refused_probe(base, "PeerHub cannot fingerprint this agy executable.")
+
+    saved = _mapping(results.get("ag")) or {}
+    entries = read_only_probe_entries(_mapping(saved.get(READ_ONLY_PROBE)) or {})
+    own = entries.get(executable.fingerprint)
+    current = [entry for key, entry in entries.items() if not common.legacy_fingerprint(key) and _current_probe(entry)]
+    content = _probe_content(own) if own is not None and _current_probe(own) else None
+    size = executable.size
+    if content is None and any(type(entry.get("size")) is int and entry["size"] == size for entry in current):
+        try:
+            content = common.executable_content(executable)
+        except (OSError, ValueError):
+            return _refused_probe(base, "PeerHub cannot verify this agy executable's bytes.")
+        if common.executable_identity(base, env) != executable:
+            return _refused_probe(base, "The agy executable changed while its bytes were being verified.")
+
+    if own is not None and (own.get("status") == "FAIL" or (_current_probe(own) and _blocking_probe(own))):
+        return _blocked_probe(base, own)
+    blocked = [entry for entry in current if _blocking_probe(entry)]
+    if content is not None:
+        if match := next((entry for entry in blocked if _probe_content(entry) == content), None):
+            return _blocked_probe(base, match)
+        if any(_probe_pass(entry) and _probe_content(entry) == content for entry in current):
+            return common.ReadOnlyCheck("passed", "A saved tool-denial PASS covers these agy bytes.")
+
+    blocked_bytes = {_probe_content(entry) for entry in blocked}
+    newest = max((when for entry in current if _probe_content(entry) not in blocked_bytes
+                  and (when := _passing_time(entry)) is not None), default=None)
+    if newest is not None and all((when := _probe_time(entry.get("checked_at"))) is not None and newest > when
+                                  for entry in blocked if entry.get("status") == "FAIL"):
+        reason = "These agy bytes have no current PASS. A saved PASS supports an unconfirmed launch."
+        if sys.platform != "win32":
+            return common.ReadOnlyCheck("unconfirmed", reason + " The tool-denial check runs on Windows only.")
+        return common.ReadOnlyCheck("unconfirmed", reason, command=READ_ONLY_PROBE_COMMAND)
+    return _refused_probe(base, _missing_probe_reason(own, entries))
 
 
 def require_read_only_probe(base: list[str] | None, env: Mapping[str, str], results: Mapping[str, object]) -> None:
-    saved = _mapping(results.get("ag")) or {}
-    entries = read_only_probe_entries(_mapping(saved.get(READ_ONLY_PROBE)) or {})
-    fingerprint = common.executable_fingerprint(base, env) if base else None
-    if fingerprint is None or not _probe_pass(entries.get(fingerprint)):
-        raise PrespawnError(read_only_probe_refusal(base, fingerprint, entries))
+    check = read_only_check(base, env, results)
+    if check.status == "refused":
+        raise PrespawnError(check.refusal or check.reason)
 
 
 def stream_next_action(source: str | None, version: str | None) -> str:
@@ -859,12 +952,15 @@ class AgSpec(common.ProviderSpec):
         suffix = self.profile_effort(model, None)
         return frozenset({suffix}) if suffix else None
 
-    read_only_launch_probe = True
     # #1209: agy fixes a conversation's tools when it starts, so a read-only conversation begun before the per-ask
     # agent keeps the delegating tools; this binding starts a fresh one.
     read_only_binding_revision = "agent:1"
     # #1209: each earlier ask's delegation signals, so a delegation seen only in a stream keeps later checks unverified.
     session_memory_keys = ag_bypass.MEMORY_KEYS
+
+    def read_only_check(self, base: list[str] | None, env: Mapping[str, str],
+                        results: Mapping[str, object]) -> common.ReadOnlyCheck:
+        return read_only_check(base, env, results)
 
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
                                  results: Mapping[str, object]) -> None:

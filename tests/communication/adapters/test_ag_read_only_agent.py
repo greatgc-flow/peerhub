@@ -209,7 +209,8 @@ def test_fingerprint_v2_declines_a_file_without_a_file_id(tmp_path: Path, monkey
 
 
 def _pass(policy: int = ag.READ_ONLY_POLICY_VERSION) -> dict[str, object]:
-    return {"status": "PASS", "evidence": "ok", "checked_at": "2026-12-19T00:00:00+00:00", "policy_version": policy}
+    return {"status": "PASS", "evidence": "ok", "checked_at": "2026-12-19T00:00:00+00:00", "policy_version": policy,
+            "content": hashlib.sha256(b"x").hexdigest(), "size": 1}
 
 
 def test_legacy_fingerprint_pass_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,7 +232,7 @@ def test_legacy_fingerprint_pass_is_refused(tmp_path: Path, monkeypatch: pytest.
     ag.require_read_only_probe(base, {}, {"ag": {ag.READ_ONLY_PROBE: ag.merge_read_only_probe(row, current, _pass())}})
 
 
-def test_pass_for_a_case_folded_twin_does_not_admit_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pass_for_a_case_folded_twin_leaves_the_other_unconfirmed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#1212 regression: two executables whose paths fold to one, with equal size and mtime."""
     folder = tmp_path / "bin"
     folder.mkdir()
@@ -244,7 +245,9 @@ def test_pass_for_a_case_folded_twin_does_not_admit_the_other(tmp_path: Path, mo
     monkeypatch.setattr(os.path, "normcase", lambda path: real_normcase(path).replace("agy-1", "agy").replace("agy-2", "agy"))
     probed = common.executable_fingerprint([str(first)], {})
     assert probed is not None
-    results = {"ag": {ag.READ_ONLY_PROBE: ag.merge_read_only_probe(None, probed, _pass())}}
+    results = {"ag": {ag.READ_ONLY_PROBE: ag.merge_read_only_probe(
+        None, probed, {**_pass(), "content": hashlib.sha256(b"one").hexdigest(), "size": 3})}}
+    assert ag.read_only_check([str(first)], {}, results).status == "passed"
     ag.require_read_only_probe([str(first)], {}, results)
-    with pytest.raises(PrespawnError, match="covers 1 other agy executable, not this one"):
-        ag.require_read_only_probe([str(second)], {}, results)
+    assert ag.read_only_check([str(second)], {}, results).status == "unconfirmed"
+    ag.require_read_only_probe([str(second)], {}, results)

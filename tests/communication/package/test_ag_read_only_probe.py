@@ -1912,6 +1912,8 @@ def test_T16_initial_unfinished_evicts_only_the_expected_entry(agy: FakeAgy, wit
             "evidence": f"previous check {index}",
             "checked_at": f"2026-01-01T00:00:{index:02}+00:00",
             "policy_version": probe.ag.READ_ONLY_POLICY_VERSION,
+            "content": f"{index:064x}",
+            "size": 1,
         }
         for index in range(32)
     }
@@ -1928,7 +1930,7 @@ def test_T16_initial_unfinished_evicts_only_the_expected_entry(agy: FakeAgy, wit
     saved = _entries()
     assert len(saved) == 32
     assert saved[BINARY]["status"] == "UNFINISHED" and saved[BINARY]["evidence"] == STARTED
-    evicted = "v2:other-31" if with_failure else "v2:other-00"
+    evicted = "v2:other-00"
     assert {key: row for key, row in saved.items() if key != BINARY} == {
         key: row for key, row in previous.items() if key != evicted
     }

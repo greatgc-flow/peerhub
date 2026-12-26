@@ -375,7 +375,7 @@ class CliRuntimeTarget:
             raise PrespawnError(f"--add-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
         if self.read_dirs and not self._allow_add_dir:  # #997: the same switch stops every extra folder
             raise PrespawnError(f"--read-dir is disabled by launch_options.{self.runtime_kind}.add_dir")
-        if not self._writable and self._spec.read_only_launch_probe:  # the env exists only once an account is bound
+        if not self._writable:  # the env exists only once an account is bound
             self._spec.require_read_only_launch(self._base(), self._env, read_launch_probe_results())
 
     # ---- discovery (LIVE-004/005): never spends model tokens
