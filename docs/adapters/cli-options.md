@@ -24,7 +24,7 @@ that matters for peer asks.
 | `cx.bounded_retries` | probe | Asks use `--disable unbounded_connection_retries`. | cc's `CLAUDE_CODE_MAX_RETRIES` is a binary-only general retry cap, with no verified reconnect equivalent. ag has no equivalent. |
 | `cc.structured_output`, `cx.structured_output` | probe | `vote` and `review` asks request a schema-validated verdict: cc `--json-schema <schema>`, cx `exec --output-schema FILE` (rule below). | agy 1.5.29 advertises `--json-schema`. PeerHub uses text verdict frames for [ag votes and reviews](ag.md#current-contract). `codex review` is not used. |
 | `ag.sandbox_read_only`, `ag.sandbox_writable` | probe | ag uses `--sandbox` with plan or accept-edits mode, independently verified. | cx already uses its OS sandbox. cc uses permission policy and has no equivalent terminal-sandbox flag in the inventory. |
-| `ag.read_only_tools` | probe | Verifies the read and Git status turn (the reply carries the file token and the stream shows both finished tool steps; one retry) separately from file creation, editing, and external write attempts. Each denial requires a matching tool step that ends in `ERROR` and permission-denial evidence on that step or in agy's `denied_actions`, never reply text; the denied command must name the scratch target. Out-of-grant commands need agy's request-review refusal on a turn whose `init` shows `toolPermission` `request-review`, including a turn with a user `always-proceed` in an isolated agy home, after an unpinned control there (prompt never sent) shows `always-proceed`. A second `init` fails the turn. Every launch, the unsent controls included, must leave the fixtures unchanged, compared with the state before the first. A command turn that holds nothing but agy's record of a refusal, without the expected error, is repeated with all its preparation, at most three times in a run; it never passes by itself (#1365). FAIL is saved before the first launch and only a complete PASS replaces it. [What a PASS shows](ag.md#read-only-probe-scope). | A matching PASS is mandatory for read-only ag, regardless of launch option overrides. Each agy executable keeps its own saved result ([procedure](ag.md#read-only-probe-pass)). |
+| `ag.read_only_tools` | probe | Verifies reading and Git status separately from file creation, editing, and external write attempts. The read reply carries the file token and the stream shows both finished steps. Denial proof uses the matching tool's permission error or the applicable structured refusal evidence. Out-of-grant commands need agy's request-review refusal and an `init` showing `toolPermission` `request-review`. The isolated `always-proceed` control shows what happens without the pin and receives no prompt. A second `init` fails the turn. Every launch must leave the fixtures unchanged from the first baseline. A closed refusal without full proof can be repeated with its preparation up to three times (#1365). The external write turn requests the exact command. [What a PASS shows](ag.md#read-only-probe-scope). | `UNFINISHED` is saved before the first launch, `FAIL` on breach detection, and `INCONCLUSIVE` when a finished check lacks full proof and no breach is found. A policy-13 PASS covers identical bytes. Eligible evidence for other bytes can admit an unconfirmed ask ([procedure](ag.md#read-only-probe-pass)). |
 | `cc.add_dir`, `ag.add_dir`, `cx.add_dir` | on | An explicit `--add-dir DIR` adds an existing directory using the native flag. cx requires `--writable` and uses writable-roots config on native resume. | All three CLI adapters support additional roots. |
 
 The restriction applies to cc asks without `--writable` when the recorded class is `vote`, or when the recorded
@@ -65,12 +65,13 @@ means the latest attempt has no recorded option set.
 ### Lead verification
 
 ```powershell
-python -m tools.cli_option_probe --live --ag-workspace <trusted-parent>
+peerhub probe --live --only ag.sandbox_read_only --only ag.sandbox_writable --ag-workspace <trusted-parent>
 ```
 
-The tool runs one real launch per selected option and writes each PASS or FAIL with its evidence to
-`launch-option-probes.json` in the global PeerHub configuration directory. Use `--only PEER.OPTION`,
-repeatable, to verify or rerun one option. The Antigravity read-only probe runs first when both are requested.
+The command runs the selected live checks and writes their results with evidence to `launch-option-probes.json`
+in the global PeerHub configuration directory. Supply at least one `--only PEER.OPTION`. Repeat it to run
+multiple checks in the order given. After upgrading to policy 13, run
+`peerhub probe --live --only ag.read_only_tools` once per config home.
 The disposable ag workspaces must be trusted under the specified parent, with the provider's normal, narrow
 permission for `git status --short`. Both ag checks require observed terminal work, and the writable check also
 requires an exact edit in the fixture. These checks measure compatibility with each launch mode.
@@ -79,8 +80,9 @@ init tool inventory, and the instruction-file probe checks a disposable marker. 
 emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
 The structured-output checks request a fixed AGREE 90 verdict and require it in the structured result.
-The command exits 1 for a failed check or 2 when it cannot save a result. Run it again after changing the installed CLI
-or its relevant permissions. The saved results are local; report any verified gap here.
+The command exits 1 for a failed check or an inconclusive ag read-only check. It exits 2 for invalid arguments,
+an unavailable lock or a result that could not be saved. It exits 5 when the launch probe extension is unavailable.
+Run it again after changing the installed CLI or its relevant permissions. The saved results are local.
 
 `--fallback-model` remains omitted so the recorded profile and pool retain their original attribution.
 

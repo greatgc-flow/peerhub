@@ -37,6 +37,7 @@ def samples(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
     monkeypatch.setattr(monitor_system.psutil, "virtual_memory",
                         lambda: SimpleNamespace(available=round(6.6 * gb), total=32 * gb))
     monkeypatch.setattr(monitor_system.shutil, "disk_usage", disk_usage)
+    monkeypatch.setattr(monitor_system, "_load_nvml", lambda: None)
     monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: None)
     return intervals
 
@@ -215,7 +216,7 @@ def test_lead_cache_and_output_kept_apart():
     row, screen = _lead_screen(facts)
     assert row["context_tokens"] == 2192000
     assert (row["cache_read_tokens"], row["cache_write_tokens"], row["output_tokens"]) == (2100000, 90000, 41000)
-    assert "cache r/w 2.1M/90k" in screen and "out 41k" in screen
+    assert "cache r/w 2.1M/90K" in screen and "out 41K" in screen
 
 
 def test_lead_session_start_from_bounded_head(monkeypatch):
@@ -237,7 +238,7 @@ def test_lead_session_start_from_bounded_head(monkeypatch):
             tail = data[offset:], offset, 0.0
             start = lead_sessions._session_start("fixture", ("projects", "p", name), tail)  # pyright: ignore[reportPrivateUsage]
             _, screen = _lead_screen({"session_start_tokens": start})
-            assert ("start 38k" if name == "early.jsonl" else "start ?") in screen
+            assert ("start 38K" if name == "early.jsonl" else "start ?") in screen
     assert reads == [(name, 65_536, True) for name in transcripts]
 
 
@@ -279,9 +280,9 @@ def test_tokens_strip_from_ask_measurements(token_rows):
     assert head.split() == ["model", "in", "out", "cache", "read", "wr", "hit", "uses", "fresh-in"]
     for peer, model in (("cc", "opus-5.5"), ("cx", "gpt-6.2-sol"), ("ag", "gemini-neon")):
         line = next(row for row in rows if row.lstrip().startswith(f"{peer}.effort"))
-        assert line.split() == [f"{peer}.effort", model, "41k", "10k", "[##########]", "98%", "10k", "9/10", "u3", "2k"]
+        assert line.split() == [f"{peer}.effort", model, "41K", "10K", "[##########]", "98%", "10K", "9/10", "u3", "2K"]
     ga = next(row for row in rows if row.lstrip().startswith("ga.effort"))
-    assert ga.split() == ["ga.effort", "gemini-api", "1k", "1k", "?", "?", "?", "u1", "1k"]
+    assert ga.split() == ["ga.effort", "gemini-api", "1K", "1K", "?", "?", "?", "u1", "1K"]
 
 
 @pytest.mark.parametrize("adaptive", [False, True])
@@ -412,7 +413,8 @@ def test_gpu_missing_utility_access_denial_and_timeout_reap(samples, monkeypatch
         returncode = -9
 
         def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
-            if timeout == monitor_system.GPU_PROBE_TIMEOUT_SECONDS:
+            if not killed:
+                assert timeout is not None and 0 < timeout <= monitor_system.GPU_PROBE_TIMEOUT_SECONDS
                 raise subprocess.TimeoutExpired("nvidia-smi", timeout)
             drained.append(True)
             return b"", b""

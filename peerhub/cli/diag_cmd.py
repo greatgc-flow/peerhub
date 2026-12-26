@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import textwrap
@@ -441,14 +442,14 @@ def _sandbox_bypass_check_state(peer: str) -> dict[str, Any] | None:
     """The after-ask sandbox-bypass check state from the cached CLI version only: no probe, no provider (#1147)."""
     from peerhub.extensions.adapters.common import read_cached_cli_version
     from peerhub.extensions.adapters.registry import SPECS
-    from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
+    from peerhub.extensions.quota_probes.common import real_command, resolve_sys_dir
 
     spec = SPECS.get(peer)
     if spec is None:
         return None
     try:
         command = real_command(peer, resolve_sys_dir())
-        cached = read_cached_cli_version(command, launch_env(peer)) if command else None
+        cached = read_cached_cli_version(command, os.environ) if command else None
     except Exception:  # an unreadable cache is an unknown version, never a diag failure
         cached = None
     return spec.sandbox_bypass_check_state(cached.version if cached is not None and cached.failure is None else None)
@@ -462,7 +463,7 @@ def _ag_self_update_alerts() -> list[dict[str, Any]]:
     from peerhub.extensions.adapters.ag_self_update import self_update_alerts
     from peerhub.extensions.adapters.common import read_cached_cli_version
     from peerhub.extensions.adapters.registry import AG_SPEC, resolve_binary
-    from peerhub.extensions.quota_probes.common import launch_env, real_command, resolve_sys_dir
+    from peerhub.extensions.quota_probes.common import real_command, resolve_sys_dir
 
     commands: list[list[str]] = []
     unchecked: list[str] = []
@@ -477,11 +478,57 @@ def _ag_self_update_alerts() -> list[dict[str, Any]]:
     versions: list[tuple[str, str | None]] = []
     for command in commands:  # each executable's own cached evidence; one never stands in for another
         try:
-            cached = read_cached_cli_version(command, launch_env("ag"))
+            cached = read_cached_cli_version(command, os.environ)
         except Exception:  # unknown version evidence; the staging rows stand
             cached = None
         versions.append((command[0], cached.version if cached is not None and cached.failure is None else None))
     return self_update_alerts([command[0] for command in commands], versions, unchecked)
+
+
+def _read_only_checks() -> dict[str, dict[str, Any]]:
+    """Use the ask's executable lookup and saved check without preparing a launch environment."""
+    from peerhub.extensions.adapters.common import ReadOnlyCheck
+    from peerhub.extensions.adapters.profiles import read_launch_probe_results
+    from peerhub.extensions.adapters.registry import SPECS, resolve_binary
+
+    results = read_launch_probe_results()
+    checks: dict[str, dict[str, Any]] = {}
+    for peer, spec in SPECS.items():
+        base = None
+        try:
+            base = resolve_binary(spec)
+            check = spec.read_only_check(base, os.environ, results)
+        except Exception as exc:  # display an unreadable check without changing the diagnostic exit code
+            check = ReadOnlyCheck("refused", f"Could not determine the read-only check ({type(exc).__name__}).")
+        if check is not None:
+            fact: dict[str, Any] = {"status": check.status, "reason": clean_text(check.reason)}
+            if check.command is not None:
+                fact["command"] = check.command
+            if base:
+                fact["path"] = clean_text(base[0])
+            checks[peer] = fact
+    return checks
+
+
+def _read_only_check_alerts() -> list[dict[str, Any]]:
+    alerts: list[dict[str, Any]] = []
+    for peer, check in _read_only_checks().items():
+        status = check["status"]
+        if status == "passed":
+            continue
+        state = "read-only asks run unconfirmed" if status == "unconfirmed" else "read-only asks refused"
+        command = check.get("command")
+        path = check.get("path")
+        prefix = f"ALERT {peer}: {state}: "
+        suffix = f" -> {command}" if command else ""
+        limit = 200 - len(prefix) - len(suffix) - bool(path)
+        reason = textwrap.shorten(check["reason"], width=max(4, limit), placeholder="...")
+        alert = {"code": f"read_only_{status}", "subject": peer, "kind": f"{state}: " + (f"{path} " if path else "") + reason,
+                 "severity": "high" if status == "refused" else "warn", "action": command}
+        if path:
+            alert["path"] = path
+        alerts.append(alert)
+    return alerts
 
 
 def _refuse_option(parser: argparse.ArgumentParser, message: str) -> NoReturn:
@@ -657,7 +704,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                                          later=lambda at: build(plan_report_after(rep, at)),
                                          windows=partial(plan_reading_windows, rep),
                                          plan_alert_rows=[*plan_alerts(obs_items, diag_quota.plan_history(obs_db or args.db),
-                                                                       rep.read_at), *_ag_self_update_alerts()])
+                                                                       rep.read_at), *_ag_self_update_alerts(),
+                                                          *_read_only_check_alerts()])
                 if not args.json:
                     plan_output = render_plan_text(decision, admission_lines=admission_lines)
                 elif args.monitor == "summary":
@@ -701,11 +749,14 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             ["peers", "streams", "resource_pools", "observations"], include_quota_samples=True)
         _, profiles_by_pool = _diagnostic_profiles()
         self_update = _ag_self_update_alerts()  # #1201: display only; the status and exit code are unchanged
+        read_only_alerts = _read_only_check_alerts()
         if args.json:
             data = dashboard_data(rep, profiles_by_pool=profiles_by_pool, include_streams=args.show_all)
             data["streams"] = _stream_summary(rep)
             if self_update:
                 data["agy_self_update"] = self_update
+            if read_only_alerts:
+                data["read_only_checks"] = read_only_alerts
             if venv_issue is not None:
                 data["venv"] = venv_issue
             if helper_issue is not None:
@@ -719,6 +770,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 fields["sections"] = {name: section.status for name, section in rep.sections.items()}
                 if self_update:
                     fields["agy_self_update"] = [alert["code"] for alert in self_update]
+                if read_only_alerts:
+                    fields["read_only_checks"] = [alert["code"] for alert in read_only_alerts]
                 print(_brief_json(fields, BRIEF_DASHBOARD_BYTES), flush=True)
             else:
                 data["store_selection"] = store
@@ -729,6 +782,9 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                               store_source=store["source"], store_note=store_note, profiles_by_pool=profiles_by_pool), flush=True)
             for alert in self_update:
                 print(f"ALERT ag: {clean_text(alert['kind'])} -> {alert['action']}", flush=True)
+            for alert in read_only_alerts:
+                action = f" -> {alert['action']}" if alert["action"] else ""
+                print(f"ALERT {alert['subject']}: {alert['kind']}{action}", flush=True)
             if venv_issue is not None:
                 print(f"WARNING {venv_issue['class']}: {venv_issue['path']}; {venv_issue['remediation']}", file=sys.stderr)
             print(_instruction_section(args)[1], flush=True)
@@ -737,9 +793,12 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.action == "permissions":  # static: reads the CLIs' settings files, no store, no provider
         from peerhub.extensions.diag_permissions import format_permissions, permissions_report
         rep = permissions_report()
+        checks = _read_only_checks()
         for peer in rep["peers"]:
             if (state := _sandbox_bypass_check_state(str(peer["peer"]))) is not None:
                 peer["sandbox_bypass_check"] = state  # #1147: a fact; it never changes the status or exit code
+            if (check := checks.get(peer["peer"])) is not None:
+                peer["read_only_check"] = check
         print(json.dumps(rep, separators=(",", ":"), ensure_ascii=True) if args.json else format_permissions(rep))
         return 0 if rep["status"] == "OK" else 4
     if args.action == "readiness":

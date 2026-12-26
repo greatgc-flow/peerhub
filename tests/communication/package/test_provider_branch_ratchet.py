@@ -43,6 +43,10 @@ _COLLECTORS = frozenset({"frozenset", "set", "tuple", "list"})
 COMPOSITION_ROOTS = frozenset({  # modules whose job is to list the providers: exempt from the `import` rule only
     "peerhub/extensions/adapters/registry.py", "peerhub/extensions/quota_probes/__init__.py",
 })
+PROVIDER_IMPORTS = {
+    # The launch checks inspect evidence defined by these two adapters.
+    "peerhub/extensions/launch_probe.py": frozenset({"peerhub.extensions.adapters.ag", "peerhub.extensions.adapters.cc"}),
+}
 
 
 def _ids() -> frozenset[str]:
@@ -141,7 +145,10 @@ class _Scanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _import(self, modules: list[str], node: ast.AST) -> None:
-        if self.relpath not in COMPOSITION_ROOTS and any(module in self.provider_modules for module in modules):
+        allowed = PROVIDER_IMPORTS.get(self.relpath, frozenset())
+        if self.relpath not in COMPOSITION_ROOTS and any(
+            module in self.provider_modules and module not in allowed for module in modules
+        ):
             self._hit("import", node)
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -318,6 +325,13 @@ def command_tail(kind):
     assert found["peerhub/extensions/adapters/shared.py::command_tail::import"] == 1
     root, _ = scan_source("peerhub/extensions/adapters/registry.py", "from peerhub.extensions.adapters import ag, cc, cx\n", ids)
     assert not root  # a composition root lists the providers by design
+
+
+def test_launch_probe_can_import_only_the_specific_adapters_it_uses() -> None:
+    path = "peerhub/extensions/launch_probe.py"
+    source = "from peerhub.extensions.adapters import ag, cc, cx\n"
+    found, _ = scan_source(path, source, frozenset({"ag", "cc", "cx"}))
+    assert found == {f"{path}::<module>::import": 1}
 
 
 def test_the_freeze_never_admits_a_key_absent_from_the_allowlist() -> None:

@@ -1811,6 +1811,51 @@
       ]
     },
     {
+      "command": "probe",
+      "options": [
+        {
+          "default": null,
+          "dest": "ag_workspace",
+          "flags": [
+            "--ag-workspace"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": false,
+          "dest": "live",
+          "flags": [
+            "--live"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "only",
+          "flags": [
+            "--only"
+          ],
+          "positional": false,
+          "required": true,
+          "takes_value": true
+        }
+      ]
+    },
+    {
       "command": "profile check",
       "options": [
         {
@@ -1930,6 +1975,16 @@
           "positional": false,
           "required": false,
           "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "since",
+          "flags": [
+            "--since"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
         },
         {
           "default": null,
@@ -2426,6 +2481,91 @@
           "positional": true,
           "required": true,
           "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "statusline install",
+      "options": [
+        {
+          "default": false,
+          "dest": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": false,
+          "dest": "force",
+          "flags": [
+            "--force"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": null,
+          "dest": "install_max_lines",
+          "flags": [
+            "--max-lines"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        }
+      ]
+    },
+    {
+      "command": "statusline status",
+      "options": [
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "statusline uninstall",
+      "options": [
+        {
+          "default": false,
+          "dest": "dry_run",
+          "flags": [
+            "--dry-run"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
         }
       ]
     },
@@ -3266,6 +3406,61 @@
           "dest": "json",
           "flags": [
             "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        }
+      ]
+    },
+    {
+      "command": "statusline",
+      "options": [
+        {
+          "default": "auto",
+          "dest": "color",
+          "flags": [
+            "--color"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "auto",
+          "dest": "glyphs",
+          "flags": [
+            "--glyphs"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": "==SUPPRESS==",
+          "dest": "json",
+          "flags": [
+            "--json"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": false
+        },
+        {
+          "default": 2,
+          "dest": "max_lines",
+          "flags": [
+            "--max-lines"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
+          "default": false,
+          "dest": "peerhub_entry",
+          "flags": [
+            "--peerhub-entry"
           ],
           "positional": false,
           "required": false,

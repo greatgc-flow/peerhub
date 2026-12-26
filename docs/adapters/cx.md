@@ -53,7 +53,7 @@ See [tool permissions and web access](../permissions.md#web-access).
 
 ### Execpolicy rules
 
-Asks (`exec` and `exec resume`), `tools/model_ping.py` and `tools/cli_option_probe.py` pass `--ignore-rules`, so
+Asks (`exec` and `exec resume`), `tools/model_ping.py` and `peerhub probe` pass `--ignore-rules`, so
 user and project execpolicy `.rules` files never load: a Codex `allow` rule would
 run its command outside the sandbox without asking (#978). The fixed operations
 (quota, account, model catalog, update checks and the Windows scratch probe) do
@@ -351,4 +351,7 @@ attempt, the exit code, timeouts, whether the job emptied, 4 KiB output tails an
 tasks changed. `status` is `pass`, `fail`, `skipped`, `refused` or `uncertain`; a delivered reply keeps exit 0 and
 anything but `pass` sets `inspect`. `--host-check-retries N` (0 to 3, default 0) resumes the same cx session with a
 failed check's sanitized output tail and checks again, within the first ask's total limit and quota gate, gated
-against the first launch `HEAD`.
+against the first launch `HEAD`. The final ask result combines workspace evidence from every turn that started.
+A missing comparison makes the merged evidence partial. If no edits were seen in a partial comparison, compact output
+shows `changed=?` and JSON reports an unknown count. If the last retry gives no reply or never starts, the workspace
+notice and receipt still reflect earlier turns.

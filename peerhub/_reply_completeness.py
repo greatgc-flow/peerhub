@@ -28,6 +28,57 @@ REPLY_OMISSION = {
     "unverified": "[Unverified reply omitted]",
 }
 
+# In descending order of diagnostic priority.
+REPLY_ISSUE_MESSAGES = {
+    "turn_unattributed": "The events could not be assigned to one completed turn.",
+    "capture_gap": "A capture limit prevented PeerHub from verifying the whole reply.",
+    "unsupported_event": "The stream used an unsupported event, item or phase.",
+    "invalid_record": "The stream contained a damaged JSON event.",
+    "non_json_output": "Provider stdout contained a line outside the JSON event stream.",
+    "invalid_reply_item": "A reply item had missing, invalid or conflicting fields.",
+    "open_reply_item": "A reply item started and did not complete.",
+    "commentary_only": "The stream contained commentary or analysis without a final reply.",
+    "detail_unavailable": "No complete reply was verified. The specific cause is unavailable.",
+}
+REPLY_TEXT_UNAVAILABLE = "Whether reply text was found is unavailable."
+REPLY_TEXT_NOT_FOUND = "No reply text was found."
+REPLY_TEXT_WITHHELD = "Reply text was found and withheld."
+
+
+def safe_unknown_event_types(stored: object) -> list[str]:
+    items = cast(list[object], stored) if isinstance(stored, list) else []
+    return sorted({clean_unknown_type_name(item) for item in items if isinstance(item, str) and item})[:MAX_UNKNOWN_EVENT_TYPES]
+
+
+def stored_reply_diagnosis(stored: Mapping[str, object]) -> tuple[str, str]:
+    """Explain an incomplete read using the original terminal evidence alone."""
+    if stored.get("reply_complete") is not False:
+        return reply_diagnosis(None)
+    finding = REPLY_TEXT_UNAVAILABLE
+    if stored.get("empty_response") is True:
+        finding = REPLY_TEXT_NOT_FOUND
+    elif ("empty_response" not in stored and isinstance(response := stored.get("response"), str)
+          and response.strip()):
+        finding = REPLY_TEXT_WITHHELD
+    return reply_diagnosis(
+        stored.get("reply_issue"),
+        legacy_unknown_events="reply_issue" not in stored and bool(safe_unknown_event_types(stored.get("unknown_event_types"))),
+        finding=finding,
+    )
+
+
+def reply_diagnosis(
+    code: object, *, legacy_unknown_events: bool = False, finding: str = REPLY_TEXT_UNAVAILABLE,
+) -> tuple[str, str]:
+    if isinstance(code, str) and code in REPLY_ISSUE_MESSAGES:
+        issue = code
+    else:
+        issue = "unsupported_event" if legacy_unknown_events else "detail_unavailable"
+    message = REPLY_ISSUE_MESSAGES[issue]
+    if issue != "detail_unavailable":
+        message = f"Expected a complete reply on provider stdout. {message}"
+    return issue, f"{message} {finding}"
+
 
 def reply_evidence(*, terminal: bool, answer_loss: bool) -> dict[str, bool | int]:
     """Derive the persisted reply decision from the selected answer and its terminal proof.

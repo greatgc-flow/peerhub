@@ -126,6 +126,12 @@ def test_ag_writable_still_executes(tmp_path, monkeypatch, capsys):
     (call,) = calls(log)
     assert call["argv"][call["argv"].index("--mode") + 1] == "accept-edits"
 
+def test_incomplete_explain_inspect_first(capsys):
+    assert run_explain_cli("incomplete", json_output=False) == 0
+    assert "For a writable ag ask, inspect the workspace before starting a new stream." in " ".join(
+        capsys.readouterr().out.split())
+
+
 def test_registry_well_formedness():
     """Every registered guidance entry satisfies structural well-formedness contracts."""
     assert len(REGISTRY) >= 9
@@ -568,11 +574,14 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
         check([*store, "result", "absent"], "scope_changed")
     check([*store, "monitor", "--snapshot", "--json", "--session-after", "invalid"], "invalid_session_cursor", 2)
 
-    unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None}
+    unavailable_modules = {"peerhub.extensions.run_worker": None, "peerhub.extensions.followup_queue": None,
+                           "peerhub.extensions.launch_probe": None}
     with pytest.MonkeyPatch.context() as monkeypatch, patch.dict(sys.modules, unavailable_modules):
         monkeypatch.delattr(extensions, "run_worker")
+        monkeypatch.delattr(extensions, "launch_probe", raising=False)
         check([*store, "run", "inbox"], "run_unavailable", 5)
         check([*store, "followup", "list", "s"], "followup_unavailable", 5)
+        check(["probe", "--live", "--only", "ag.read_only_tools"], "probe_unavailable", 5)
 
     with patch.object(run_worker, "enabled", return_value=False):
         check([*store, "run", "inbox"], "run_disabled", 2)
@@ -593,6 +602,14 @@ def _standalone_validation_error_codes(scratch: Path) -> set[str]:
             redirect_stderr(io.StringIO()):
         assert main([*store, "ask", "cx", "question", "--json"]) == 1
     codes.add(json.loads(output.getvalue())["reason"])
+
+    incomplete = dict(status="delivered", certainty="TERMINAL", record_id="ask", requested_record_id="ask",
+                      reply_complete=False, reply_completeness_version=4)
+    with patch("peerhub.extensions.ask.ask", return_value=incomplete), redirect_stdout(io.StringIO()) as output:
+        assert main([*store, "ask", "cx", "question", "--json"]) == 1
+    diagnosed = json.loads(output.getvalue())
+    assert (diagnosed["class"], diagnosed["cause"]) == ("response_output_failed", "reply_incomplete")
+    codes.update((diagnosed["class"], diagnosed["cause"]))
 
     with pytest.MonkeyPatch.context() as monkeypatch:
         calls = mock_windows_acl(monkeypatch)
@@ -934,6 +951,36 @@ def test_explain_cli_output_and_exit_codes(capsys):
     err_data = json.loads(captured.out)
     assert "Unknown guidance code" in err_data["error"]
     assert "known_codes" in err_data
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(("code", "phrases"), [
+    ("response_output_failed", ("requested output", "file", "same request ID", "writable")),
+    ("reply_incomplete", (
+        "turn_unattributed", "capture_gap", "unsupported_event", "invalid_record", "non_json_output",
+        "invalid_reply_item", "open_reply_item", "commentary_only", "detail_unavailable",
+        "No reply text was found.", "Reply text was found and withheld.", "Whether reply text was found is unavailable.",
+        "peerhub result PROMPT_ID", "with --json in the original scope", "Neither returns the withheld text.",
+        "evidence_ref", "stdout wrapper", "provider CLI version",
+        "report-only", "new request ID",
+    )),
+])
+def test_explain_reply_output_failures(capsys, code, phrases, json_output):
+    from peerhub.cli.app import main
+
+    assert main(["explain", code, *(["--json"] if json_output else [])]) == 0
+    output = capsys.readouterr().out
+    if json_output:
+        data = json.loads(output)
+        assert data["code"] == code and data["exit_code"] == 1
+        output = " ".join(data["why"].split()) + " " + json.dumps(data["recover"])
+        if code == "reply_incomplete":
+            assert ["peerhub", "monitor", "open", "PROMPT_ID"] in [step["argv"] for step in data["recover"]]
+    elif code == "reply_incomplete":
+        assert "peerhub monitor open PROMPT_ID" in " ".join(output.split())
+    output = " ".join(output.split())
+    for phrase in phrases:
+        assert phrase in output
 
 
 def test_main_explain_dispatch(capsys):

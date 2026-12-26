@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
+
+import pytest
 
 from peerhub.cli.app import main
 from peerhub.extensions.ask import ask
@@ -69,5 +73,74 @@ def test_explain_unknown_event_types_names_the_recovery_steps(capsys):
     assert main(["explain", "unknown-event-types"]) == 0
     text = " ".join(capsys.readouterr().out.split())  # the renderer wraps lines
     for needle in ("unknown event types", "peerhub profile check", "python -m tools.event_shape_probe --yes --peer PEER",
-                   "peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json", "without re-execution"):
+                   "peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json",
+                   "without re-execution", "only diagnostics", "withheld text stays hidden"):
         assert needle in text, needle
+
+
+@pytest.mark.parametrize(("proof", "fields", "link", "issue", "finding"), [
+    (False, {"unknown_event_types": NAMES}, None, "unsupported_event", "Reply text was found and withheld."),
+    (False, {}, None, "detail_unavailable", "Reply text was found and withheld."),
+    (False, {"reply_issue": "outside_allowlist", "unknown_event_types": NAMES}, None, "detail_unavailable",
+     "Reply text was found and withheld."),
+    (False, {"empty_response": True}, None, "detail_unavailable", "No reply text was found."),
+    (False, {"empty_response": False}, None, "detail_unavailable", "Whether reply text was found is unavailable."),
+    (False, {"response": " "}, None, "detail_unavailable", "Whether reply text was found is unavailable."),
+    (True, {"unknown_event_types": NAMES}, None, "detail_unavailable", "Whether reply text was found is unavailable."),
+    (True, {"reply_issue": "capture_gap"}, "mismatch", "detail_unavailable", "Whether reply text was found is unavailable."),
+])
+def test_stored_reply_issue_fallback_uses_only_terminal_evidence(tmp_path, monkeypatch, capsys, proof, fields, link, issue, finding):
+    from peerhub.extensions import ask as ask_module
+
+    db = tmp_path / "core.db"
+    terminal = dict(response="OK" if not fields.get("empty_response") else "", reply_complete=proof,
+                    reply_completeness_version=4)
+    terminal.update(fields)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "a"), ("terminal", terminal))
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: runtime)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    args = ["--db", str(db), "ask", "cx", "question", "--writable", "--workspace", str(tmp_path),
+            "--stream", "s", "--request-id", "r", "--json"]
+    fresh_rc = main(args)
+    fresh = json.loads(capsys.readouterr().out)
+    if proof:
+        assert fresh_rc == 0 and fresh["response"] == "OK"
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE bridge_deliveries SET response_record_id=? WHERE delivery_id=?",
+                         (fresh["requested_record_id"] if link == "mismatch" else None, fresh["delivery_id"]))
+    else:
+        assert fresh_rc == 1
+    with closing(sqlite3.connect(db)) as conn:
+        data_version = conn.execute("PRAGMA data_version").fetchone()
+        previous_terminal = conn.execute("SELECT result_json FROM bridge_deliveries").fetchall()
+        assert main(args) == 1
+        replay = json.loads(capsys.readouterr().out)
+        assert conn.execute("PRAGMA data_version").fetchone() == data_version
+        assert conn.execute("SELECT result_json FROM bridge_deliveries").fetchall() == previous_terminal
+    for result in (replay,) if proof else (fresh, replay):
+        assert result["reply_issue"] == issue and result["response"] is None
+        assert result["response_output_error"].endswith(finding)
+    assert runtime.count("deliver") == 1
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_version_four_proof_still_uses_the_old_terminal_keys(bridge_h, complete):
+    from peerhub._reply_completeness import reply_proof_sql, reply_verification
+    from tests.communication.bridge_helpers import bseed
+
+    terminal = {"reply_completeness_version": 4, "reply_complete": complete, "response": "OK"}
+    if not complete:
+        terminal["reply_issue"] = "capture_gap"
+    (record,) = bseed(bridge_h)
+    runtime = FakeRuntimeTarget().script_deliver(("started", "a"), ("terminal", terminal))
+    bridge_h.delivery_cycle("b", "s", runtime)
+    with closing(sqlite3.connect(bridge_h.db_path)) as conn:
+        row = conn.execute(f"SELECT result_json, {reply_proof_sql('result_json')} "
+                           "FROM bridge_deliveries WHERE record_id=?", (record.record_id,)).fetchone()
+    stored = json.loads(row[0])
+    old_reader = {key: stored[key] for key in ("reply_completeness_version", "reply_complete", "response")}
+    assert "reply_issue" not in old_reader
+    assert reply_verification(old_reader) == row[1] == ("complete" if complete else "incomplete")
+    assert stored.get("reply_issue") == terminal.get("reply_issue")
+    token = bridge_h.acquire_claim("b", "s", "bridge-1")
+    assert bridge_h.finalize_terminal(token, terminal).outcome == "duplicate"

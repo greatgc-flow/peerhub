@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+from peerhub._reply_completeness import REPLY_TEXT_UNAVAILABLE, stored_reply_diagnosis
 from peerhub._model_config import (ASK_ADMISSION_SECONDS, ASK_USAGE_PHASES, UNSET, WRITABLE_EFFORT_TOTAL_SECONDS, batch_timeout_scope, decode_batch_timeouts,
                                    format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
@@ -199,7 +200,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
                       notice: Callable[[str], None]) -> dict[str, Any]:
     """#1213 T11: resume the same cx stream with a failed check's sanitized output, up to --host-check-retries times.
     Each retry shares the first ask's total limit, passes the quota gate again and is gated against the first launch
-    HEAD. The last ask's result is returned with every attempt and the retried request IDs."""
+    HEAD. Return the last turn's result with all host-check attempts and workspace evidence."""
     from peerhub.extensions.adapters import host_check as host_checks
 
     first = _record(result.get("host_check"))
@@ -210,6 +211,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     total: object = policy.get("total_seconds") if policy is not None else None
     started = float(getattr(args, "ask_started_at", time.monotonic()))
     retried: list[dict[str, Any]] = []
+    comparisons: list[dict[str, Any]] = []
     stop: str | None = None
     current = result
     for _ in range(int(args.host_check_retries)):
@@ -230,6 +232,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
             stop = "quota" if isinstance(exc, QuotaBlockedError) else str(reason) if reason else type(exc).__name__
             break
         retried.append({"request_id": current.get("request_id"), "status": check.get("status")})
+        comparisons.append(_record(current.get("workspace_changes")) or {})
         current = following
         followed = _record(current.get("host_check"))
         if followed is not None:
@@ -239,10 +242,36 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     check["attempts"] = attempts
     if retried:
         check["retried_requests"] = retried
+        if final.get("certainty") != "NOT_STARTED" and final.get("status") != "not_executed":
+            comparisons.append(_record(final.get("workspace_changes")) or {})
+        final["workspace_changes"] = _merge_workspace_comparisons(comparisons)
     if stop is not None:
         check["retry_skipped"] = stop
     final["host_check"] = check
     return final
+
+
+def _merge_workspace_comparisons(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
+    from peerhub.extensions.workspace_changes import DisplayChangeEvidence
+
+    observed = [evidence for evidence in comparisons if evidence.get("status") == "observed"]
+    if not observed:
+        return {"status": "unavailable", "partial": True, "comparison_complete": False,
+                "summary": "changed: unknown (comparison unavailable)"}
+    files = {item["path"]: item for evidence in observed for item in evidence["files"]}
+    display_paths = {path: name for evidence in observed if isinstance(evidence, DisplayChangeEvidence)
+                     for path, name in evidence.display_paths.items()}
+    # A truncated turn's full count still bounds the union from below.
+    count = max(len(files), *(evidence["count"] for evidence in observed))
+    missing_comparison = len(observed) != len(comparisons)
+    partial = missing_comparison or any(evidence["partial"] for evidence in observed)
+    merged = dict(status="observed", count=None if partial and count == 0 else count,
+                  files=[files[path] for path in sorted(files)],
+                  head_changed=any(evidence["head_changed"] for evidence in observed),
+                  partial=partial,
+                  comparison_complete=(not missing_comparison
+                                       and all(evidence.get("comparison_complete") is True for evidence in observed)))
+    return DisplayChangeEvidence(merged, display_paths)
 
 
 def report_ask_parse_error(exc: SystemExit) -> int:
@@ -394,7 +423,7 @@ def _provider_limit(detail_error: str | None) -> dict[str, Any] | None:
 
 
 def _compact(args: argparse.Namespace) -> bool:
-    """--quiet or --response-out: one result line and only the checkpoint notice, errors included."""
+    """--quiet or --response-out: one result line, with checkpoint and reply diagnostics on stderr."""
     return bool((args.quiet or args.response_out) and not (args.json or args.final_only))
 
 
@@ -544,6 +573,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
     profile = metrics.get("profile") or getattr(args, "receipt_profile", args.profile) or "?"
     model = metrics.get("model") or args.model or "?"
     answering_model = result.get("answering_model")
+    read_only = _record(result.get("read_only_check"))
+    read_only_status = "unconfirmed" if read_only and read_only.get("status") == "unconfirmed" else None
     timing = getattr(args, "ask_started_at", None)
     elapsed_ms = round((time.monotonic() - timing) * 1000) if timing is not None else 0
     breach: dict[str, Any] = result.get("scope_breach") or {}
@@ -578,6 +609,10 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" ag_sandbox_bypass={value(bypass)}"
         if (check := _bypass_check_status(result)) is not None:
             detail += f" ag_bypass_check={value(check)}"
+        if read_only_status:
+            detail += f" read_only_check={read_only_status}"
+        if issue := result.get("reply_issue"):
+            detail += f" reply_issue={value(issue)}"
         if prespawn_reason is not None:
             detail += f" reason={value(prespawn_reason)}"
         if timing is not None:
@@ -588,6 +623,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
         return
 
     changes: dict[str, Any] = result.get("workspace_changes") or {}
+    changed_count = changes.get("count")
     uncertain = result.get("status") in ("uncertain", "blocked_uncertain") or result.get("processed_status") == "blocked_uncertain"
     state = "OK" if rc == 0 else "UNCERTAIN" if uncertain else "FAILED"
     fields: dict[str, object] = {"rc": rc, "class": facts.get("class"), "cause": facts.get("cause"), "reset_in": facts.get("reset_in"),
@@ -597,7 +633,7 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "request": result.get("request_id") or args.request_id,
               "started_at": getattr(args, "ask_started_at_utc", None) or _utc_now(), "ms": elapsed_ms,
               "chars": reply_chars, "out": result.get("response_out"),
-              "changed": changes.get("count", "?"), "outside": breach.get("count"),
+              "changed": "?" if changed_count is None else changed_count, "outside": breach.get("count"),
               "denied": ",".join(result.get("denied_actions") or []) or None,
               "denied_outside_roots": ",".join(result.get("denied_outside_roots") or []) or None,
               "scratch_unavailable": (scratch.get("reason") if (scratch := _record(result.get("test_scratch"))) is not None
@@ -605,11 +641,12 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result),
+              "read_only_check": read_only_status,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
               "response_output_code": result.get("response_output_code"),
+              "reply_issue": result.get("reply_issue"),
               "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
-
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
 
@@ -670,7 +707,10 @@ def _print_final_result(result: dict[str, Any]) -> None:
         "session": cast("dict[str, Any]", session).get("handle") if isinstance(session, dict) else None,
     }
     payload.update({key: result[key] for key in ("reply_verification", "reply_omission", "response_output_cause",
-                                                  "response_output_code") if key in result})
+                                                  "response_output_code", "reply_issue", "unknown_event_types",
+                                                  "next_action") if key in result})
+    if result.get("response_output_cause") in ("reply_incomplete", "reply_missing"):
+        payload["response_output_error"] = result["response_output_error"]
     if error := result.get("error"):
         payload["error"] = error
         if reason := result.get("reason"):
@@ -695,10 +735,10 @@ ASK_RESOURCE_WAIT_SECONDS = ASK_ADMISSION_SECONDS
 ASK_RESOURCE_POLL_SECONDS = load_limits.RESOURCE_POLL_SECONDS
 
 
-def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int) -> int:
+def emit_receipt(args: argparse.Namespace, result: dict[str, Any], rc: int, workspace: str | None = None) -> int:
     from peerhub.cli.ask_receipts import emit_receipt as render
 
-    return render(args, result, rc)
+    return render(args, result, rc, workspace)
 
 
 def _wait_for_ask_resources(
@@ -870,9 +910,9 @@ def run_ask(args: argparse.Namespace) -> int:
                              action="peerhub explain caller-ownership", own_code=True)
             return 2
 
-    def notice(message: str, *, checkpoint: bool = False) -> None:
+    def notice(message: str, *, checkpoint: bool = False, output_failure: bool = False) -> None:
         args.ask_stderr = "\n".join(filter(None, (getattr(args, "ask_stderr", ""), message)))
-        if not json_output and (checkpoint if compact else not (summary and checkpoint)):
+        if not json_output and (checkpoint or output_failure if compact else not (summary and checkpoint)):
             print(message, file=sys.stderr, flush=True)
 
     closed_unstarted: list[dict[str, str]] = []
@@ -1154,8 +1194,22 @@ def run_ask(args: argparse.Namespace) -> int:
         rc = 1
         cause = "reply_unattributed" if not attributed else "reply_missing" if verification == "complete" else f"reply_{verification}"
         facts = {"class": "response_output_failed", "cause": cause}
-        result.update(response_output_cause=cause, response_output_error="No complete reply is available for the requested record.")
-        notice(result.get("reply_omission", result["response_output_error"]))
+        result["response_output_cause"] = cause
+        if cause == "reply_incomplete":
+            if "reply_issue" not in result:
+                result["reply_issue"], result["response_output_error"] = stored_reply_diagnosis({})
+            if text_output or compact or summary:
+                notice(result["response_output_error"], output_failure=True)
+                if names := result.get("unknown_event_types"):
+                    notice(f"unknown_event_types: {', '.join(names)}", output_failure=True)
+        elif cause == "reply_missing":
+            result["response_output_error"] = f"The requested reply record is missing. {REPLY_TEXT_UNAVAILABLE}"
+            if text_output or compact or summary:
+                notice(result["response_output_error"], output_failure=True)
+        else:
+            result.pop("reply_issue", None)
+            result["response_output_error"] = "No complete reply is available for the requested record."
+            notice(result.get("reply_omission", result["response_output_error"]))
     if output is not None and settled_response is not None:
         try:
             _write_response(output, settled_response.encode("utf-8"))
@@ -1170,11 +1224,17 @@ def run_ask(args: argparse.Namespace) -> int:
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     action_hint = render_hold_receipt(result)
-    if result.get("reason") == "reply_incomplete" or facts.get("cause") == "reply_incomplete":
-        result["next_action"] = "resume_report_only"
-        stream = result.get("stream_id") or args.stream_id
-        if isinstance(stream, str):
-            action_hint = incomplete_hint(args.peer, stream)
+    incomplete = "reply_incomplete" in (result.get("reason"), facts.get("cause"))
+    if incomplete:
+        explain = "peerhub explain reply_incomplete"
+        if result.get("reply_issue") == "non_json_output":
+            result["next_action"] = "fix_stdout_wrapper"
+            action_hint = f"Fix the stdout wrapper before asking again. Details: {explain}."
+        else:
+            result["next_action"] = "resume_report_only"
+            stream = result.get("stream_id") or args.stream_id
+            action_hint = (f"{incomplete_hint(args.peer, stream)} Details: {explain}."
+                           if isinstance(stream, str) else explain)
 
     terminal_reason = facts.get("cause") or result.get("reason") or (error or {}).get("code") or result.get("status")
     hint = action_hint or ("retry with the same request ID and a writable --response-out path"
@@ -1194,6 +1254,43 @@ def run_ask(args: argparse.Namespace) -> int:
 
             deliver_after_ask(args, result, rc, turn_options, show_budget_warning)
 
+    workspace_state = None
+    changes = _record(result.get("workspace_changes"))
+    own_turn_ran = (result.get("record_id") and result["record_id"] == result.get("requested_record_id")
+                    and result.get("certainty") != "NOT_STARTED"
+                    and result.get("status") not in ("not_executed", "blocked_uncertain"))
+    retried = (_record(result.get("host_check")) or {}).get("retried_requests")
+    if (args.writable and "workspace_changes" in result and (own_turn_ran or retried)
+            and result.get("status") not in ("delivered", "recovered_terminal")):
+        observed = changes if changes and changes.get("status") == "observed" else {}
+        count = observed.get("count")
+        head_moved = observed.get("head_changed") is True
+        scan_root = workspace.resolve()
+        outside_roots = any(not Path(root).resolve().is_relative_to(scan_root) for root in args.add_dir or ())
+        incomplete_coverage = ("writable added roots outside the scan" if outside_roots else
+                               "comparison incomplete" if observed.get("comparison_complete") is not True else None)
+        workspace_state = "unknown"
+        if (type(count) is int and count > 0) or head_moved:
+            workspace_state = "changed"
+            line = observed.get("summary") if type(count) is int and count > 0 else "changed: HEAD moved"
+            if not isinstance(line, str):
+                line = f"changed: {count} file{'s' if count != 1 else ''}"
+            if incomplete_coverage:
+                line += " (not everything was compared)"
+        elif changes and changes.get("reason") == "replay":
+            line = "changed: not compared again (replay)"
+        elif count is None and observed.get("partial") is True:
+            line = f"changed: unknown ({incomplete_coverage or 'comparison incomplete'})"
+        elif type(count) is not int or count != 0 or observed.get("head_changed") is not False:
+            line = "changed: unknown (comparison unavailable)"
+        elif incomplete_coverage or observed.get("partial") is not False:
+            line = f"changed: unknown ({incomplete_coverage or 'comparison incomplete'})"
+        else:
+            workspace_state = "none_seen"
+            line = "changed: none seen by Git in -w (ignored files and other folders are outside the scan)"
+        if not compact:
+            notice(f"{line}. The ask gave no reply: inspect before new work.")
+
     if compact:
         _print_ask_result(args, result, facts, rc, hint, reply_chars=len(settled_response or "") if rc == 0 else 0,
                           metrics=metrics)
@@ -1204,7 +1301,7 @@ def run_ask(args: argparse.Namespace) -> int:
         mark_ask_terminal(args, rc, terminal_reason)
         return rc
     if args.receipt_only:
-        rc = emit_receipt(args, result, rc)
+        rc = emit_receipt(args, result, rc, workspace_state)
     elif args.final_only:
         final = {**result, "response": display_response}
         if facts["class"] == "response_output_failed":
@@ -1229,7 +1326,6 @@ def run_ask(args: argparse.Namespace) -> int:
             if has_streamed:
                 print()
             print(display_response, end="" if legacy_response is not None and display_response.endswith("\n") else "\n")
-    changes: object = result.get("workspace_changes")
     advice = text_output or summary  # stderr the caller must act on, kept by the default one-line output
     if advice and os.environ.get("PEERHUB_NO_RECEIPT") != "1":
         if text_output and "timeout_policy" in result:
@@ -1245,8 +1341,9 @@ def run_ask(args: argparse.Namespace) -> int:
             print(f"downstream candidate: {child}", file=sys.stderr)
         if command := facts.get("inspect_command"):
             print(command, file=sys.stderr)
-    if not (args.json or args.final_only or summary) and isinstance(changes, dict):
-        if isinstance(changed := cast(dict[str, Any], changes).get("summary"), str):
+    if (workspace_state is None and not (args.json or args.final_only) and changes
+            and (not summary or (retried and changes.get("partial") is True))):
+        if isinstance(changed := changes.get("summary"), str):
             print(changed, file=sys.stderr)  # #515
     if not args.json and not args.final_only and isinstance(result.get("stream_budget"), dict):
         show_budget_warning(result["stream_budget"])  # sync P1: the next resume of this session is refused
@@ -1287,6 +1384,12 @@ def run_ask(args: argparse.Namespace) -> int:
     if advice and not summary:
         for line in _bypass_notices(result):
             print(line, file=sys.stderr)
+    if advice and (check := _record(result.get("read_only_check"))) and check.get("status") == "unconfirmed":
+        from peerhub.core.text import clean_text
+        line = f"read-only check: unconfirmed. {clean_text(check['reason'])}"
+        if check.get("command"):
+            line += f" Run {clean_text(check['command'])}."
+        print(line, file=sys.stderr)
     if not is_success:
         error_obj = result.get("error")
         message = cast("dict[str, object]", error_obj).get("message") if isinstance(error_obj, dict) else error_obj
@@ -1307,6 +1410,8 @@ def run_ask(args: argparse.Namespace) -> int:
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
+    elif advice and incomplete:
+        print(f"next: {action_hint}", file=sys.stderr)
     session = result.get("session")
     if text_output and isinstance(session, dict):
         session = cast("dict[str, Any]", session)

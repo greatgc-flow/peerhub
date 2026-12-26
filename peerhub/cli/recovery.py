@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
+from peerhub._reply_completeness import (
+    REPLY_ISSUE_MESSAGES, REPLY_TEXT_NOT_FOUND, REPLY_TEXT_UNAVAILABLE, REPLY_TEXT_WITHHELD,
+)
 
 
 @dataclass(frozen=True)
@@ -341,6 +344,17 @@ REGISTRY: dict[str, GuidanceEntry] = {
         docs="docs/adapters/cc.md",
         exits=[{"code": 2, "context": "The ask was refused before the prompt was stored."},
                {"code": 1, "context": "A refusal found at delivery ended the ask failed_not_started with its reason."}]),
+    "probe_unavailable": GuidanceEntry(
+        code="probe_unavailable",
+        meaning="PeerHub could not load its launch probe extension. No provider CLI was started.",
+        why="The extensions may be disabled, or the PeerHub installation may be incomplete.",
+        recover=[{"argv": ["peerhub", "probe", "--live", "--only", "ag.read_only_tools"],
+                  "purpose": "Retry the read-only ag check. For a different check, use its name from peerhub probe --help.",
+                  "prereqs": "Restore a PeerHub installation with extensions enabled. The check can use provider quota."}],
+        avoid="A prior saved result does not tell you whether the requested check would pass now.",
+        docs="docs/commands.md#launch-option-checks",
+        scope_to_db=False,
+        exits=[{"code": 5, "context": "The extension could not load, so there is no saved result from this run."}]),
     "download_refused": GuidanceEntry(
         code="download_refused",
         meaning="peerhub download refused before it contacted a server, or a file in its result failed. Refusals: "
@@ -645,6 +659,41 @@ REGISTRY: dict[str, GuidanceEntry] = {
         exits=[{"code": 1, "context": "Reply withheld after a read-only workspace check."}],
         scope_to_db=False,
     ),
+    "response_output_failed": GuidanceEntry(
+        code="response_output_failed",
+        meaning="PeerHub could not deliver the requested output.",
+        why="The requested output needs a verified reply for the requested record and, for file output, a writable destination.",
+        recover=[{
+            "argv": ["peerhub", "explain", "reply_incomplete"],
+            "purpose": "Read the reply proof diagnostics for cause=reply_incomplete",
+            "prereqs": "For a file-write failure with a verified reply, replay with the same request ID and a writable destination.",
+        }],
+        avoid="Check the cause before sending another ask.",
+        docs="docs/commands.md",
+        exits=[{"code": 1, "context": "Requested reply output failed."}],
+        scope_to_db=False,
+    ),
+    "reply_incomplete": GuidanceEntry(
+        code="reply_incomplete",
+        meaning="PeerHub could not verify the completeness of the reply and withheld it.",
+        why=("The reply_issue codes identify the proof gap. " + " ".join(f"{code}. {message}" for code, message in REPLY_ISSUE_MESSAGES.items())
+             + f" The stored text finding is one of these sentences. {REPLY_TEXT_NOT_FOUND} {REPLY_TEXT_WITHHELD} {REPLY_TEXT_UNAVAILABLE}"),
+        recover=[
+            {
+                "argv": ["peerhub", "result", "PROMPT_ID"],
+                "purpose": "Inspect with peerhub result PROMPT_ID or replay the original request with --json in the original scope. Neither returns the withheld text.",
+                "prereqs": "For non_json_output, fix the stdout wrapper before asking again. For unsupported_event, check the provider CLI version first.",
+            },
+            {
+                "argv": ["peerhub", "monitor", "open", "PROMPT_ID"],
+                "purpose": "Use evidence_ref as PROMPT_ID to inspect the retained prompt and recorded unknown names",
+                "prereqs": "To ask about prior work, send a report-only prompt as a new turn on the retained stream with its own new request ID.",
+            },
+        ],
+        avoid="Use replay for diagnostics. The withheld reply remains unavailable.",
+        docs="docs/commands.md",
+        exits=[{"code": 1, "context": "Reply proof could not verify the requested reply."}],
+    ),
     "ask_schema_version_error": GuidanceEntry(
         code="ask_schema_version_error",
         meaning="The selected store uses an unsupported schema version.",
@@ -787,7 +836,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "ask", "PEER_ID", "--query-file", "CONTENT_FILE", "--stream", "NEW_STREAM_ID", "--profile", "PROFILE"],
             "purpose": "Read the reason, then rephrase or use another profile or peer on a new stream",
-            "prereqs": "A ca, oa or ga stream takes one ask only.",
+            "prereqs": "A ca, oa or ga stream takes one ask only. For a writable ag ask, inspect the workspace before starting a new stream.",
         }],
         avoid="Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream.",
         docs="docs/api-credits.md",
@@ -972,7 +1021,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "unknown_id": GuidanceEntry(
         code="unknown_id",
         meaning="The selected scope returned no ask evidence for this ID.",
-        why="The ID did not match readable evidence in the selected store and workspace generation.",
+        why=("The ID did not match readable evidence in the selected store and workspace generation. "
+             "Show ask exits 3 for an eligible held prompt."),
         recover=[{
             "argv": ["peerhub", "result", "ID"],
             "purpose": "Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask.",

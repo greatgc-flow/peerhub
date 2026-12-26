@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from peerhub._console import ellipsize, visible_len
-from peerhub.cli.monitor_layout import format_bytes
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.output import emit
 from peerhub.cli.store_select import escape_controls
 from peerhub.core.temp_listing import Entry, Root, SkippedRoot, TempReport, Total, list_temp
@@ -56,7 +56,7 @@ def _name(text: str, width: int) -> str:
 def _bytes(size: int | None, complete: bool) -> str:
     if size is None:
         return "?"
-    return f"{'' if complete else '>='}{format_bytes(size)}"
+    return f"{'' if complete else '>='}{format_compact(size, unit='B')}"
 
 
 def _render(report: TempReport) -> str:

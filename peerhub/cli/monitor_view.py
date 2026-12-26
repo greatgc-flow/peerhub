@@ -66,7 +66,7 @@ def decision_payload(payload: dict[str, Any], profiles: list[dict[str, Any]]) ->
     return public
 
 
-def _frame_facts(payload: dict[str, Any]) -> FrameFacts:
+def frame_facts(payload: dict[str, Any]) -> FrameFacts:
     model = payload.get("_monitor_model")
     if model is None:
         return FrameFacts.read(payload)
@@ -89,7 +89,7 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
     compact = not (expand or adaptive)
     if not frame_columns(width, compact) or (height is not None and height <= FRAME_TRAILING_ROWS):
         return []
-    facts = _frame_facts(payload)
+    facts = frame_facts(payload)
     rich = view == "rich"
     paint = color and rich and "NO_COLOR" not in os.environ
     if expand and not adaptive and height is None:  # static --expand prints every row of the document (design 08 D3)
@@ -125,7 +125,7 @@ def document_rows(payload: dict[str, Any], *, view: str = "rich", color: bool = 
     payload = prepare_payload(payload, view=view, links=links)
     rich = view == "rich"
     layout = "expand" if expand else "adaptive" if adaptive else "compact"
-    return build_document(payload, _frame_facts(payload), layout=layout, width=width, height=height, folds=folds,
+    return build_document(payload, frame_facts(payload), layout=layout, width=width, height=height, folds=folds,
                           rich=rich, paint=color and rich and "NO_COLOR" not in os.environ, unicode=unicode,
                           keep=text_encoding)
 

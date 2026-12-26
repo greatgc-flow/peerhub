@@ -8,6 +8,55 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.22] - 2026-12-26
+
+- Run `peerhub probe --live --only ag.read_only_tools` once after this PeerHub upgrade to save a policy-13 PASS. The check is included in the installed package.
+- A passing read-only ag check covers byte-identical executables. An eligible prior PASS can let changed executables run as unconfirmed. Diagnostics show the current state. Ask receipts and replay keep the notice even if a check passes before a denial continuation. A breach or unfinished check blocks identical copies, including when the check started over an older FAIL.
+- The external write check requests the exact command and saves a detected breach immediately.
+- Interrupting a check leaves it unfinished if the process tree is confirmed ended, both watched folders are unchanged and there is no breach evidence.
+- Loading CLI help and running core commands works with extensions disabled. `peerhub probe` reports when its extension is unavailable.
+- `peerhub probe --json` reports each check's status, evidence, and save state, with progress on stderr.
+- Failed writable native asks now show Git workspace evidence before the recovery hint and include a workspace state in single-ask receipts (#1402).
+- Writable cx asks combine workspace evidence across host-check retries. Writable added directories inside the scanned workspace no longer make that comparison incomplete (#1402).
+- Withheld-reply receipts keep a bounded prefix of the first Antigravity sandbox bypass command when it would exceed the receipt limit.
+- Read NVIDIA GPU utilization and VRAM in process for the Claude Code status line and monitor. Report used VRAM separately from driver reservations and round to whole MiB like `nvidia-smi`, with a bounded `nvidia-smi` fallback when NVML memory info v2 is unavailable.
+- Give the Claude Code status line time to print `peerhub` when collection overruns its deadline.
+- `show ask PROMPT_ID --full --json` now exits 3 for eligible held prompts and returns the incomplete-reply diagnosis with a null response. Pollers previously received exit 1 for these prompts.
+- Incomplete asks now explain why PeerHub withheld the reply and whether reply text was found. Fresh asks and same-request replays show the same stored diagnosis, and receipts keep its code and prompt reference.
+- Withheld replies include a next step. When wrapper output breaks JSON capture, the next step is to fix stdout before asking again. Receipts retain the sandbox-bypass warning when it fits within the size limit.
+
+## [0.47.21] - 2026-12-26
+
+- `peerhub explain orchestrator-check` says that a Claude Code subagent started without a model runs on the lead's model, so name a model on every delegation.
+- `peerhub explain store-and-upgrade` says that the backup copies of the store made before an upgrade are not deleted by PeerHub and when to delete them.
+- Fixed CX startup error notices before the first `turn.started` so they no longer mark an intact reply and its usage as unattributed.
+- Show how many running asks belong to the Claude session in the status line and to the identified caller in the diagnostic plan.
+- Use one compact format for token counts and byte sizes, with uppercase units and counts such as 1M instead of 1000k.
+
+## [0.47.20] - 2026-12-25
+
+- One command, `peerhub statusline install`, adds a status line to Claude Code. It shows model and effort, context, quota pools with pace in the monitor's order and colors, running asks, and CPU, RAM and GPU readings of the host.
+- Limits: a draw can take about a second on a large store, because it reads the same sources as `peerhub monitor`. A quota reading is only as new as its last observation, and a stale one is dimmed and shows its age. GPU readings cover NVIDIA cards only. `--format` and `--project` are not there yet.
+- Added a Claude Code status line that uses the monitor's quota facts, wraps related pools together, and samples CPU, RAM and GPU directly on each draw.
+- Added `--max-lines` for quota rows and a 2.5-second draw deadline, including stdout.
+- Added Claude Code settings management that records the absolute launcher, checks ownership, and preserves the surrounding settings bytes.
+
+## [0.47.19] - 2026-12-25
+
+- Fixed: the pace, margin and exhaustion of `diag` and `monitor` are right after a quota pool is refilled inside its window, and `diag --plan` says where the line starts (`paced from ...`).
+- Fixed: a refused or withheld ask says why and what to do next; a refused read-only baseline names the file or folder that broke the limit.
+- New: `peerhub profile stats --since 24h` reports recent asks only.
+- Fixed: a failed `ag.read_only_tools` check now reports command output it saw, and the saved result records the model and launch options it ran with.
+- Known limit: reviewing a big folder with a read-only `cx` ask is still refused (#1366), and a later passing `ag.read_only_tools` run still replaces an earlier failed result, so read a FAIL before you run the check again (#1369).
+- Not in this release: the shared status line.
+- The cx prompt now says that on Windows Git Bash may fail to start inside an ask (Win32 error 5) and that PowerShell is the way then (#1367).
+- Unsafe config file refusals group writable accounts by path and show separate counts for omitted accounts and paths (#1373).
+- The ag read-only check reports command output seen on failed refusal turns and saves observed model names and the read-only launch options for each executable (#1370, #1372).
+- The collaboration guide shows how a caller that detaches `peerhub ask` learns that it ended: the wrapper records the exit code in a log per launch.
+- Ask failures with an existing error, confirmed pre-start refusals, and CLI exceptions include a recovery hint in structured output. A refused read-only baseline names the file or scanned folder that broke the limit. A reply withheld after a workspace change has dedicated guidance (#1366, #1381).
+- PACE, margin and exhaustion in `diag` and `monitor` are now right for a pool that was refilled inside its window: the even line starts at the refill, and `diag --plan` says so (`paced from ...`; `pace_since` in JSON). (#1368)
+- Added `peerhub profile stats --since DURATION` to report recent ask measurements, with periods such as `90m`, `24h` or `7d` and optional `--class` filtering.
+
 ## [0.47.18] - 2026-12-25
 
 - New: `peerhub download ID` saves the files that a verified reply lists (saving on Windows), `peerhub temp` lists PeerHub's leftover temporary folders, and a writable `cc` ask on Windows takes read-only input folders with `--read-dir` (Claude Code 2.1.357+).

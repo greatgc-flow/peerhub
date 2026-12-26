@@ -217,19 +217,6 @@ def format_count(value: object) -> str:
     return f"{int(number):,}" if number is not None and number >= 0 else "?"
 
 
-def format_bytes(value: object) -> str:
-    amount = finite_number(value)
-    if amount is None or amount < 0:
-        return "?"
-    if amount < 1000:
-        return f"{amount:.0f} B"
-    for unit in ("KB", "MB", "GB", "TB", "PB", "EB"):
-        amount /= 1000
-        if round(amount, 1) < 1000 or unit == "EB":
-            return f"{amount:.1f} {unit}"
-    return "?"
-
-
 def peer_label(item: dict[str, Any]) -> str:
     return fit_text(clean_text(item.get("peer_id") or "?"), 20, False)
 

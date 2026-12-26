@@ -68,6 +68,9 @@ from peerhub.extensions.observation import ObservationStore
 view.render_plan = partial(view.render_plan, tz=timezone.utc)
 try:
     from peerhub.extensions import monitor_system
+    def no_nvml():
+        raise OSError("hidden for a capture that is the same on every host")
+    monitor_system._load_nvml = no_nvml  # older releases have only the nvidia-smi reader
     monitor_system.resolve_nvidia_smi = lambda: None
 except ImportError:
     pass

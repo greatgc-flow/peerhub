@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from peerhub.cli.monitor_layout import cell_width, format_bytes
+from peerhub.cli.compact_units import format_compact
+from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.monitor_view import document_rows
 from peerhub.cli.monitor_viewport import ViewState
 from tests.communication.diag.test_monitor_activity_view import SOURCES_READ, anchor_pool, pool
@@ -60,7 +61,7 @@ def test_m02_store_identity_once(owner_frame, expand):
     viewport.handle("tab")
     assert viewport.focus_id == "head:status"
     viewport.handle("enter")
-    assert viewport.pane and "459.6 MB" in " ".join(viewport.pane)
+    assert viewport.pane and "460 MB" in " ".join(viewport.pane)
     assert "source  env" in viewport.pane
     assert "/fixture/.peerhub/core.db" in " ".join(viewport.pane)
     assert "overrides PEERHUB_DB" in " ".join(viewport.pane)
@@ -69,9 +70,10 @@ def test_m02_store_identity_once(owner_frame, expand):
 
 
 def test_m03_format_bytes():
-    expected = {0: "0 B", 999: "999 B", 1000: "1.0 KB", 459_591_680: "459.6 MB",
-                999_999_999: "1.0 GB", 1_000_000_000: "1.0 GB", None: "?"}
-    assert {size: format_bytes(size) for size in expected} == expected
+    expected = {0: "0 B", 999: "999 B", 1000: "1 KB", 459_591_680: "460 MB",
+                999_600: "1 MB", 1_250_000: "1.2 MB", 1_000_000_000: "1 GB",
+                1_000_000_000_000: "1 TB", None: "?"}
+    assert {size: format_compact(size, unit="B") for size in expected} == expected
 
 
 def test_m04_one_pool_table_per_view(owner_frame):

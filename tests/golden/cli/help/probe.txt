@@ -1,0 +1,13 @@
+usage: peerhub probe [-h] --live --only PEER.OPTION [--ag-workspace AG_WORKSPACE] [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --live                opt in to provider CLI launches and quota use
+  --only PEER.OPTION    probe just this named option (repeatable). Choices: cc.setting_sources,
+                        cc.restricted, cc.disable_claude_mds, cc.no_session_persistence,
+                        cc.no_write_tools, cx.ephemeral, cx.bounded_retries, cc.structured_output,
+                        cx.structured_output, ag.sandbox_read_only, ag.sandbox_writable,
+                        ag.read_only_tools
+  --ag-workspace AG_WORKSPACE
+                        trusted parent for disposable ag workspaces (default: current directory)
+  --json                Machine-readable JSON output

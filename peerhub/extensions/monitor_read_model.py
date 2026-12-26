@@ -457,6 +457,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          sample_system: bool = True, session_before: str | None = None,
                          observation_db: str | None = None, load: Mapping[str, object] | None = None,
                          decision_evidence: bool = False,
+                         activity_reader: Mapping[str, object] | None = None,
                          ) -> dict[str, Any]:
     """Read grouped monitor facts using query-only SQLite transactions.
 
@@ -508,7 +509,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         text_on = inspect_ref is None and os.environ.get("PEERHUB_MONITOR_TEXT", "").strip().lower() != "off"
         activity_data = (monitor_activity.read_activity_group(conn, db_path, now, human=human, text_on=text_on,
                                                               liveness=liveness, process_probe=process_probe,
-                                                              output=output, errors=errors)
+                                                              output=output, errors=errors, reader=activity_reader)
                          if "activity" in groups else None)
         active: list[str] = activity_data.pop("_active_deliveries", []) if activity_data is not None else []
         # a8 needs the family's drift state, so only a read with the facts source (capacity or peers) takes the one spike read.

@@ -176,6 +176,14 @@ def caller_relation(reader: Mapping[str, object], stored: Mapping[str, object]) 
     return UNKNOWN, None
 
 
+def session_reader(session_id: str | None) -> dict[str, object] | None:
+    """Identify a reader by its supplied session and local process domain."""
+    session = _identity_token(session_id)
+    if session is None:
+        return None
+    return {"session": session, "host": host_id(), "ns": pid_namespace()}
+
+
 def detect_caller(env: Mapping[str, str] | None = None, *, query_file: str | Path | None = None,
                   workspace: str | Path | None = None, include_parent: bool = False) -> dict[str, Any]:
     """The v1 caller detail, with an eligible query file and its execution workspace when available."""

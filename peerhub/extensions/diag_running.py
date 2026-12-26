@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, cast
 
 from peerhub._model_config import WORKSPACE_SNAPSHOT_SECONDS
 from peerhub.core import load_limits
-from peerhub.core.load_limits import CALLER_RELATIONS, UNKNOWN, load_snapshot
+from peerhub.core.load_limits import CALLER_RELATIONS, MINE, UNKNOWN, load_snapshot
 from peerhub.core.scalars import finite_number
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.text import human_duration
@@ -338,7 +338,7 @@ def sample_load(db_path: str | Path, *, read_at: float | None = None,
     report = running_report(db_path, read_at=read_at, all_rows=True, connection_factory=connection_factory)
     resources = load_limits.read_resources()
     if report["status"] != "OK" or report["truncated"]:  # a failed or cut-off read is not a count: show ?, never 0
-        return load_snapshot(None, resources)
+        return {**load_snapshot(None, resources), "active_mine": None}
     counts: dict[str, int] = {}
     by_pool: dict[str, int] = {}
     by_relation: dict[str, int] = dict.fromkeys(CALLER_RELATIONS, 0)
@@ -356,8 +356,9 @@ def sample_load(db_path: str | Path, *, read_at: float | None = None,
             unmapped += 1
         for pool in pools:
             by_pool[pool] = by_pool.get(pool, 0) + 1
-    return load_snapshot(counts, resources, by_pool if pools_of_profile is not None else None,
-                         unmapped=unmapped, active_by_relation=by_relation)
+    return {**load_snapshot(counts, resources, by_pool if pools_of_profile is not None else None,
+                            unmapped=unmapped, active_by_relation=by_relation),
+            "active_mine": by_relation[MINE] if report.get("reader_identified") else None}
 
 
 def _stamp(started_at: float | None) -> str:

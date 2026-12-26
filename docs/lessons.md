@@ -168,7 +168,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Monitor layout, quota states and alerts (`monitor-states`)
 
 - Aliases: `monitor-view`, `monitor-accounts`, `monitor-alerts`, `monitor-insuff`, `monitor-stale-window`, `monitor-probe-age`, `monitor-drift`, `plan-windows`, `cx-plan-windows`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`, `a8`
-- Updated: 0.47.14
+- Updated: 0.47.22
 - Keywords: monitor, pace, low, fast, aged, cycles, tty, legend, quota, unknown, est, estimated, gone, overdue, orphan, view, order, rich, plain, glyph, glyphs, colour, color, colours, bar, pill, rule, rules, meter, palette, NO_COLOR, unicode, accounts, account, login, token, expiry, credits, display_plan, plan_changed, alerts, a1, a2, a3, a4, a5, a6, INSUFF, STALE, window, PROBE, age, DRIFT, cc, ag, cx, absent, not reported, plan, windows, cx-plan-windows, codex, claude, agy, pool, 5h, 7d, X-5H, X-7D, prolite, reported, incomplete
 - Symptom: You want to interpret the terminal frame, account rows, quota readings or alerts.
 - Fix: Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS disables OSC 8 and prints a copyable Guide: line when it fits. See [docs/monitor.md](monitor.md) for layout and refresh timing.
@@ -181,13 +181,13 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - a4 Reserved.
   - a5 Account is logged out or its token has expired or is expiring.
   - a6 A group read failed or model facts need a recheck. A drifted CLI shows as `FAMILY: version_drift INSTALLED != TESTED (event shape unverified)`; it clears when the installed version equals the packaged tested version. For facts drift, refresh packaged facts or upgrade PeerHub. See [docs/model-profiles/README.md#refresh-from-installed-clis](model-profiles/README.md#refresh-from-installed-clis).
-  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). The replies are withheld, not lost. Read one unverified with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` (the replay labels the stored reply and does not re-execute), then accept it or rerun the ask. If the family also shows version_drift, the CLI's event shape may have changed.
+  - a8 A family's asks ended with reply_complete=false in a spike (the newest 3 asks of a family within 30 minutes, or more than 30% of at least 3 asks in 15 minutes). Inspect with `peerhub result PROMPT_ID` or replay with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` in the original scope. The replay shows only diagnostics and does not re-execute. Withheld text stays hidden. If the family also shows version_drift, the CLI's event shape may have changed.
 - Issue: #310, #311, #328, #329, #376, #378, #412, #414, #422, #1278
 
 ## Orchestrator self-check: environment, permissions and lead-session token cost (`orchestrator-check`)
 
 - Aliases: `lead-check`, `orchestrator-env`, `token-check`
-- Updated: 0.30.5
+- Updated: 0.47.21
 - Keywords: orchestrator, lead, check, environment, settings, token, tokens, context, compact, compaction, output, cap, diff, MCP, skills, permissions, polling, background, brief, session, quota, efficiency
 - Symptom: A lead session spends time and tokens on repeated calls, large context or output, polling, permission prompts or quota surprises.
 - Fix: Run once per lead session and after upgrades. Reduce extra calls first, then context and output. Check managed, user, project, local, launch and environment layers. Treat unresolved layers and keys absent from your version's schema or help as unknown. Leave managed settings to the owner.
@@ -201,6 +201,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
   - Permissions: peerhub diag permissions checks peers.
   - Briefs: name role, grant, legal tools, symbols and ranges, tests and reply format. For writable asks use one --expect-paths per glob. Choose a class from peerhub ask --help. Keep stdout and stderr apart.
   - Sessions and quota: Use fresh streams for independent reviews and check peerhub diag health --stream ID before resuming the same objective. Defer exhausted pools and reconcile uncertainty before retry. See peerhub explain parallel-quota and peerhub explain collaboration.
+  - Claude Code subagents: one started without a model runs on the lead's model, unless its agent definition or a configured default names another. Name a model on every delegation.
 - Issue: owner request 2026-12-03; #574
 
 ## Route eligible parallel work by lowest PACE (`parallel-quota`)
@@ -244,10 +245,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Store selection, upgrade and restore hazards (`store-and-upgrade`)
 
-- Updated: 0.47.18
+- Updated: 0.47.21
 - Keywords: store, upgrade, backup, core.db, schema, restore, dev-builds, fenced
 - Symptom: Which database an ask uses, what to do before a PeerHub upgrade or restore, and why an old version cannot open a new store.
-- Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store).
+- Fix: Run `peerhub update --plan` for a manual upgrade. Wait if it reports a live lease in the selected store or a potentially running local ask. Back up the store before upgrading and reopen clients after restoring. After upgrading, follow the plan's last steps: peerhub diag permissions --json (apply each fix to your settings source, then the live file, then rerun the peer's check) and peerhub explain lessons --since <old version>. After an upgrade the lane sandbox write roots can change, so probe one write from a lane before the next wave. A release can retire a profile: run `peerhub profile show PROFILE` for each one your scripts name. See [docs/windows.md#upgrade](windows.md#upgrade) and [docs/config-hierarchy.md#store](config-hierarchy.md#store). Old store copies: the backup command that `peerhub update --plan` prints writes a full copy of the store database beside it (`.pre-update-<UTC time>.bak`). PeerHub does not delete these copies, so they add up across upgrades. Delete old ones after the new version has been used cleanly.
   - The release flow counts and skips lease-active asks verified to belong to another installation. It defers on host asks, unknown ownership, unreadable processes, incomplete lease reports or failed process scans. Use the flow's blocker report as the upgrade gate. See [docs/release-workflow.md](release-workflow.md).
 - Issue: 0.25.0 plan D5; #123; #518; #520; #1272; downstream lessons 2026-11-30
 
@@ -260,10 +261,11 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
 
+- Updated: 0.47.22
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
-- Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type) in the ask result JSON or `peerhub monitor open ID --json`.
-- Fix: The reply was withheld because the provider CLI emitted event or item types PeerHub does not know (usually a provider CLI update), so it cannot prove the reply is complete.
-  Check `peerhub profile check` for version drift, run `python -m tools.event_shape_probe --yes --peer PEER` to capture the new event shape, and only if an unverified reply is acceptable read the kept reply with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` (a replay without re-execution that labels it unverified).
+- Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`.
+- Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
+  When the original ask used --fresh, `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` is a replay without re-execution in the original scope. Match the original execution options. The replay shows only diagnostics for an incomplete reply, and withheld text stays hidden.
 - Issue: #1154
 
 ## Writes, uncertain results and secrets (`writes-and-uncertain`)

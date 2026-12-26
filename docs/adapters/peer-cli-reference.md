@@ -85,11 +85,11 @@ Manual upgrade procedure:
    `-p` launches, so the built-in auto-updater still runs there ([self-update](ag.md#self-update), #1201). Update by hand
    with `agy update`; when the per-user updater block is in place, delete the `updater` file first and create it again
    after the update ([self-update](ag.md#self-update)). After the update, run
-   `python -m tools.cli_option_probe --live --only ag.read_only_tools` first, then
-   `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. On FAIL,
-   restore the `agy.EXE.<n>.old` copy, then rerun the option probe against the restored executable: each outcome
-   replaces that executable's saved result (other agy copies keep theirs), and read-only ag asks with the restored
-   executable refuse until its PASS is saved again ([procedure](ag.md#read-only-probe-pass)).
+   `peerhub probe --live --only ag.read_only_tools` first, then
+   `python -m tools.event_shape_probe --yes --peer ag --evidence DIR`. Both spend quota and need approval. Reported
+   breaches block the checked bytes. Restore a known passing copy if needed and verify the path with
+   `peerhub diag permissions`. A saved PASS covers all byte-identical copies. After an update, asks may run
+   unconfirmed while awaiting the check ([procedure](ag.md#read-only-probe-pass)).
 
    Claude Code's auto-updater is off host-wide the same way: the owner set the user environment variable
    `DISABLE_AUTOUPDATER=1` on 2026-12-17. Claude Code had replaced itself from 2.1.348 with 2.1.351 at
@@ -129,8 +129,8 @@ Incident finding, 2026-12-16 (#1154):
 - agy still replaces its own executable outside the provisioner (1.5.31 -> 1.5.32 at 08:16Z, leaving an
   `agy.EXE.<n>.old` copy, with no host update receipt after 07:01Z). Its built-in auto-updater also runs on `-p`
   launches that set `AGY_CLI_DISABLE_AUTO_UPDATE=1`, as PeerHub's launches and, since 2026-12-16, the host user
-  environment do (see step 1 and [self-update](ag.md#self-update), #1201). Each new agy executable needs a new `ag.read_only_tools`
-  probe PASS before read-only ag asks run.
+  environment do (see step 1 and [self-update](ag.md#self-update), #1201). Check the newly installed bytes after
+  each update and consult the read-only check state before sensitive work.
 
 ## External limitations
 

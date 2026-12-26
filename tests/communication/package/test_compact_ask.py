@@ -22,9 +22,41 @@ from peerhub.extensions.adapters import ag_transport, common
 from peerhub.extensions.adapters import cx as cx_module
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.runtime_contract import PrespawnError, reply_evidence
+from peerhub.extensions.workspace_changes import scope_breach
 
 REAL_DETECT = ag_transport._detect_ag_transport  # captured before the communication conftest forces argv
 COMPLETE = reply_evidence(terminal=True, answer_loss=False)
+
+
+def test_workspace_receipt_preserves_scope_and_cap(monkeypatch, capsys):
+    record_id = "rec-123456789abc"
+    result = dict(status="delivered", certainty="TERMINAL", record_id=record_id, requested_record_id=record_id,
+                  response="done", stream_id="work", response_record_id="rec-aaaaaaaaaaaa", response_position=2, **COMPLETE,
+                  workspace_changes={"status": "observed", "count": 0, "files": [], "head_changed": False,
+                                     "partial": False, "comparison_complete": False})
+    result["scope_breach"] = scope_breach(result["workspace_changes"], ["partial.txt"])
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    argv = ["--db", "unused.db", "ask", "cx", "brief", "--writable", "--expect-paths", "partial.txt"]
+    assert main([*argv, "--receipt-only"]) == 0
+    output = capsys.readouterr()
+    delivered, = json.loads(output.out)["rows"]
+    assert delivered["scope"] == "observed_clean" and delivered["inspect"] is False
+    assert "workspace" not in delivered  # delivered unborn-HEAD control
+
+    result.update(status="uncertain", certainty="STARTED", reason="reply_incomplete", response=None,
+                  response_record_id=None, response_position=None, reply_issue="non_json_output",
+                  answering_model="m" * 800, ag_sandbox_bypass=["한" * 200])
+    result["workspace_changes"]["head_changed"] = True
+    for mode in (["--quiet"], ["--response-out", "unused-workspace-reply.txt"]):
+        assert main([*argv, *mode]) == 1
+        compact = capsys.readouterr()
+        assert len(compact.out.splitlines()) == 1 and "changed=0" in compact.out and compact.err == ""
+    assert main([*argv, "--receipt-only"]) == 1
+    output = capsys.readouterr()
+    row, = json.loads(output.out)["rows"]
+    assert len(output.out.encode("utf-8")) <= 1000
+    assert (row["workspace"], row["evidence_ref"], row["inspect"]) == ("changed", record_id, True)
+    assert row["ag_sandbox_bypass"] and row["reply_issue"] == "non_json_output"
 
 
 def test_default_ask_prints_only_result_locator(monkeypatch, capsys):
@@ -370,6 +402,8 @@ def test_bare_json_flags_proven_reply_without_body(cause, monkeypatch, capsys):
     assert main(["--db", "unused.db", "ask", "cx", "brief", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["class"] == "response_output_failed" and payload["cause"] == cause
+    if cause == "reply_missing":
+        assert payload["response_output_error"] == "The requested reply record is missing. Whether reply text was found is unavailable."
 
 
 def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatch, capsys):

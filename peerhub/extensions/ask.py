@@ -36,7 +36,8 @@ from peerhub.extensions.bridge_ledger import (BridgeLedger, CycleResult, Invocat
                                               reap_dead_asks, record_turn_lineage, turn_lineage)
 from peerhub.extensions.bridge_sessions import normalize_session_selector
 from peerhub._reply_completeness import (
-    linked_reply_proof_sql, reply_link_sql, unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
+    linked_reply_proof_sql, reply_link_sql, safe_unknown_event_types, stored_reply_diagnosis,
+    unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
 )
 from peerhub.extensions.runtime_contract import (REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError,
                                                  ReadOnlyWorkspaceStoreError, RuntimeTarget, RuntimeTargetError, reply_verification)
@@ -190,6 +191,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
         _set_ask_error(result)
         return result
     stored = json.loads(delivery["result_json"])
+    incomplete_diagnosis = stored_reply_diagnosis(stored) if stored.get("reply_complete") is False else None
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
     incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
     status = ("failed_not_started" if delivery["certainty"] == "NOT_STARTED" else "not_executed" if refused
@@ -209,12 +211,26 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
                   "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
                   "env_scrubbed", "partial_response", "usage",
-                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model", "unknown_event_types",
+                  "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model",
                   "denied_outside_roots", "test_scratch") if key in stored})
+    if names := safe_unknown_event_types(stored.get("unknown_event_types")):
+        result["unknown_event_types"] = names
     if status == "failed_not_started":
         _restore_prespawn_refusal(conn, delivery["delivery_id"], result)
-    for _kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
+    started = False
+    for evidence_kind, detail in conn.execute("SELECT kind,detail FROM bridge_evidence WHERE delivery_id=? AND kind IN ('started','terminal','refusal_detected','execution_metadata') ORDER BY seq", (delivery["delivery_id"],)):
         data = json.loads(detail)
+        if evidence_kind == "started":
+            if "read_only_check" in data:
+                if not started:
+                    result.pop("read_only_check", None)  # Replace the provisional execution metadata.
+                if (notice := data["read_only_check"]) is not None:
+                    result.setdefault("read_only_check", notice)
+            started = True
+            continue
+        if (evidence_kind == "execution_metadata" and not started and delivery["certainty"] != NOT_STARTED
+                and "read_only_check" in data):
+            result["read_only_check"] = data["read_only_check"]
         for key in ("effective_mode", "fallback_reason", "injected_record_ids", "output_truncated", "display_truncated", "reason", "refusal_reason", "reset_time", "resets_at", "message", "empty_response", "task_effects", "denied_actions", "env_scrubbed",
                     "ag_transport", "ag_transport_source", "ag_cli_version", "ag_stream_validation", "launch_options",
                     "denied_outside_roots", "test_scratch"):
@@ -252,6 +268,8 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
             and conn.execute(f"SELECT {unresolved_lifecycle_evidence_sql('?')}", (delivery["delivery_id"],)).fetchone()[0]):
         result["reason"] = "uncertain"
     _mark_reply_verification(result)
+    if result["status"] == "recovered_terminal" and result.get("reply_verification") == "incomplete" and result.get("error") is None:
+        result["reply_issue"], result["response_output_error"] = incomplete_diagnosis or stored_reply_diagnosis({})
     return result
 
 
@@ -1353,7 +1371,10 @@ class _WorkspaceEvidence:
             if after_at_s < self.before_at_s or not self.primary.alone(self.writer, workspace):
                 return unknown
             self._note("workspace_comparison_v1", before_at_s=self.before_at_s, after_at_s=after_at_s, **comparison)
-            return workspace_changes.changes(self.before, after)
+            evidence = workspace_changes.changes(self.before, after)
+            evidence["comparison_complete"] = comparison["comparison_complete"]
+            display_paths = {item["path"]: self._display_path(item["path"]) for item in evidence["files"]}
+            return workspace_changes.DisplayChangeEvidence(evidence, display_paths)
         except (OSError, RuntimeError, sqlite3.Error, InvocationMarkerError):
             return unknown
 
@@ -1765,7 +1786,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
             replay = _read_delivery_result(conn, delivery, peer_id, kind)
             replay.update(lineage_receipt)
             replay.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=record_id, web=web)
-            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+            if workspace_writable:  # #515: a replay observes nothing
                 replay["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
             elif (observe and not workspace_writable
                     and (replay.get("status"), replay.get("reason")) == ("cancelled", "cancelled_before_invoke")
@@ -1844,7 +1865,7 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
 
                 launch_env = {**launch_env, ROOT_VARS[account_binding.provider]: account_binding.config_root}
             launch_target.checked_read_dirs(launch_env)
-        validate_policy: Callable[[], None] | None = getattr(target, "validate_execution_policy", None)
+        validate_policy: Callable[[], object] | None = getattr(target, "validate_execution_policy", None)
         if settled is None and callable(validate_policy):
             validate_policy()
         if previous is None and not dry_run and not getattr(target, "stateless", False):
@@ -2142,13 +2163,13 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         if terminal:
             result = asdict(CycleResult("recovered_terminal", rec.record_id, terminal["delivery_id"], "TERMINAL",
                                        terminal["response_record_id"], terminal["session_generation"]))
-            if writable and runtime is None:  # #515: a replay runs nothing, so it observes nothing
+            if workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         elif refused:
             result = asdict(CycleResult("not_executed", rec.record_id, refused["delivery_id"], "STARTED",
                                        session_generation=refused["session_generation"],
                                        detail=bridge.delivery_details(refused["delivery_id"])))
-            if writable and runtime is None:
+            if workspace_writable:
                 result["workspace_changes"] = {"status": "unavailable", "reason": "replay"}
         else:
             def refresh_before_dispatch() -> None:

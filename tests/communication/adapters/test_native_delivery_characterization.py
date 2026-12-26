@@ -190,6 +190,20 @@ def test_golden_sequence_and_argv(kind, sample, usage, monkeypatch):
     assert tape.calls == ["construct", "start", "wait", f"feed:{len(sample)}", "cancel_launch"]
 
 
+def test_cx_startup_error_items_do_not_withhold_reply_or_metadata(monkeypatch):
+    raw = (b'{"type":"thread.started","thread_id":"s1"}\n'
+           b'{"type":"item.completed","item":{"id":"item_0","type":"error","message":"startup notice"}}\n'
+           b'{"type":"turn.started","turn_id":"t1"}\n'
+           b'{"type":"item.completed","item":{"id":"item_1","type":"agent_message","phase":"final_answer","text":"pong"}}\n'
+           b'{"type":"turn.completed","turn_id":"t1","usage":{"input_tokens":5,"output_tokens":3}}\n')
+    payload = run("cx", Tape(raw), monkeypatch)[-1][1]
+    assert payload["response"] == "pong"
+    assert payload["reply_complete"] is True
+    assert payload["usage"] == {"input_tokens": 5, "output_tokens": 3}
+    assert payload["vendor_session"] == {"id": "s1", "source": "cx.thread.started"}
+    assert "error" not in payload
+
+
 def test_terminal_before_eof(monkeypatch):
     """Terminal event seen but the pipe never closed: no terminal payload is yielded; the drain failure is raised."""
     events = []

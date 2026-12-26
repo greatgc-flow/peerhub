@@ -355,10 +355,11 @@ def _stamp(stamp: datetime) -> str:
 
 
 def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
-                       task_class: str | None = None, *, include_launch_options: bool = False) -> list[dict[str, Any]]:
-    """Per-profile aggregates; with `task_class`, only asks recorded with that class (`ask --class`)."""
+                       task_class: str | None = None, *, since: str | None = None,
+                       include_launch_options: bool = False) -> list[dict[str, Any]]:
+    """Aggregate asks by profile, with optional recorded-time and task-class filters."""
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in ask_measurements(db, task_class=task_class, include_launch_options=include_launch_options):
+    for row in ask_measurements(db, since=since, task_class=task_class, include_launch_options=include_launch_options):
         if row["profile"] is not None:
             cohorts[row["profile"]].append(row)
     benchmarks = _benchmarks(workspace)

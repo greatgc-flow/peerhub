@@ -1049,6 +1049,20 @@ def profile_stats_class_effect(e):
     assert code == 0 and out.splitlines()[0] == "class: implement"
 
 
+def profile_stats_since_effect(e):
+    from peerhub.extensions.ask import ask
+
+    db = e.fresh(False)
+    runtime = FakeRuntimeTarget(binding="cx.standard/gpt-6-luna/low").script_deliver(
+        ("started", "exec"), ("terminal", {"response": "ok"}))
+    with patch("peerhub.extensions.ask.utc_now_iso", return_value="2000-01-01T00:00:00+00:00"):
+        ask(db, "cx", "question", task_class="vote", runtime=runtime)
+    args = ("profile", "stats", "--class", "vote")
+    assert sum(row["n"] for row in e.j(db, *args)["profiles"]) == 1
+    recent = e.j(db, *args, "--since", "1d")
+    assert recent["since"] == "1d" and all(row["n"] == 0 for row in recent["profiles"])
+
+
 def ask_allow_heavy_effect(e):
     # sync P1: the override of the HEAVY guard is recorded with the prompt.
     _, _, prompt = _ask_with_options(e, "--allow-heavy")
@@ -1172,6 +1186,7 @@ EFFECT.update({f"batch run {option}": (lambda e, option=option: batch_to_effect(
                for option in ("--prompt-file", "--to", "--class", "--timeout-seconds", "--silence-timeout-seconds")})
 EFFECT["diag health --peer"] = diag_health_peer_effect
 EFFECT["profile stats --class"] = profile_stats_class_effect
+EFFECT["profile stats --since"] = profile_stats_since_effect
 EFFECT["diag permissions --json"] = permissions_json
 EFFECT["explain --since"] = explain_since_effect
 EFFECT["ask --final-only"] = ask_final_only_effect

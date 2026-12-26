@@ -1,0 +1,10 @@
+usage: peerhub statusline install [-h] [--max-lines INSTALL_MAX_LINES] [--force] [--dry-run]
+                                  [--json]
+
+options:
+  -h, --help            show this help message and exit
+  --max-lines INSTALL_MAX_LINES
+                        Maximum quota lines to record in the installed command
+  --force               Replace a foreign statusLine entry
+  --dry-run             Print changes without writing or backing up
+  --json                Machine-readable JSON output

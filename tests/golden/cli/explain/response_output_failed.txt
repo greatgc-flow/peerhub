@@ -1,0 +1,12 @@
+Guidance Code: response_output_failed
+Meaning:       PeerHub could not deliver the requested output.
+Why:           The requested output needs a verified reply for the requested record and, for file
+               output, a writable destination.
+Exit Code:     1
+Avoid:         Check the cause before sending another ask.
+Recovery Steps:
+  1. Command: peerhub explain reply_incomplete
+     Purpose: Read the reply proof diagnostics for cause=reply_incomplete
+     Prereqs: For a file-write failure with a verified reply, replay with the same request ID and a
+              writable destination.
+Documentation: docs/commands.md

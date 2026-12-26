@@ -8,7 +8,8 @@ from collections import deque
 from typing import Any, cast
 
 from peerhub._reply_completeness import (MAX_UNKNOWN_EVENT_TYPE_CHARS as MAX_UNKNOWN_EVENT_TYPE_CHARS,
-                                         MAX_UNKNOWN_EVENT_TYPES as MAX_UNKNOWN_EVENT_TYPES, clean_unknown_type_name)
+                                         MAX_UNKNOWN_EVENT_TYPES as MAX_UNKNOWN_EVENT_TYPES, REPLY_ISSUE_MESSAGES,
+                                         clean_unknown_type_name)
 from peerhub.extensions.adapters import common
 from peerhub.extensions.adapters.process import DEFAULT_MAX_BYTES
 from peerhub.extensions.adapters.telemetry import CC_EVENT_TYPES, CX_TOOL_ITEMS, cc_main_event, cx_event_ids
@@ -80,6 +81,7 @@ class IncrementalEventParser:
         self._classified_oversized = 0  # discarded records that name only a tool item
         self.parser_failed = False
         self._answer_gap = False
+        self._reply_issues: set[str] = set()
         self._unknown_event_types: set[str] = set()
         self._closed = False
 
@@ -129,6 +131,11 @@ class IncrementalEventParser:
         self.turn_attribution_lost = False
         self.saw_stdout = False
 
+    def _note_answer_gap(self, issue: str) -> None:
+        self._answer_gap = True
+        if self._spec is not None and self._spec.reply_proof_uses_item_lifecycle:
+            self._reply_issues.add(issue)
+
     def _note_unknown_type(self, name: object) -> None:
         """Record an unknown provider type name that set the answer gap; non-string names are not recorded."""
         if isinstance(name, str) and name:
@@ -160,11 +167,33 @@ class IncrementalEventParser:
     @property
     def answer_loss(self) -> bool:
         """Whether the selected reply may have lost fragments during capture."""
-        evicted = (self._cx_final_messages if self._cx_has_final_reply else self._cx_agent_messages).evicted
-        progress_only = self._cx_saw_progress and not (self._cx_has_final_reply or self.cx_agent_messages)
         return bool(not self._closed or self.parser_failed or self._answer_gap or self._ag_invalid_top_level
-                    or self._cc_oversized_unresolved or self._cc_session_id_conflict or evicted or progress_only or self._cx_thread_conflict
+                    or self._cc_oversized_unresolved or self._cc_session_id_conflict or self._reply_evicted
+                    or self._cx_progress_only or self._cx_thread_conflict
                     or self._cx_open_reply_items or self._ag_conv_conflict or self.turn_attribution_lost)
+
+    @property
+    def reply_issue(self) -> str | None:
+        """The primary loss reason for the closed item-lifecycle parser."""
+        if not self._closed or self.parser_failed or self._spec is None or not self._spec.reply_proof_uses_item_lifecycle:
+            return None
+        issues = self._reply_issues | {
+            issue for present, issue in (
+                (self.turn_attribution_lost, "turn_unattributed"),
+                (self._reply_evicted, "capture_gap"),
+                (bool(self._cx_open_reply_items), "open_reply_item"),
+                (self._cx_progress_only, "commentary_only"),
+            ) if present
+        }
+        return next((issue for issue in REPLY_ISSUE_MESSAGES if issue in issues), None)
+
+    @property
+    def _reply_evicted(self) -> bool:
+        return (self._cx_final_messages if self._cx_has_final_reply else self._cx_agent_messages).evicted
+
+    @property
+    def _cx_progress_only(self) -> bool:
+        return self._cx_saw_progress and not (self._cx_has_final_reply or self.cx_agent_messages)
 
     @property
     def _cx_has_final_reply(self) -> bool:
@@ -210,7 +239,7 @@ class IncrementalEventParser:
         if self.kind == "cx":
             # An intact suffix can recover diagnostic text, but cannot repair a gap
             # in the selected multi-fragment answer.
-            self._answer_gap = True
+            self._note_answer_gap("capture_gap")
             self._cx_oversized_unresolved = True
             self._cx_latest_activity_has_turn_completed = False
             self.cx_turn_completed = None
@@ -257,7 +286,7 @@ class IncrementalEventParser:
 
     def feed(self, chunk: bytes) -> None:
         if self._closed and chunk:
-            self._answer_gap = True
+            self._note_answer_gap("invalid_record")
             self._closed = False
         try:
             self._feed_chunk(chunk)
@@ -357,11 +386,13 @@ class IncrementalEventParser:
         except UnicodeDecodeError:
             self._answer_gap = True
             line = line_bytes.decode("utf-8", "replace").strip()
+            if line.startswith("{"):
+                self._note_answer_gap("invalid_record")
         if not line:
             return
         if not line.startswith("{"):
             self.refusal_evidence_incomplete = True
-            self._answer_gap = True
+            self._note_answer_gap("non_json_output")
             return
         try:
             v: object = json.loads(line, object_pairs_hook=unique_json_object)
@@ -371,11 +402,11 @@ class IncrementalEventParser:
                 self._handle_event(tool)
                 return
             self.refusal_evidence_incomplete = True
-            self._answer_gap = True
+            self._note_answer_gap("invalid_record")
             return
         if not isinstance(v, dict):
             self.refusal_evidence_incomplete = True
-            self._answer_gap = True
+            self._note_answer_gap("invalid_record")
             return
         event = cast("dict[str, Any]", v)
         self._handle_event(event)
@@ -483,7 +514,15 @@ class IncrementalEventParser:
                     if identity is None or self._cx_scope.setdefault(field, identity) != identity:
                         self._cx_thread_conflict = True
                         self.turn_attribution_lost = True
-            if ev_type in ("turn.started", "item.started", "item.updated", "item.completed"):
+            item = event.get("item") if ev_type in ("item.started", "item.updated", "item.completed") else None
+            item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
+            is_pre_turn_error_notice = (
+                ev_type in ("item.started", "item.updated", "item.completed")
+                and item_type == "error" and not self._cx_turn_started
+            )
+            if ev_type == "turn.started" or (
+                ev_type in ("item.started", "item.updated", "item.completed") and not is_pre_turn_error_notice
+            ):
                 if self._cx_latest_activity_has_turn_completed or (ev_type == "turn.started" and self._cx_turn_started):
                     self.turn_attribution_lost = True
                 self._cx_turn_started = True
@@ -492,19 +531,17 @@ class IncrementalEventParser:
             if ev_type not in ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
                                "item.started", "item.updated", "item.completed"):
                 self.refusal_evidence_incomplete = True
-                self._answer_gap = True
+                self._note_answer_gap("unsupported_event")
                 self._note_unknown_type(ev_type)
             if ev_type in ("item.started", "item.updated", "item.completed"):
-                item = event.get("item")
-                item_type = cast("dict[str, Any]", item).get("type") if isinstance(item, dict) else None
                 if not isinstance(item_type, str):
                     self.refusal_evidence_incomplete = True
-                    self._answer_gap = True
+                    self._note_answer_gap("invalid_reply_item")
                 elif item_type not in ("agent_message", "reasoning", "error"):
                     # Unknown future items cannot establish absence of execution.
                     self.has_tool_calls = True
                     if item_type not in CX_TOOL_ITEMS:
-                        self._answer_gap = True
+                        self._note_answer_gap("unsupported_event")
                         self._note_unknown_type(f"item:{item_type}")
                 elif item_type == "agent_message":
                     self._cx_reply_item(cast(dict[str, Any], item), ev_type == "item.completed")
@@ -567,22 +604,26 @@ class IncrementalEventParser:
                     self.terminal_error_summary = err_val.strip()
 
     def _cx_reply_item(self, item: dict[str, Any], completed: bool) -> None:
-        phase = common.reply_phase(item.get("phase"))
+        explicit = item.get("phase")
+        phase = common.reply_phase(explicit)
         item_id = common.session_id(item.get("id"))
-        if phase == "unknown" or (item_id is None and item.get("id") is not None):
-            self._answer_gap = True
+        if phase == "unknown":
+            self._note_answer_gap("unsupported_event")
+            self._note_unknown_type(f"phase:{explicit if isinstance(explicit, str) else 'non-string'}")
+            return
+        if item_id is None and item.get("id") is not None:
+            self._note_answer_gap("invalid_reply_item")
             return
         if item_id is not None:
             prior = self._cx_phases.get(item_id)
             if prior is None and self._cx_retired and self._retired_key(item_id) in self._cx_retired:
-                self._answer_gap = True  # a settled item id came back: its earlier text can no longer be compared
+                self._note_answer_gap("invalid_reply_item")  # its earlier text can no longer be compared
                 return
             if prior is None and len(self._cx_phases) >= MAX_OPEN_REPLY_ITEMS and not self._retire_settled_item():
-                self._answer_gap = True
+                self._note_answer_gap("capture_gap")
                 return
-            explicit = item.get("phase")
             if prior not in (None, "") and explicit is not None and explicit != prior:
-                self._answer_gap = True
+                self._note_answer_gap("invalid_reply_item")
                 return
             if explicit is None and prior:
                 phase = common.reply_phase(prior)
@@ -591,24 +632,24 @@ class IncrementalEventParser:
                 self._cx_open_reply_items.discard(item_id)
             else:
                 if item_id in self._cx_completions:
-                    self._answer_gap = True
+                    self._note_answer_gap("invalid_reply_item")
                 self._cx_open_reply_items.add(item_id)
         elif not completed and phase != "progress":
-            self._answer_gap = True
+            self._note_answer_gap("invalid_reply_item")
         if phase == "progress":
             self._cx_saw_progress = True
         if not completed:
             return
         text = item.get("text")
         if not isinstance(text, str):
-            self._answer_gap = True
+            self._note_answer_gap("invalid_reply_item")
             return
         if item_id is not None:
             value = (phase, sha256(text.encode("utf-8", "surrogatepass")).digest())
             previous = self._cx_completions.setdefault(item_id, value)
             if previous is not value:
                 if previous != value:
-                    self._answer_gap = True
+                    self._note_answer_gap("invalid_reply_item")
                 return
         if phase != "progress":
             self._cx_oversized_unresolved = False

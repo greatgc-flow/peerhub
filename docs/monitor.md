@@ -85,6 +85,17 @@ The line immediately above POOLS shows CPU utilization, RAM free/total, running 
 (total and per provider), and GPU utilization with used/total VRAM for each sampled GPU. Memory sizes use GiB.
 Unknown readings appear as `?` or `n/a`. Narrow frames truncate the line.
 
+GPU readings cover NVIDIA devices. The monitor loads NVML in process from the Windows system directory,
+NVIDIA's Windows driver directory under Program Files, or fixed Linux library directories.
+NVML memory info v2 reports used VRAM separately from driver reservations. The reader rounds used and
+total VRAM to the nearest MiB to match `nvidia-smi`.
+If NVML reports that a card's utilization or memory readings are unsupported, those fields are unknown
+and the sample is partial. If NVML or its memory info v2 function is missing, or a call returns another error,
+the reader tries `nvidia-smi` once if the 2-second probe budget still leaves time for child cleanup.
+A timed-out NVML call can keep running on its daemon thread because Python cannot cancel native code.
+Later draws share that pending read until it returns.
+Live watch keeps its 5-second refresh interval for successful readings and retries failures after 30 seconds.
+
 `--expand` or opening SYSTEM adds one DISK line with free/total GiB on the store volume. On short frames,
 SYSTEM gives up space before POOLS.
 
@@ -237,7 +248,7 @@ uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up 
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
 
 Both monitor layouts show recent outcomes under the heading. For example,
-`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k`. Per profile with finished asks in
+`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25.4K`. Per profile with finished asks in
 the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
 tokens per usable reply (total provider input, including reported cache reads and writes). Every finished ask contributes
 to cost, including failures. An ask lacking telemetry counts at the measured mean. The most active profiles appear first.
@@ -247,7 +258,7 @@ so every profile shows. The definitions are those of
 and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
 
 ```
- ● ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
+ ● ok 3m cc.effort lead7 s-ab12 R u3 62K/6% c91% "reply"
 ```
 
 | Field | Meaning |
@@ -259,7 +270,7 @@ and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follo
 | stream | the stream's name, `s-ab12`. |
 | `R` / `F` | the ask resumed an existing session (`R`) or started a fresh one (`F`). |
 | `u<n>` | how many times the stream's session has been used. |
-| ctx | context at the end of the ask, `62k/6%` (tokens and share of the model's maximum input). For `cx` and `ag`, `est` marks a compatible SESSIONS sample observed at or after the ask started. |
+| ctx | context at the end of the ask, `62K/6%` (tokens and share of the model's maximum input). For `cx` and `ag`, `est` marks a compatible SESSIONS sample observed at or after the ask started. |
 | `c91%` | the cache-read share of the ask's input. |
 | reply | the reply's first words, in quotes. |
 
@@ -368,7 +379,7 @@ for an ended or overdue ask is 30 minutes.
 | `a5` | an account: `login` (logged out), `token_expired`, or (low severity) `token_expiring` within 48 hours. The expiry is the login token's, not billing. |
 | `a6` | `store`: a group could not be read; or (low severity) `facts`: the model facts need a recheck. Its reasons are `<peer>: version_drift` (a current cached CLI version differs from the packaged version) and `ag: unknown_pool` (agy reported a pool the facts do not know). The footer adds `DRIFT:cc,ag`. Each drifted family is its own alert with both versions, `cx: version_drift 0.178.0 != 0.177.4 (event shape unverified)` (`id` `a6:cx`; JSON fields `peer`, `installed`, `tested`), also in the compact view. The tested version is the packaged `observed_versions`; the alert clears when the installed version equals it. |
 | `a7` | watch stopped after agy reported model-token use during a probe. See [watch and refresh](#watch-and-refresh). |
-| `a8` | `reply_incomplete`: a family (`cc`, `cx` or `ag`) has a spike of stored terminal asks with `reply_complete=false` (the newest 3 asks within 30 minutes, "newest" being the latest `terminal_at`; or more than 30% of at least 3 asks in 15 minutes, so 1 incomplete of 3 asks fires; the constants are in `peerhub/extensions/monitor_spike.py`). Every terminal delivery counts, including a superseded or rerun ask. The source is `alert_sources.spikes` (`read`, `truncated` when the 200-row read cap was reached inside the window, `error`, or `not_selected`); a failed read also shows as an `a6` `store` alert. In watch mode `a8` refreshes on the next full read, not on an activity-only read. It names the count, the most common stored `reason` (`unknown` when none) and the family's version drift. `id` `a8:cx`; JSON fields `peer`, `incomplete`, `total`, `window_s`, `top_reason`, `drift`. The replies are withheld, not lost: `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` replays the stored unverified reply without re-executing. It is read with `diag --plan` and a full monitor read (activity plus capacity or peers). |
+| `a8` | `reply_incomplete`: a family (`cc`, `cx` or `ag`) has a spike of stored terminal asks with `reply_complete=false` (the newest 3 asks within 30 minutes, "newest" being the latest `terminal_at`; or more than 30% of at least 3 asks in 15 minutes, so 1 incomplete of 3 asks fires; the constants are in `peerhub/extensions/monitor_spike.py`). Every terminal delivery counts, including a superseded or rerun ask. The source is `alert_sources.spikes` (`read`, `truncated` when the 200-row read cap was reached inside the window, `error`, or `not_selected`); a failed read also shows as an `a6` `store` alert. In watch mode `a8` refreshes on the next full read, not on an activity-only read. It names the count, the most common stored `reason` (`unknown` when none) and the family's version drift. `id` `a8:cx`; JSON fields `peer`, `incomplete`, `total`, `window_s`, `top_reason`, `drift`. Inspect an affected ask with `peerhub result PROMPT_ID` or replay it in the original scope with `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --json` and the original execution options. Replay shows only diagnostics and does not re-execute. Withheld text stays hidden. It is read with `diag --plan` and a full monitor read (activity plus capacity or peers). |
 
 Monitor reads the executable-keyed version cache shared with `profile check`. Missing, expired or timed-out version evidence is unknown. Run `peerhub profile check` to check the installed version when current evidence is needed.
 
@@ -408,7 +419,7 @@ folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`, plus the 
 ask history. `LEADS n entries |
 k sessions found` counts entries before the display cap (three rows in the compact frame). Columns: label (16 cells),
 state (`busy`, `?busy` = alive not confirmed, `?` unknown, `-` no session), age of the last activity, `ctx`, running
-asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
+asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106K` tokens with an unknown window, `ctx ?`
 unknown; `!` after the percentage marks 80% or more. Both layouts show the capped percentage when a context count is too large to render. The rich view draws a five-cell meter
 (`■■□□□`, ASCII `##...`). `PEERHUB_MONITOR_TEXT=off` hides names, titles and prompts. Historical lead-session measurements used Claude Code 2.1.323 and 2.1.325 on Windows 11. See the [packaged CLI version observations](../peerhub/config_data/model-defaults.toml).
 
@@ -485,9 +496,10 @@ The sampled sections (EXECUTION, SESSIONS, USAGE, CONTEXT) say `sample N/M` when
 `showing N of M peers` when capped.
 
 The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
-truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
-is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does a computer without the NVIDIA utility. Otherwise it is `Coverage: complete`, or
-`Coverage: No scope evidence` when the coverage group holds no scope.
+truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. This includes a partial
+or unavailable GPU sample unless its reason is `utility_unavailable` or `refreshing`. Uncertain or old readings
+(`UNKNOWN`, `STALE`) are exempt.
+Otherwise it is `Coverage: complete`, or `Coverage: No scope evidence` when the coverage group holds no scope.
 
 A frame printed at a terminal height without a viewport drops the footer before any detail row. When RUNNING does not
 fit, it keeps the heading first, then the first ask (cut at its end, after its state mark), then further whole asks, and

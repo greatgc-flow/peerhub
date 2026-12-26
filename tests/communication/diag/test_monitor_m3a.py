@@ -84,7 +84,7 @@ def test_zero_alerts_and_wide_cx_row() -> None:
     frame = render_grouped_frame(payload, width=100, view="plain", unicode=False, expand=True)
     assert "0 alerts" in frame.splitlines()[0]
     assert "ATTN details" not in frame
-    assert any("peer cx review" in row and "80k/200k" in row and "mock-cx" in row for row in frame.splitlines())
+    assert any("peer cx review" in row and "80K/200K" in row and "mock-cx" in row for row in frame.splitlines())
     assert "alerts" not in FRAME_SECTION_ORDER and "alerts" not in SCOPED_SECTION_ORDER
 
 

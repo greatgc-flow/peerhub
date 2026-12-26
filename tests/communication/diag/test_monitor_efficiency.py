@@ -44,7 +44,7 @@ def test_occupancy_views_keep_the_threshold_and_token_only_facts() -> None:
             assert rows is not None
             if width >= 80:
                 assert ("ctx ■■■■□ 84%" if rich else "ctx ####. 84%") in rows[1]
-                assert "+1.2k/call" in rows[1]
+                assert "+1.2K/call" in rows[1]
         context = {"state": "MEASURED", "source": "ag.stream.last_call", "last_input_tokens": 0, "observed_at": 9}
         rows, _ = group_lines("context", {"data": {"sessions": [{"peer_id": "ag", "context": context}]}},
                               width=80, unicode=rich, rich=rich, read_at=10)

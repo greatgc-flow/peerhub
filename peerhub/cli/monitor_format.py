@@ -288,11 +288,26 @@ def format_exhaust_margin(margin: float | None, *, unicode: bool = True) -> str:
     return fit_text(sign + pool_duration(abs(margin)), _POOL_MARGIN_WIDTH, unicode)
 
 
-def _pool_bar(row: dict[str, Any], cells: int, unicode: bool, child: bool = False) -> str:
+def pool_display_names(rows: list[dict[str, Any]]) -> list[str]:
+    """Return a flat display name for each pool row: qualifier if set, else `peer pool` on collisions, else `pool`."""
+    qualifiers = account_qualifiers((str(row["peer"]), str(row["pool"]), str(row.get("pool_ref") or "")) for row in rows)
+    peers_by_pool: dict[str, set[str]] = {}
+    for row in rows:
+        peers_by_pool.setdefault(str(row["pool"]), set()).add(str(row["peer"]))
+    return [
+        qualifier or (f"{row['peer']} {row['pool']}" if len(peers_by_pool[str(row["pool"])]) > 1 else str(row["pool"]))
+        for row, qualifier in zip(rows, qualifiers, strict=True)
+    ]
+
+
+def pool_bar(row: dict[str, Any], cells: int, unicode: bool, child: bool = False) -> str:
     facts: PoolHealth = row["health"]
     even_left = facts["even_left_pct"]
     remaining = row["remaining"] if has_pool_value(row) else None
     return _bar_quota(remaining, cells, unicode, None if even_left is None else even_left / 100, child=child, fine=True)[1:-1]
+
+
+_pool_bar = pool_bar
 
 
 def _pool_family_cell(row: dict[str, Any], width: int | None, unicode: bool, keep: str | None) -> str:
@@ -389,7 +404,7 @@ def _paint_bar(text: str, colour: str) -> str:
     return "".join(out)
 
 
-def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_left: bool = False) -> str:
+def paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_left: bool = False) -> str:
     facts: PoolHealth = row["health"]
     reserve = facts["reserve"]
     if column == "LEFT" and highlight_left and "%" in text:
@@ -413,6 +428,9 @@ def _paint_pool_cell(column: str, text: str, row: dict[str, Any], *, highlight_l
     else:
         return text
     return paint_role(text, colour)
+
+
+_paint_pool_cell = paint_pool_cell
 
 
 def pool_heading(pool_count: int) -> str:
@@ -477,7 +495,7 @@ def pool_table(entries: list[PoolEntry], ordered: list[tuple[dict[str, Any], int
         for spec in specs:
             column = spec.name
             value = cells.get(column, "")
-            ink = _paint_pool_cell(column, value, row, highlight_left=True) if paint and row and value else value
+            ink = paint_pool_cell(column, value, row, highlight_left=True) if paint and row and value else value
             leading = max(0, left_width - _pool_left_value_width(value)) if column == "LEFT" else None
             fields.append(pad_cell(value, sizes[column], right=spec.right, leading=leading, ink=ink))
         return _POOL_COLUMN_GAP.join(fields).rstrip()
@@ -490,7 +508,7 @@ def pool_table(entries: list[PoolEntry], ordered: list[tuple[dict[str, Any], int
         cells = _pool_cells(row, unicode, rich, guide_url) if row else {}
         dependency = _pool_dependency(row)
         if row and "BAR" in columns:
-            cells["BAR"] = _pool_bar(row, sizes["BAR"], unicode, child)
+            cells["BAR"] = pool_bar(row, sizes["BAR"], unicode, child)
         if row and "FAMILY" in columns:
             cells["FAMILY"] = _pool_family_cell(row, sizes["FAMILY"], unicode, keep)
             if profile_urls:

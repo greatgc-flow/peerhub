@@ -97,6 +97,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `predecessor_uncertain` | 0 | A queued follow-up holds because a turn on the stream ended uncertain or unclean. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unproven` | 0 | A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
 | `predecessor_unrelated` | 0 | A queued follow-up holds: its anchor is not an ancestor of the newest turn. | `peerhub followup show QUEUE_ID --full` (Read the entry's anchor, revision, hold reason and prompt) | Nothing started for this hold; do not edit queue tables or the stream to force delivery. |
+| `probe_unavailable` | 5 | PeerHub could not load its launch probe extension. No provider CLI was started. | `peerhub probe --live --only ag.read_only_tools` (Retry the read-only ag check. For a different check, use its name from peerhub probe --help.) | A prior saved result does not tell you whether the requested check would pass now. |
 | `profile_check_failed` | 1 | A model, effort, fallback or installed CLI version disagrees with the profile configuration. | `peerhub profile check --json` (Read the failing profile and evidence) | Changing the observed version or card evidence without a fresh check. |
 | `profile_config_error` | 1 | The model profile configuration contains invalid TOML. Correct the models.toml syntax and retry. | `peerhub profile list` (Inspect the reported state and correct the command or store selection) | Do not blindly replay provider work whose execution may already have begun. |
 | `prompt_appended_unreserved` | 0 | A claimed follow-up batch holds: its prompt was stored but no invocation was reserved. | `peerhub diag health --stream STREAM` (Check whether the stream's newest turn already carries the batch prompt or reply) | The batch may have reached the provider; it is never replayed automatically. Do not queue the same text again until the stream shows it did not run. |
@@ -106,7 +107,9 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `quota_exhausted` | 1 | The provider reported that the ask's quota or credits were exhausted. | `peerhub diag quota` (Check recorded quota and resets. For API peers, check credits and spending limits in the provider account.) | Wait for quota or credits to become available before retrying against the same limit. |
 | `read_dir_refused` | 1 or 2 (context-dependent) | An ask with --read-dir DIR was refused before a peer started. Reasons: unsupported_peer (only cc, on Windows), not_writable (a read-only ask uses --add-dir), path (not an existing, readable folder in the plain form below), overlap (DIR contains or lies in the workspace, an --add-dir folder, or a temp, store or settings folder), version (a Claude Code version below 2.1.357, including prereleases of 2.1.357, or an unknown version; found at delivery only). | `peerhub ask cc --writable --read-dir DIR --dry-run --query-file BRIEF.md` (Fix what the message names, then check the options without starting anything; the Claude Code version is checked at delivery) | Do not switch to --add-dir under --writable to get past a refusal: it also opens DIR to edits. |
 | `read_only_workspace_contains_store` | 2 | A read-only ask was refused because its workspace contains the active PeerHub store. | `peerhub --db OUTSIDE_STORE ask PEER_ID -w WORKSPACE --query-file BRIEF.md` (Select a store outside the workspace with global --db / PEERHUB_DB) | Do not run a read-only ask with the active store inside its workspace. |
+| `reply_incomplete` | 1 | PeerHub could not verify the completeness of the reply and withheld it. | `peerhub result PROMPT_ID` (Inspect with peerhub result PROMPT_ID or replay the original request with --json in the original scope. Neither returns the withheld text.) | Use replay for diagnostics. The withheld reply remains unavailable. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
+| `response_output_failed` | 1 | PeerHub could not deliver the requested output. | `peerhub explain reply_incomplete` (Read the reply proof diagnostics for cause=reply_incomplete) | Check the cause before sending another ask. |
 | `review_sha_unverified` | 2 | A scoring review lacks a Reviewed-SHA line that matches the expected head. | `peerhub review summary --expect-sha SHA PATH` (Verify a saved review against the current PR head) | Reusing a prior review after the PR head changes. |
 | `run_ack_rejected` | 2 | The run inbox acknowledgement was rejected. | `peerhub run inbox --json` (Read the inbox and use a cursor from a row you have processed.) | Use only cursors from settled inbox rows. |
 | `run_await_rejected` | 2 | The run completion wait was rejected. | `peerhub run inbox --json` (Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this scope, or omit --after.) | Avoid reusing cursors from another caller or store generation. |
@@ -523,7 +526,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Meaning**: The reply of an API peer (ca, oa, ga) ended for a reason other than the token limit, or a provider usage limit ended an ag turn after tool steps; the ask is not delivered.
 - **Why**: The provider ended the reply without completing it (for example ca stop_reason refusal, an oa status other than completed, or a ga finishReason other than STOP or a blocked prompt). The call may have incurred a charge. The error names the reason, and any text is kept in partial_response (--json). For ag, refusal_reason and reset_time name the limit: its tools may have run, so check workspace_changes, and later asks on that quota pool are refused until the reset (#1226).
 - **Safe Recovery Actions**:
-  1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE`: Read the reason, then rephrase or use another profile or peer on a new stream (Prerequisites: A ca, oa or ga stream takes one ask only.)
+  1. `peerhub ask PEER_ID --query-file CONTENT_FILE --stream NEW_STREAM_ID --profile PROFILE`: Read the reason, then rephrase or use another profile or peer on a new stream (Prerequisites: A ca, oa or ga stream takes one ask only. For a writable ag ask, inspect the workspace before starting a new stream.)
 - **Avoid**: Do not count the partial text as a reply (for example as a vote), and do not ask again on the same stream.
 - **Documentation**: [docs/api-credits.md](api-credits.md)
 
@@ -664,6 +667,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Nothing started for this hold; do not edit queue tables or the stream to force delivery.
 - **Documentation**: [docs/commands.md](commands.md)
 
+#### `probe_unavailable`
+
+- **Exit Code**: 5
+- **Meaning**: PeerHub could not load its launch probe extension. No provider CLI was started.
+- **Why**: The extensions may be disabled, or the PeerHub installation may be incomplete.
+- **Safe Recovery Actions**:
+  1. `peerhub probe --live --only ag.read_only_tools`: Retry the read-only ag check. For a different check, use its name from peerhub probe --help. (Prerequisites: Restore a PeerHub installation with extensions enabled. The check can use provider quota.)
+- **Avoid**: A prior saved result does not tell you whether the requested check would pass now.
+- **Documentation**: [docs/commands.md#launch-option-checks](commands.md#launch-option-checks)
+
 #### `profile_check_failed`
 
 - **Exit Code**: 1
@@ -762,6 +775,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not run a read-only ask with the active store inside its workspace.
 - **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
 
+#### `reply_incomplete`
+
+- **Exit Code**: 1
+- **Meaning**: PeerHub could not verify the completeness of the reply and withheld it.
+- **Why**: The reply_issue codes identify the proof gap. turn_unattributed. The events could not be assigned to one completed turn. capture_gap. A capture limit prevented PeerHub from verifying the whole reply. unsupported_event. The stream used an unsupported event, item or phase. invalid_record. The stream contained a damaged JSON event. non_json_output. Provider stdout contained a line outside the JSON event stream. invalid_reply_item. A reply item had missing, invalid or conflicting fields. open_reply_item. A reply item started and did not complete. commentary_only. The stream contained commentary or analysis without a final reply. detail_unavailable. No complete reply was verified. The specific cause is unavailable. The stored text finding is one of these sentences. No reply text was found. Reply text was found and withheld. Whether reply text was found is unavailable.
+- **Safe Recovery Actions**:
+  1. `peerhub result PROMPT_ID`: Inspect with peerhub result PROMPT_ID or replay the original request with --json in the original scope. Neither returns the withheld text. (Prerequisites: For non_json_output, fix the stdout wrapper before asking again. For unsupported_event, check the provider CLI version first.)
+  2. `peerhub monitor open PROMPT_ID`: Use evidence_ref as PROMPT_ID to inspect the retained prompt and recorded unknown names (Prerequisites: To ask about prior work, send a report-only prompt as a new turn on the retained stream with its own new request ID.)
+- **Avoid**: Use replay for diagnostics. The withheld reply remains unavailable.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `request_rejected`
 
 - **Exit Code**: 2
@@ -771,6 +795,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub explain PROFILE`: Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask (Prerequisites: PROFILE is ca.standard, ca.effort, ca.deepthink, oa.standard, oa.effort, oa.deepthink, ga.standard or ga.effort.)
 - **Avoid**: Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery.
 - **Documentation**: [docs/adapters/README.md](adapters/README.md)
+
+#### `response_output_failed`
+
+- **Exit Code**: 1
+- **Meaning**: PeerHub could not deliver the requested output.
+- **Why**: The requested output needs a verified reply for the requested record and, for file output, a writable destination.
+- **Safe Recovery Actions**:
+  1. `peerhub explain reply_incomplete`: Read the reply proof diagnostics for cause=reply_incomplete (Prerequisites: For a file-write failure with a verified reply, replay with the same request ID and a writable destination.)
+- **Avoid**: Check the cause before sending another ask.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `review_sha_unverified`
 
@@ -1000,7 +1034,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 1
 - **Meaning**: The selected scope returned no ask evidence for this ID.
-- **Why**: The ID did not match readable evidence in the selected store and workspace generation.
+- **Why**: The ID did not match readable evidence in the selected store and workspace generation. Show ask exits 3 for an eligible held prompt.
 - **Safe Recovery Actions**:
   1. `peerhub result ID`: Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask. (Prerequisites: Use the original caller identity when looking up a run ID.)
 - **Avoid**: Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.

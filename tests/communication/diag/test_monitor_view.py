@@ -529,7 +529,7 @@ def test_plain_ascii_monitor_replaces_middle_dot_cleanly_without_question_marks(
     assert " | " in rendered
     assert "REFRESH PARTIAL | 1 warnings" in rendered  # the title of the compact frame keeps the live state as it is
     assert "1.50s avg | 2 samples" in rendered
-    assert "schema  7" in rendered and "size    2.0 KB" in rendered
+    assert "schema  7" in rendered and "size    2 KB" in rendered
     # Unknown facts legitimately use ?, but the known status and latency fields keep intact separators.
     assert "? 1 warnings" not in rendered and "avg ? 2 samples" not in rendered
 
@@ -582,7 +582,7 @@ def test_expand_renders_loaded_detail_rows_and_discloses_sessions_beyond_the_top
     assert "sess_test_1" not in expanded_rendered and "+1 sessions in --json" in expanded_rendered
     shown = [line.split("sess_test_")[1][0] for line in expanded_rendered.splitlines() if "sess_test_" in line]
     assert shown == ["4", "3", "2"]  # uses desc
-    assert "cx provider-reported tokens: 1,000 | sessions 4 with/0 without usage" in expanded_rendered
+    assert "cx provider-reported tokens: 1K | sessions 4 with/0 without usage" in expanded_rendered
     # Widths must be <= width - 1 (79 columns)
     for line in expanded_rendered.splitlines():
         assert cell_width(line) <= 79, f"Line exceeds width - 1: {line}"
@@ -723,7 +723,7 @@ def test_capacity_rows_stay_contiguous_under_capacity_heading_and_usage_fallback
     assert " 0%" in pools[1].text and "30m" in pools[1].text
     assert rendered.index("POOLS ") < rendered.index("RUNTIME [OK]")
     assert "QUOTA [" not in rendered and "FAMILY" in rendered
-    assert "cx provider-reported tokens: 1,250 | sessions 1 with/0 without usage | cache 80%" in rendered
+    assert "cx provider-reported tokens: 1.2K | sessions 1 with/0 without usage | cache 80%" in rendered
 
 
 def test_monitor_capacity_renders_argon_a_7d_pool_row_like_other_pools(frame):

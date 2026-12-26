@@ -402,7 +402,7 @@ def test_running_rows_start_with_their_state_glyph_and_word():
 @pytest.mark.parametrize("over,cell,colour", [
     ({"context_pct": 46}, "ctx ■■□□□ 46%", None), ({"context_pct": 0}, "ctx □□□□□ 0%", None),
     ({"context_pct": 100}, "ctx ■■■■■ 100%!", "bad"),
-    ({"context_pct": None, "context_window": None}, "ctx ───── 106k", "dim"),
+    ({"context_pct": None, "context_window": None}, "ctx ───── 106K", "dim"),
     ({"context_pct": None, "context_window": None, "context_tokens": None}, "ctx ───── ?", "dim"),
 ])
 def test_the_context_meter_has_five_cells_and_is_defined_for_every_ctx_form(over, cell, colour):

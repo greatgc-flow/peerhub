@@ -45,7 +45,7 @@ GPUS = [{"index": 0, "name": "gpu", "utilization_pct": 72, "vram_used_mib": 8192
         {"index": 1, "name": "gpu", "utilization_pct": 5, "vram_used_mib": 512, "vram_total_mib": 8192}]
 DESIGN_KEYS = {"schema_version", "read_at", "host", "running", "peers", "start_admission", "alerts", "pools",
                "profiles", "pick", "usable", "omitted", "next"}
-SUMMARY_KEYS = {"v", "at", "run", "peers", "leads", "start_deferred", "alerts", "pool_cols", "pools",
+SUMMARY_KEYS = {"v", "at", "run", "run_mine", "peers", "leads", "start_deferred", "alerts", "pool_cols", "pools",
                 "pools_omitted", "pick", "usable", "next", "more", "run_open", "lead_coverage", "db_read", "capacity"}
 
 
@@ -171,7 +171,7 @@ def test_plan_json_adds_the_decision_keys(diag_plan_fixture, capsys):
     assert data["omitted"] == {"na_pools": len(NA_POOLS), "streams": None}
     assert data["host"]["version"] == __version__ and data["host"]["upgrade"] == "unknown"
     assert [gpu["util_pct"] for gpu in data["host"]["gpus"]] == [72, 5] and data["host"]["gpus"][0]["vram_total_gib"] == 12
-    assert data["running"] == {"used": 4, "cap": None}
+    assert data["running"] == {"used": 4, "cap": None, "mine": None}
     assert data["peers"] == [{"peer": "cx", "used": 1, "cap": None}, {"peer": "ag", "used": 0, "cap": None},
                              {"peer": "cc", "used": 3, "cap": None}]
     assert [alert["code"] for alert in data["alerts"]] == ["a1", "a3", "a5"]
@@ -226,7 +226,7 @@ def test_plan_monitor_summary_within_2000_bytes(diag_plan_fixture, capsys):
     assert len(out.encode()) <= SUMMARY_BYTES, len(out.encode())
     summary = json.loads(out)
     assert set(summary) == SUMMARY_KEYS
-    assert summary["run"] == [4, None] and summary["pools_omitted"] == 0
+    assert summary["run_mine"] is None and summary["run"] == [4, None] and summary["pools_omitted"] == 0
     assert summary["pool_cols"] == ["ref", "state", "left_pct", "pace_pp", "resets_in", "resets_at", "action", "parent"]
     assert [row[0] for row in summary["pools"][-2:]] == ["quota:ag:3P-7D", "quota:ag:3P-5H"]  # the out family last
     assert summary["pick"][0] == summary["usable"][0]
@@ -415,7 +415,7 @@ def test_plan_shows_pact_caps_and_cap_alerts(diag_plan_fixture, capsys, monkeypa
     alerts = [line for line in lines if line.startswith("ALERT")]
     assert alerts[0] == "ALERT cc: at cap 3/3 -> queue or use ag" and len(alerts) == len(ALERTS) + 1
     data = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json"))
-    assert data["running"] == {"used": 4, "cap": 8} and data["peers"][2] == {"peer": "cc", "used": 3, "cap": 3}
+    assert data["running"] == {"used": 4, "cap": 8, "mine": None} and data["peers"][2] == {"peer": "cc", "used": 3, "cap": 3}
     summary = json.loads(_run(diag_plan_fixture, capsys, "--plan", "--json", "--monitor", "summary"))
     assert summary["run"] == [4, 8] and summary["alerts"][0] == ["cc_at_cap", "cc", "queue or use ag"]
 

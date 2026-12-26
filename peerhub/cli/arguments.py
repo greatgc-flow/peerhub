@@ -69,3 +69,38 @@ class ArgumentParser(argparse.ArgumentParser):
 
 if TYPE_CHECKING:
     Subparsers = argparse._SubParsersAction[ArgumentParser]  # pyright: ignore[reportPrivateUsage]
+
+
+def command_parser(prog: str) -> tuple[ArgumentParser, Subparsers]:
+    from peerhub._version import __version__
+    from peerhub.cli.store_select import DEFAULT_DB_PATH
+
+    description = "PeerHub CLI"
+    parser = ArgumentParser(
+        prog=prog, description=description,
+        epilog='Advanced: stream, record, offset. Start with peerhub guide and peerhub explain setup. '
+               'First ask: peerhub --db DB ask <peer> "prompt" --profile <profile> '
+               '--stream ID --request-id R1 --verbose',
+    )
+    parser.add_argument("--version", "-v", "-V", action="version", version=f"peerhub {__version__}")
+    parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Path to SQLite database")
+    subparsers = parser.add_subparsers(dest="subcommand", required=True, metavar="COMMAND")
+    return parser, subparsers
+
+
+def configure_command_options(parser: ArgumentParser, prog: str) -> None:
+    def configure_options(node: argparse.ArgumentParser) -> None:
+        if "--json" not in node._option_string_actions:
+            node.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        node._option_string_actions["--json"].default = argparse.SUPPRESS
+        node._option_string_actions["--json"].help = "Machine-readable JSON output"  # one text for every --json (#401)
+        for action in node._actions:
+            if action.dest == "record_id" and node.prog == f"{prog} show ask":
+                action.help = "ID of the retained ask prompt"
+            choices = cast(object, action.choices)
+            if isinstance(choices, dict):
+                for child in cast(dict[str, object], choices).values():
+                    if isinstance(child, argparse.ArgumentParser):
+                        configure_options(child)
+    configure_options(parser)
+    parser.set_defaults(json=False)

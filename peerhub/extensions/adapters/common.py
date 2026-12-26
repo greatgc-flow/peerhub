@@ -12,15 +12,16 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protocol, Sequence, cast
 
 from peerhub.core.git_program import git_program, list_filter_drivers, run_trusted_git
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
 from peerhub.core.text import strip_terminal_controls
-from peerhub.extensions.adapters.process import ProcessResult, decode_stderr, run_bounded
+from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
 from peerhub.extensions.adapters.structured import STRUCTURED_CLASSES
 from peerhub.extensions.runtime_contract import PrespawnError
@@ -272,6 +273,21 @@ class SettingsRefusal(str):
         return refusal
 
 
+@dataclass(frozen=True)
+class ReadOnlyCheck:
+    status: Literal["passed", "unconfirmed", "refused"]
+    reason: str
+    refusal: str | None = None
+    command: str | None = None
+
+
+@dataclass(frozen=True)
+class ProbeTurn:
+    argv: list[str]
+    payload: bytes | None
+    stdin_gate: FirstLineGate | None = None
+
+
 class ProviderSpec:
     """The one adapter interface (R-adapter-boundary): shared code asks these facts and never names a provider.
     `workspace_access` and `read_only_isolation` are defined by `peerhub.core.peer_kinds.ProviderTraits`."""
@@ -283,6 +299,7 @@ class ProviderSpec:
     include_tools_in_prompt: bool = False
     continues_after_empty_denial = False
     needs_rules_preflight: bool = False
+    reply_proof_uses_item_lifecycle: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`
@@ -316,6 +333,9 @@ class ProviderSpec:
     option_turn_env: Mapping[str, Mapping[str, str]] = {}
     ping_option_names: frozenset[str] = frozenset()
     nonpersistent_option: str | None = None
+    probe_session_paths: tuple[str, str, tuple[str, ...]] | None = None  # home variable, default folder, session folders
+    probe_workspace_scratch = False  # probe workspaces must be created under the operator's trusted parent
+    read_only_probe_option: str | None = None  # the supervised permission check which inherits launch options
     tool_item_types: frozenset[str] = frozenset()  # item types whose discarded record cannot hold reply text (#642)
     checks_venv_base = False  # #1044: warn before dispatch when the project venv base interpreter is unreadable
     supports_web = False
@@ -355,6 +375,34 @@ class ProviderSpec:
     def brief_tools_for(self, *, writable: bool) -> str | None:
         return self.brief_tools
 
+    def execpolicy_options(self, workspace: str, env: Mapping[str, str], *,
+                           writable: bool = True, chain: bool = False) -> tuple[frozenset[str], dict[str, str]]:
+        """Options and receipt evidence from a provider's command rules check, when it needs one."""
+        return frozenset(), {}
+
+    def probe_turn(self, invocation: ExitStack, prefix: list[str], cwd: Path, prompt: str, *,
+                   option: str | None, options: frozenset[str], writable: bool,
+                   schema: Path | None, add_dirs: tuple[str, ...], conversation_id: str | None,
+                   pinned: bool) -> ProbeTurn:
+        """Build the launch probe's child inputs and keep any settings file alive in `invocation`."""
+        if option is None and (settings := self.launch_settings(writable=writable)) is not None:
+            folder = Path(invocation.enter_context(tempfile.TemporaryDirectory(prefix="peerhub-grant-")))
+            path = folder / "settings.json"
+            path.write_text(json.dumps(settings), encoding="ascii")
+            prefix = [*prefix, "--settings", str(path)]
+        turn = self.argv(None, None, prompt, writable, options=options, add_dirs=add_dirs)
+        if schema is not None:
+            turn = self.structured_turn(turn, schema)
+        payload = prompt.encode("utf-8") if self.stdin_prompt else None
+        return ProbeTurn([*prefix, *turn], payload)
+
+    def probe_reply(self, output: bytes) -> tuple[str, str] | str:
+        """Return the decoded transcript and reply, or the probe's failure evidence."""
+        stdout = output.decode("utf-8")
+        if len(json_lines(stdout)) != sum(bool(line.strip()) for line in stdout.splitlines()):
+            return "CLI stdout contains invalid JSON events"
+        return stdout, self.parse(stdout).strip()
+
     def launch_prefix(self, workspace: str | Path | None = None, *, options: frozenset[str] | None = None) -> list[str]:
         """Arguments between the executable and its subcommand, including probe-wide options."""
         if not self.option_launch_args:
@@ -380,8 +428,6 @@ class ProviderSpec:
             return options - {self.nonpersistent_option}
         return options
 
-    # A read-only launch needs a saved live probe of the provider's tool policy (`require_read_only_launch`).
-    read_only_launch_probe: bool = False
     # Part of a read-only session binding: a new value keeps native sessions begun under an older read-only launch
     # contract from being resumed.
     read_only_binding_revision: str | None = None
@@ -389,9 +435,22 @@ class ProviderSpec:
     # (`CliRuntimeTarget.remember_session`, #1209).
     session_memory_keys: tuple[str, ...] = ()
 
+    @property
+    def has_read_only_gate(self) -> bool:
+        return (type(self).read_only_check is not ProviderSpec.read_only_check
+                or type(self).require_read_only_launch is not ProviderSpec.require_read_only_launch)
+
+    def read_only_check(self, base: list[str] | None, env: Mapping[str, str],
+                        results: Mapping[str, object]) -> ReadOnlyCheck | None:
+        """Return the saved read-only tool policy state for providers that have a check."""
+        return None
+
     def require_read_only_launch(self, base: list[str] | None, env: Mapping[str, str],
-                                 results: Mapping[str, object]) -> None:
-        """Refuse a read-only launch whose provider policy is unverified (PrespawnError)."""
+                                 results: Mapping[str, object]) -> ReadOnlyCheck | None:
+        check = self.read_only_check(base, env, results)
+        if check is not None and check.status == "refused":
+            raise PrespawnError(check.refusal or check.reason)
+        return check
 
     # #979: the launch option that asks the CLI for a schema-validated vote/review verdict, or None.
     structured_option: str | None = None
@@ -634,14 +693,19 @@ def probe_cli(base: list[str], args: list[str], *, env: Mapping[str, str], cwd: 
 
 def _fingerprint(path: Path) -> _FileIdentity:
     real = path.resolve(strict=True)
-    stat = real.stat()
+    info = real.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("command component is not a regular file")
     # normcase folds case, so in a case-sensitive directory two executables named alike up to case could match on
     # path, size and mtime alone; the device and file ID tell them apart (#1204).
-    return (os.path.normcase(str(path)), os.path.normcase(str(real)), stat.st_size, stat.st_mtime_ns,
-            stat.st_dev, stat.st_ino)
+    return (os.path.normcase(str(path)), os.path.normcase(str(real)), *_file_stat_key(info))
 
 
-def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
+def _file_stat_key(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
+
+
+def launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
     with launcher.open("rb") as script:
         content = script.read(8193)
     if len(content) > 8192:
@@ -657,20 +721,25 @@ def _launcher_target(launcher: Path, env: Mapping[str, str]) -> Path | None:
     return candidates.pop() if len(candidates) == 1 else None
 
 
-def command_identity(base: list[str], env: Mapping[str, str], *, require_launcher_target: bool = False) -> CommandIdentity | None:
-    """Fingerprint resolved commands, including explicit script arguments and recognizable batch targets."""
+def _command_paths(base: list[str], env: Mapping[str, str], *, require_launcher_target: bool) -> tuple[Path, ...]:
     paths = [Path(arg) for arg in base]
     if not paths or any(not p.is_absolute() for p in paths):
-        return None  # PATH, cwd or non-file arguments can change the command's meaning.
+        return ()  # PATH, cwd or non-file arguments can change the command's meaning.
+    launcher = paths[0]
+    if launcher.suffix.lower() in (".cmd", ".bat"):
+        target = launcher_target(launcher, env)
+        if target is not None:
+            paths.append(target)
+        elif require_launcher_target:
+            return ()
+    return tuple(paths)
+
+
+def command_identity(base: list[str], env: Mapping[str, str], *, require_launcher_target: bool = False) -> CommandIdentity | None:
+    """Fingerprint resolved commands, including explicit script arguments and recognizable batch targets."""
     try:
-        launcher = paths[0]
-        if launcher.suffix.lower() in (".cmd", ".bat"):
-            target = _launcher_target(launcher, env)
-            if target is not None:
-                paths.append(target)
-            elif require_launcher_target:
-                return None
-        return tuple(_fingerprint(p) for p in paths)
+        paths = _command_paths(base, env, require_launcher_target=require_launcher_target)
+        return tuple(_fingerprint(p) for p in paths) or None
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -681,11 +750,54 @@ def command_identity(base: list[str], env: Mapping[str, str], *, require_launche
 FINGERPRINT_PREFIX = "v2:"
 
 
+def _fingerprint_key(identity: CommandIdentity) -> str:
+    return FINGERPRINT_PREFIX + hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
+
+
 def executable_fingerprint(base: list[str], env: Mapping[str, str]) -> str | None:
     """Identify the executable without retaining its machine-specific path in evidence: the read-only probe PASS,
     instruction evidence and profile verification are keyed by it. None when a file has no file ID."""
     identity = cache_identity(base, env, require_launcher_target=True)
-    return FINGERPRINT_PREFIX + hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest() if identity else None
+    return _fingerprint_key(identity) if identity else None
+
+
+@dataclass(frozen=True)
+class ExecutableIdentity:
+    paths: tuple[Path, ...]
+    files: CommandIdentity
+
+    @property
+    def fingerprint(self) -> str:
+        return _fingerprint_key(self.files)
+
+    @property
+    def size(self) -> int:
+        return sum(file[2] for file in self.files)
+
+
+def executable_identity(base: list[str], env: Mapping[str, str]) -> ExecutableIdentity | None:
+    """Get the v2 identity, retaining the original path spellings for opening the files."""
+    try:
+        paths = _command_paths(base, env, require_launcher_target=True)
+        files = tuple(_fingerprint(path) for path in paths)
+        return ExecutableIdentity(paths, files) if files and all(file[5] for file in files) else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+@cache
+def executable_content(identity: ExecutableIdentity) -> str:
+    """Hash an executable, or the ordered file digests of a launcher and its target."""
+    digests: list[bytes] = []
+    for path, file in zip(identity.paths, identity.files, strict=True):
+        with path.open("rb") as source:
+            expected = file[2:]
+            if _file_stat_key(os.fstat(source.fileno())) != expected:
+                raise OSError("executable changed before hashing")
+            digests.append(hashlib.file_digest(source, "sha256").digest())
+            if _file_stat_key(os.fstat(source.fileno())) != expected:
+                raise OSError("executable changed while hashing")
+    return digests[0].hex() if len(digests) == 1 else hashlib.sha256(b"".join(digests)).hexdigest()
 
 
 def legacy_fingerprint(value: object) -> bool:
@@ -729,13 +841,18 @@ def _try_cache_lock(file: BinaryIO) -> bool:
 
 @contextmanager
 def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | None = None,
-                     cancelled: Callable[[], bool] | None = None
+                     cancelled: Callable[[], bool] | None = None, raise_unavailable: bool = False,
                      ) -> Generator[Literal["acquired", "busy", "unavailable"], None, None]:
-    """Pin one lock file per identity. Closing it releases the lock, including on process exit."""
+    """Pin one lock file per identity. Closing it releases the lock, including on process exit.
+
+    Callers that report acquisition errors can request the original OSError.
+    """
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = path.with_suffix(".lock").open("a+b")
     except OSError:
+        if raise_unavailable:
+            raise
         yield "unavailable"
         return
     with lock:
@@ -745,6 +862,8 @@ def probe_cache_lock(path: Path, wait_s: float, *, renew: Callable[[], None] | N
             try:
                 acquired = _try_cache_lock(lock)
             except OSError:
+                if raise_unavailable:
+                    raise
                 yield "unavailable"
                 return
             if acquired:

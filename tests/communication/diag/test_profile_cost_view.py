@@ -353,8 +353,8 @@ def test_decision_views_share_pick_reason_and_numbers(cost_cli, capsys, monkeypa
     monitor_text = render_grouped_frame(prepared, view="plain", unicode=False, width=120)
     for cell in ("value@medium", "100%", "2 cr", "2m25s", "X-7D", "62.4%", "-5.26pp", "ok, resets"):
         assert cell in monitor_text and cell in plan_text
-    assert "hold new lanes" in monitor_text and "187k context" in monitor_text
-    assert "hold new lanes" in plan_text and "187k context" in plan_text
+    assert "hold new lanes" in monitor_text and "187K context" in monitor_text
+    assert "hold new lanes" in plan_text and "187K context" in plan_text
     assert "NEXT   cx.value" in monitor_text and "PICK  cx.value" in plan_text
     assert "COST" not in monitor_text and "COST" not in plan_text
     assert decision_cells({**expected, "score": 99.99})[1] == "99.9%"
