@@ -137,7 +137,7 @@ def check_diag(tmp_path, monkeypatch):
     monkeypatch.setattr(diag_cmd, "_sandbox_bypass_check_state", lambda _peer: None)
     monkeypatch.setattr(diag_cmd, "_instruction_section", lambda _args: ({}, ""))
     monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *_args, **_kw: {})
-    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kw: DiagnosticReport("OK", 1., {}, {}))
+    monkeypatch.setattr(ReadonlyDiag, "render", lambda *_args, **_kw: DiagnosticReport("OK", 1_790_000_000., {}, {}))
     monkeypatch.setattr(diag_permissions, "permissions_report", lambda: {
         "status": "OK", "peers": [{"peer": peer, "status": "OK", "files": [], "findings": [], "fixes": []}
                                    for peer in registry.SPECS],
