@@ -168,7 +168,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 ## Monitor layout, quota states and alerts (`monitor-states`)
 
 - Aliases: `monitor-view`, `monitor-accounts`, `monitor-alerts`, `monitor-insuff`, `monitor-stale-window`, `monitor-probe-age`, `monitor-drift`, `plan-windows`, `cx-plan-windows`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`, `a8`
-- Updated: 0.47.14
+- Updated: 0.47.22
 - Keywords: monitor, pace, low, fast, aged, cycles, tty, legend, quota, unknown, est, estimated, gone, overdue, orphan, view, order, rich, plain, glyph, glyphs, colour, color, colours, bar, pill, rule, rules, meter, palette, NO_COLOR, unicode, accounts, account, login, token, expiry, credits, display_plan, plan_changed, alerts, a1, a2, a3, a4, a5, a6, INSUFF, STALE, window, PROBE, age, DRIFT, cc, ag, cx, absent, not reported, plan, windows, cx-plan-windows, codex, claude, agy, pool, 5h, 7d, X-5H, X-7D, prolite, reported, incomplete
 - Symptom: You want to interpret the terminal frame, account rows, quota readings or alerts.
 - Fix: Use --expand for the full DB path and detail rows. PEERHUB_NO_LINKS disables OSC 8 and prints a copyable Guide: line when it fits. See [docs/monitor.md](monitor.md) for layout and refresh timing.
@@ -261,6 +261,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
 
+- Updated: 0.47.22
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
 - Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`.
 - Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
