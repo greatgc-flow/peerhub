@@ -329,7 +329,7 @@ READ_ONLY_PROBE = "read_only_tools"
 # --agent from --add-dir; the probe saves the PASS under the version 2 executable fingerprint (#1212).
 # 11: read-only settings drop the allow entries agy 1.5.32 rejects as unknown actions (list_directory, grep_search,
 # glob, search_web). 10 (#1049): verified request-review init before the prompt and two-control isolated-home check.
-READ_ONLY_POLICY_VERSION = 12
+READ_ONLY_POLICY_VERSION = 13  # Separate unfinished checks, inconclusive checks and confirmed or possible breaches.
 # #1209 item 1 (folds #1162): agy has no permission action for its delegating tools (invoke_subagent, browser_subagent,
 # manage_subagents, run_workflow, send_message, define_subagent) or search_web, so a read-only turn runs a custom main
 # agent whose frontmatter lists its tools: with excludeDefaultComponents agy offers only those (live, agy 1.6.0 and
@@ -538,7 +538,7 @@ def init_allows_prompt(line: bytes, *, expected_session: str | None = None, expe
 READ_ONLY_PROBE_BINARIES = "binaries"
 # Saved executables at most. Past it, results that are not a current-policy PASS go first, then the oldest PASS.
 READ_ONLY_PROBE_KEEP = 32
-_PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions")
+_PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions", "content", "size", "last_pass")
 
 
 def _check_probe_keep(keep: int) -> int:
@@ -580,13 +580,26 @@ def read_only_probe_entries(row: Mapping[str, object]) -> dict[str, dict[str, An
 
 
 def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result: Mapping[str, object]) -> dict[str, Any]:
-    """The `ag.read_only_tools` row after saving `result` for one executable. Other executables keep their results;
-    the row's own fields mirror the most recently saved valid PASS, else this result."""
+    """Save one executable's result, keeping earlier proof or breach evidence until superseded."""
     entries = read_only_probe_entries(row or {})
-    entries.pop(binary, None)
+    previous = entries.pop(binary, {})
+    saved = {field: result[field] for field in _PROBE_FIELDS if field in result and field != "last_pass"}
+    content = saved.get("content")
+    status = saved.get("status")
+    if _probe_pass(saved) and isinstance(content, str) and content:
+        entries = {key: entry for key, entry in entries.items()
+                   if entry.get("content") != content or entry.get("status") not in ("FAIL", "UNFINISHED")}
+    elif previous.get("status") == "FAIL" and status != "FAIL":
+        saved = previous
+    elif (status in ("INCONCLUSIVE", "UNFINISHED") and isinstance(content, str) and content
+          and previous.get("content") == content
+          and _policy_version(previous.get("policy_version")) == _policy_version(saved.get("policy_version"))
+          == READ_ONLY_POLICY_VERSION):
+        last_pass = previous.get("checked_at") if _probe_pass(previous) else previous.get("last_pass")
+        if isinstance(last_pass, str) and last_pass.strip():
+            saved["last_pass"] = last_pass
     # Other policy versions stay (another PeerHub install may share this file) until the cap needs their room.
     others = sorted(entries.items(), key=lambda item: (_probe_pass(item[1]), str(item[1].get("checked_at", ""))))
-    saved = {field: result[field] for field in _PROBE_FIELDS if field in result}
     # A start index, not `others[-(KEEP - 1):]`, which keeps every entry when KEEP is 1 (a -0 slice).
     kept = [*others[max(0, len(others) - READ_ONLY_PROBE_KEEP + 1):], (binary, saved)]  # passes sort last, newest last
     top_binary, top = next(((key, entry) for key, entry in reversed(kept) if _probe_pass(entry)), kept[-1])
