@@ -103,6 +103,21 @@ def test_nvml_no_devices_without_a_process(driver):
     assert calls == ["init", "shutdown"]
 
 
+@pytest.mark.parametrize("function,csv_row", [
+    ("nvmlDeviceGetUtilizationRates", "1, RTX Two, [N/A], 4096, 8192\n"),
+    ("nvmlDeviceGetMemoryInfo_v2", "1, RTX Two, 72, [N/A], [N/A]\n"),
+])
+def test_nvml_unsupported_field_keeps_both_cards(driver, monkeypatch, function, csv_row):
+    nvml, _, calls = driver
+    read = getattr(nvml, function)
+    monkeypatch.setattr(nvml, function, lambda device, out: 3 if device.value == 2 else read(device, out))
+    gpus, status, reason = monitor_system.parse_nvidia_smi_csv("0, RTX One, 0, 2049, 16385\n" + csv_row)
+    assert monitor_system.probe_gpus(wall_fn=lambda: 100.0) == {
+        "gpu_status": status, "gpu_observed_at": 100.0, "gpu_reason": reason, "gpus": gpus,
+    }
+    assert calls == ["init", "shutdown"]
+
+
 @pytest.mark.parametrize("failure", ["missing", "missing-v2", "error"])
 def test_nvml_failure_falls_back_once(driver, monkeypatch, failure):
     nvml, _, calls = driver
@@ -121,13 +136,19 @@ def test_nvml_failure_falls_back_once(driver, monkeypatch, failure):
     elif failure == "missing-v2":
         del nvml.nvmlDeviceGetMemoryInfo_v2
     else:
-        nvml.nvmlDeviceGetUtilizationRates = lambda *_: 3
+        nvml.nvmlDeviceGetUtilizationRates = lambda *_: 4
     monkeypatch.setattr(monitor_system.subprocess, "Popen", smi)
     result = monitor_system.probe_gpus()
     assert calls == {"missing": ["load"], "missing-v2": [], "error": ["init", "shutdown"]}[failure]
     assert fallback == ["smi"]
     assert result["gpu_status"] == "ok"
     assert result["gpus"][0]["utilization_pct"] == 5
+
+
+def test_nvidia_smi_skips_spawn_with_too_little_cleanup_time(driver):
+    nvml, _, _ = driver
+    nvml.nvmlInit_v2 = lambda: 4
+    assert monitor_system.probe_gpus(timeout=0.05)["gpu_reason"] == "timeout"
 
 
 def _draw() -> str:

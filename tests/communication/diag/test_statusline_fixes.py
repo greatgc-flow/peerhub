@@ -253,19 +253,29 @@ def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.Monkey
         def communicate(self, *, timeout: float) -> tuple[bytes, bytes]:
             calls.append(timeout)
             if len(calls) == 1:
+                time.sleep(timeout)
                 raise subprocess.TimeoutExpired("nvidia-smi", timeout)
             return b"", b""
 
         def kill(self) -> None:
+            time.sleep(0.025)
             calls.append("kill")
 
     monkeypatch.setattr(monitor_system, "_load_nvml", lambda: None)
     monkeypatch.setattr(monitor_system, "resolve_nvidia_smi", lambda: "nvidia-smi")
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Child())
-    assert monitor_system.probe_gpus(timeout=0.5)["gpu_reason"] == "timeout"
-    assert len(calls) == 3
-    assert isinstance(calls[0], float) and 0 < calls[0] <= 0.5
-    assert calls[1:] == ["kill", 1.0]
+    try:
+        assert monitor_system.probe_gpus(timeout=0.5)["gpu_reason"] == "timeout"
+        assert len(calls) == 3
+        run_timeout, kill, drain_timeout = calls
+        assert kill == "kill"
+        assert isinstance(run_timeout, float) and run_timeout > 0
+        assert isinstance(drain_timeout, float) and drain_timeout > 0
+        assert run_timeout + drain_timeout < 0.5
+    finally:
+        result = monitor_system._gpu_in_flight
+        assert result is not None
+        result.result(timeout=1)
 
 
 @pytest.mark.parametrize("state", [

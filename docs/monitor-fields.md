@@ -418,9 +418,10 @@ The title and DB lines, the fields around the groups, and the `overview` and `st
 | Decision coverage | - | `decision.coverage{}` | Per group: `complete`, `sample_cap`, `query_error`, `not_selected`, `unknown`. |
 
 The footer says how much was read. A read that failed or was cut (`ERROR`, `UNAVAILABLE`, or a failed, capped,
-truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. A value that was read but
-is uncertain or old (`UNKNOWN`, `STALE`) does not, and neither does unavailable NVIDIA telemetry. Otherwise it is `Coverage: complete`, or
-`Coverage: No scope evidence` when the coverage group holds no scope.
+truncated or partly read source, wherever its state is stored) makes it `Coverage: partial`. This includes a partial
+or unavailable GPU sample unless its reason is `utility_unavailable` or `refreshing`. Uncertain or old readings
+(`UNKNOWN`, `STALE`) are exempt.
+Otherwise it is `Coverage: complete`, or `Coverage: No scope evidence` when the coverage group holds no scope.
 
 ## diag --plan --json
 

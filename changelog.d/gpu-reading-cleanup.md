@@ -1,0 +1,2 @@
+- Keep NVIDIA cards in monitor and status-line readings when NVML reports unsupported utilization or memory fields.
+- Reserve time to stop and drain a timed-out `nvidia-smi` probe before the draw returns.

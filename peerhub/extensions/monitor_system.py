@@ -29,6 +29,7 @@ GPU_PROBE_TIMEOUT_SECONDS = 2.0
 GPU_WATCH_CACHE_SECONDS = 5.0
 GPU_WATCH_RETRY_SECONDS = 30.0
 _MAX_NVIDIA_SMI_OUTPUT_BYTES = 64 * 1024
+_NVIDIA_SMI_CLEANUP_RESERVE_SECONDS = 0.15
 _NVIDIA_SMI_ARGS = (
     "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
     "--format=csv,noheader,nounits",
@@ -37,6 +38,7 @@ _LINUX_NVML_DIRS = ("/usr/lib64", "/usr/lib", "/lib64", "/lib", "/usr/lib/wsl/li
 _LINUX_MULTIARCH = frozenset({"x86_64-linux-gnu", "aarch64-linux-gnu", "i386-linux-gnu"})
 _LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x100
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+_NVML_ERROR_NOT_SUPPORTED = 3
 
 _GpuReading = tuple[list[dict[str, Any]], str, str | None]
 _gpu_lock = threading.Lock()
@@ -120,7 +122,15 @@ def _nvml_function(lib: ctypes.CDLL, name: str, *argtypes: type[Any]) -> Callabl
     return cast(Callable[..., int], function)
 
 
-def _read_nvml(deadline: float) -> list[dict[str, Any]]:
+def _gpu_reading(cards: list[dict[str, Any]], partial: bool) -> _GpuReading:
+    if not cards:
+        return [], "unavailable", "no_devices"
+    if partial:
+        return cards, "partial", "partial_fields"
+    return cards, "ok", None
+
+
+def _read_nvml(deadline: float) -> _GpuReading:
     lib = _load_nvml()
     init = _nvml_function(lib, "nvmlInit_v2")
     shutdown = _nvml_function(lib, "nvmlShutdown")
@@ -133,17 +143,22 @@ def _read_nvml(deadline: float) -> list[dict[str, Any]]:
     get_memory = _nvml_function(lib, "nvmlDeviceGetMemoryInfo_v2", ctypes.c_void_p, ctypes.POINTER(_NvmlMemoryV2))
     memory_version = ctypes.sizeof(_NvmlMemoryV2) | (2 << 24)
 
-    def checked(call: Callable[..., int], *args: object) -> None:
+    def checked(call: Callable[..., int], *args: object, allow_unsupported: bool = False) -> bool:
         if time.monotonic() >= deadline:
             raise _NvmlError("deadline")
-        if call(*args) != 0:
-            raise _NvmlError("NVML call failed")
+        status = call(*args)
+        if status == 0:
+            return True
+        if allow_unsupported and status == _NVML_ERROR_NOT_SUPPORTED:
+            return False
+        raise _NvmlError("NVML call failed")
 
     checked(init)
     try:
         count = ctypes.c_uint()
         checked(get_count, ctypes.byref(count))
         cards: list[dict[str, Any]] = []
+        had_partial = False
         for index in range(count.value):
             handle = ctypes.c_void_p()
             name = ctypes.create_string_buffer(96)  # NVML_DEVICE_NAME_V2_BUFFER_SIZE
@@ -151,22 +166,23 @@ def _read_nvml(deadline: float) -> list[dict[str, Any]]:
             memory = _NvmlMemoryV2(memory_version)
             checked(get_handle, ctypes.c_uint(index), ctypes.byref(handle))
             checked(get_name, handle, name, ctypes.c_uint(len(name)))
-            checked(get_utilization, handle, ctypes.byref(utilization))
-            checked(get_memory, handle, ctypes.byref(memory))
+            has_utilization = checked(get_utilization, handle, ctypes.byref(utilization), allow_unsupported=True)
+            has_memory = checked(get_memory, handle, ctypes.byref(memory), allow_unsupported=True)
             label = clean_text(name.value.decode("utf-8", errors="replace").strip())
-            if not label or label == "[N/A]" or utilization.gpu > 100:
+            if not label or label == "[N/A]" or (has_utilization and utilization.gpu > 100):
                 raise _NvmlError("invalid NVML fields")
+            had_partial |= not (has_utilization and has_memory)
             cards.append({
-                "index": index, "name": label, "utilization_pct": utilization.gpu,
-                "vram_used_mib": (memory.used + _MIB // 2) // _MIB,
-                "vram_total_mib": (memory.total + _MIB // 2) // _MIB,
+                "index": index, "name": label, "utilization_pct": utilization.gpu if has_utilization else None,
+                "vram_used_mib": (memory.used + _MIB // 2) // _MIB if has_memory else None,
+                "vram_total_mib": (memory.total + _MIB // 2) // _MIB if has_memory else None,
             })
     finally:
         # Balance a successful init even when the caller's wait has expired.
         shutdown_status = shutdown()
     if shutdown_status != 0:
         raise _NvmlError("NVML shutdown failed")
-    return cards
+    return _gpu_reading(cards, had_partial)
 
 
 def resolve_nvidia_smi() -> str | None:
@@ -254,14 +270,15 @@ def parse_nvidia_smi_csv(text: str) -> tuple[list[dict[str, Any]], str, str | No
             "vram_used_mib": used_mib,
             "vram_total_mib": total_mib,
         }
-    if not by_index:
-        return [], "unavailable", ("invalid_output" if saw_non_empty else "no_devices")
+    if not by_index and saw_non_empty:
+        return [], "unavailable", "invalid_output"
     gpus = [by_index[idx] for idx in sorted(by_index)]
-    return gpus, ("partial" if had_partial else "ok"), ("partial_fields" if had_partial else None)
+    return _gpu_reading(gpus, had_partial)
 
 
 def _run_nvidia_smi(exe: str, deadline: float) -> tuple[str | None, str | None]:
-    if time.monotonic() >= deadline:
+    child_deadline = deadline - _NVIDIA_SMI_CLEANUP_RESERVE_SECONDS
+    if time.monotonic() >= child_deadline:
         return None, "timeout"
     creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
@@ -276,11 +293,13 @@ def _run_nvidia_smi(exe: str, deadline: float) -> tuple[str | None, str | None]:
     except OSError:
         return None, "utility_unavailable"
     try:
-        raw_out, raw_err = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+        raw_out, raw_err = proc.communicate(timeout=max(0.0, child_deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         proc.kill()
         try:
-            proc.communicate(timeout=1.0)
+            # Leave part of the reserve for the worker to publish its result.
+            drain_timeout = min(_NVIDIA_SMI_CLEANUP_RESERVE_SECONDS / 2, deadline - time.monotonic())
+            proc.communicate(timeout=max(0.0, drain_timeout))
         except (OSError, subprocess.TimeoutExpired):
             pass
         return None, "timeout"
@@ -298,11 +317,9 @@ def _read_gpus(deadline: float) -> _GpuReading:
     if time.monotonic() >= deadline:
         return [], "unavailable", "timeout"
     try:
-        gpus = _read_nvml(deadline)
+        return _read_nvml(deadline)
     except (OSError, AttributeError, _NvmlError):
         pass
-    else:
-        return (gpus, "ok", None) if gpus else ([], "unavailable", "no_devices")
     if time.monotonic() >= deadline:
         return [], "unavailable", "timeout"
     exe = resolve_nvidia_smi()
