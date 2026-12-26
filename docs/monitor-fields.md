@@ -47,7 +47,7 @@ How to read the tables:
 | Disk | `DISK` | `groups.system.data.disk_free_gb`, `groups.system.data.disk_total_gb` | Free and total on the store volume, GiB, one decimal. `--expand` only. |
 | Running by peer | `RUN` | `groups.activity.data.counts.by_peer{}` | Running asks per peer. |
 | Running total | `RUN` | `groups.activity.data.counts.running` | Running asks in this store. |
-| Running for the session | `(mine N)` in the status line | `groups.activity.data.counts.mine` when activity was read for a session | Running asks attributed to the Claude session on stdin. A normal monitor snapshot has no session input. |
+| Running for the session | `mine` (when present: the status line knows its session) | `groups.activity.data.counts.mine` (when present: activity was read for a session) | Running asks attributed to the Claude session on stdin. A normal monitor snapshot has no session input. |
 | Overdue total | - | `groups.activity.data.counts.overdue` | Asks whose lease ran out. |
 | GPU unavailable | `GPU n/a` (when present: no GPU is read) | - | Shown instead of the GPU fields. |
 | GPU status | - | `groups.system.data.gpu_status`, `groups.system.data.gpu_reason` | `ok`, `partial` or `unavailable`, and why. |
@@ -447,7 +447,7 @@ See [planning options](commands.md#diagnostics-and-observation).
 | Profiles | - | `profiles` | Profile cards, pools, rates and benchmarks. |
 | Config files | - | `config_files` | Config files consulted. |
 | Host | - | `host` | Version, CPU, RAM and GPU (GiB). |
-| Running | `RUN` | `running.used`, `running.cap`, `running.mine` | Running asks, the cap, and the number attributed to the caller. The summary keeps `run` as the used/cap pair and gives the caller count in `run_mine`. The caller count is null when identity or load is unavailable. |
+| Running | `RUN` | `running` | `used` running asks, the `cap`, and `mine`, the number attributed to the caller. The summary keeps `run` as the used/cap pair and gives the caller count in `run_mine`. The caller count is null when identity or load is unavailable. |
 | Peers | - | `peers` | Running asks and cap per peer. |
 | Alerts | - | `alerts` | Alerts with a command for each. |
 | Value pick | - | `pick` | Picked profile, or null. |

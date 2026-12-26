@@ -334,10 +334,11 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     now = store.now
     reads: list[list[str]] = []
 
-    def read_at(db: str, groups: list[str], *, human: bool, sample_system: bool) -> dict[str, Any]:
+    def read_at(db: str, groups: list[str], *, human: bool, sample_system: bool,
+                activity_reader: Any = None) -> dict[str, Any]:
         reads.append(groups)
         assert human and not sample_system
-        return read(db, groups, read_at=now, human=human, sample_system=sample_system)
+        return read(db, groups, read_at=now, human=human, sample_system=sample_system, activity_reader=activity_reader)
 
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read_at)
     monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
