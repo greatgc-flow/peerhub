@@ -31,13 +31,18 @@ def invocation_marker_join(delivery: str) -> str:
     )
 
 
-def invocation_process_fields(delivery: str) -> str:
+def invocation_caller_field(delivery: str) -> str:
     return (
         "CASE WHEN json_type(CASE WHEN json_valid(m.detail) THEN m.detail END,'$.caller') IS NOT NULL "
         "THEN json_extract(m.detail,'$.caller') ELSE "
         f"(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id={delivery} AND e.kind='caller' "
-        "AND (m.seq IS NULL OR e.seq<m.seq) ORDER BY e.seq DESC LIMIT 1) END AS caller_detail,"
-        f"(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id={delivery} AND e.kind IN ('started','launch_reserved') "
+        "AND (m.seq IS NULL OR e.seq<m.seq) ORDER BY e.seq DESC LIMIT 1) END AS caller_detail"
+    )
+
+
+def invocation_process_fields(delivery: str) -> str:
+    return invocation_caller_field(delivery) + (
+        f",(SELECT e.detail FROM bridge_evidence e WHERE e.delivery_id={delivery} AND e.kind IN ('started','launch_reserved') "
         "AND (m.seq IS NULL OR e.seq>m.seq) AND ("
         "json_type(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no') IS NULL OR "
         "json_extract(CASE WHEN json_valid(e.detail) THEN e.detail END,'$.invocation_no')="

@@ -52,19 +52,28 @@ def safe_unknown_event_types(stored: object) -> list[str]:
 
 def stored_reply_diagnosis(stored: Mapping[str, object]) -> tuple[str, str]:
     """Explain an incomplete read using the original terminal evidence alone."""
-    issue = "detail_unavailable"
+    if stored.get("reply_complete") is not False:
+        return reply_diagnosis(None)
     finding = REPLY_TEXT_UNAVAILABLE
-    if stored.get("reply_complete") is False:
-        code = stored.get("reply_issue")
-        if isinstance(code, str) and code in REPLY_ISSUE_MESSAGES:
-            issue = code
-        elif "reply_issue" not in stored and safe_unknown_event_types(stored.get("unknown_event_types")):
-            issue = "unsupported_event"
-        if stored.get("empty_response") is True:
-            finding = REPLY_TEXT_NOT_FOUND
-        elif ("empty_response" not in stored and isinstance(response := stored.get("response"), str)
-              and response.strip()):
-            finding = REPLY_TEXT_WITHHELD
+    if stored.get("empty_response") is True:
+        finding = REPLY_TEXT_NOT_FOUND
+    elif ("empty_response" not in stored and isinstance(response := stored.get("response"), str)
+          and response.strip()):
+        finding = REPLY_TEXT_WITHHELD
+    return reply_diagnosis(
+        stored.get("reply_issue"),
+        legacy_unknown_events="reply_issue" not in stored and bool(safe_unknown_event_types(stored.get("unknown_event_types"))),
+        finding=finding,
+    )
+
+
+def reply_diagnosis(
+    code: object, *, legacy_unknown_events: bool = False, finding: str = REPLY_TEXT_UNAVAILABLE,
+) -> tuple[str, str]:
+    if isinstance(code, str) and code in REPLY_ISSUE_MESSAGES:
+        issue = code
+    else:
+        issue = "unsupported_event" if legacy_unknown_events else "detail_unavailable"
     message = REPLY_ISSUE_MESSAGES[issue]
     if issue != "detail_unavailable":
         message = f"Expected a complete reply on provider stdout. {message}"

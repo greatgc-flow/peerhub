@@ -1021,7 +1021,8 @@ REGISTRY: dict[str, GuidanceEntry] = {
     "unknown_id": GuidanceEntry(
         code="unknown_id",
         meaning="The selected scope returned no ask evidence for this ID.",
-        why="The ID did not match readable evidence in the selected store and workspace generation.",
+        why=("The ID did not match readable evidence in the selected store and workspace generation. "
+             "Show ask exits 3 for an eligible held prompt."),
         recover=[{
             "argv": ["peerhub", "result", "ID"],
             "purpose": "Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask.",
