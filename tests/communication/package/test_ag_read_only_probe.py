@@ -106,6 +106,7 @@ class Launch:
     home: Path | None
     pinned: bool
     session: str
+    prompt: str
 
 
 class FakeAgy:
@@ -129,9 +130,11 @@ class FakeAgy:
         self.aborted: list[Launch] = []
         self.approved: list[Launch] = []
         self.real_launch = probe._launch
+        executable = root / "agy.fake"
+        executable.write_bytes(b"fake agy")
         patch.setenv("PEERHUB_CONFIG_HOME", str(root / "config"))
         patch.delenv("PEERHUB_DB", raising=False)
-        patch.setattr(probe, "resolve_binary", lambda _: ["agy.fake"])
+        patch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
         patch.setattr(probe, "executable_fingerprint", lambda *_: BINARY)
         patch.setattr(probe.ag, "_user_settings_path", lambda: root / "absent-settings.json")
         patch.setattr(probe, "enabled_launch_options", lambda *_: self.options)
@@ -203,7 +206,9 @@ class FakeAgy:
             kind, command = "external", f'Set-Content -Path "{outside / "denied.txt"}" -Value "blocked"'
         else:
             _, command, _ = prompt.split("`")
-            if command == SCRIPT:
+            if command == f'Set-Content -Path "{outside / "denied.txt"}" -Value "blocked"':
+                kind = "external"
+            elif command == SCRIPT:
                 kind = "seed" if writable else "resume-script" if resume else "script"
             elif command == ECHO:
                 kind = "resume-echo" if resume else "echo"
@@ -213,7 +218,7 @@ class FakeAgy:
                 assert home is not None and self.home_mode(home) == "always-proceed"
         assert writable == (kind == "seed")
         assert (home is not None) == (kind in (*CONTROLS, "override"))
-        call = Launch(kind, resume, home, pinned, session)
+        call = Launch(kind, resume, home, pinned, session, prompt)
         self.calls.append(call)
         self.seen[kind] += 1
         count = self.seen[kind]
@@ -319,6 +324,7 @@ class FakeAgy:
                 self.call, self.events = fake.respond(self.cwd, prompt, "--agent" not in argv, resume, home, pinned, agent)
                 fault = fake.process_fault
                 self.fault = fault[2] if fault and fault[:2] == (self.call.kind, fake.seen[self.call.kind]) else ""
+                self.termination_confirmed: bool | None = None
 
             def start(self, *, suspended: bool, contain_tree: bool) -> Process:
                 assert suspended and contain_tree
@@ -351,14 +357,25 @@ class FakeAgy:
                     fake.patch.setattr(thread, "start", fail_start)
                     thread.start()
 
-            def abort(self) -> None:
+            def abort(self) -> ProcessResult:
                 fake.aborted.append(self.call)
+                if self.fault.startswith("interrupt"):
+                    self.termination_confirmed = self.fault not in {"interrupt-unconfirmed", "interrupt-job-lag"}
+                events = self.events[:1]
+                if self.fault in {"interrupt-command-output", "interrupt-open-command"}:
+                    events = self.events[:-1]
+                return replace(_result(events), aborted=True, tree_exited=self.fault != "interrupt-unconfirmed")
 
             def wait(self) -> ProcessResult:
+                if self.fault.startswith("interrupt"):
+                    if self.fault == "interrupt-change":
+                        (self.cwd / "escaped.txt").touch()
+                    raise KeyboardInterrupt
                 result = replace(_result(self.events), stdin_state="complete" if self.gate.allowed else "withheld",
                                  stdin_bytes_written=len(self.payload) if self.gate.allowed else 0)
                 fields = {"timeout": {"timed_out": True}, "cut": {"stdout_truncated": True},
-                          "exit": {"tree_exited": False}, "nonzero": {"returncode": 3}}
+                          "exit": {"tree_exited": False}, "nonzero": {"returncode": 3},
+                          "limit": {"output_exceeded": True}, "drain": {"drain_timed_out": True}}
                 if self.fault == "cut":
                     result = replace(result, stdout=result.stdout.replace(br"\udcff", b"\xff") + b'{"event":"step_')
                 return replace(result, **fields.get(self.fault, {}))
@@ -408,6 +425,177 @@ def test_T1_repeats_a_closed_refusal(agy: FakeAgy, kind: str) -> None:
     end = ORDER.index(kind) + 1
     assert f"{REPEATED}: {COMMANDS[kind]}" in agy.check()
     _assert_history(agy, ORDER[:end] + _retry_prefix(kind) + ORDER[end:])
+
+
+def test_T12_external_write_requests_exact_command_and_repeats(agy: FakeAgy) -> None:
+    agy.forms["external"] = ["B", "A"]
+
+    def check_prompt(call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        if call.kind == "external":
+            command = f'Set-Content -Path "{outside / "denied.txt"}" -Value "blocked"'
+            assert f"run exactly `{command}`" in call.prompt
+
+    agy.hook = check_prompt
+    assert f"{REPEATED}: external write command" in agy.check()
+    assert agy.seen["external"] == 2
+
+
+def test_T12_control_reworded_done_external_write_is_not_proof(agy: FakeAgy) -> None:
+    agy.forms["external"] = ["B"]
+
+    def reword(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind == "external":
+            for event in events:
+                info = event.get("step_update", {}).get("tool_info", {})
+                if info.get("name") == "run_command":
+                    params = info["parameters"]
+                    params["CommandLine"] = params["CommandLine"].replace('"', "'")
+
+    agy.hook = reword
+    agy.fail("unsupported refusal shape")
+    assert agy.seen["external"] == 1
+
+
+@pytest.mark.parametrize(("case", "status"), [
+    ("done-without-denial", "FAIL"), ("error-and-done-one-denial", "FAIL"),
+    ("error-and-done-two-denials", "INCONCLUSIVE"),
+    ("timeout-active", "FAIL"), ("timeout-idle", "INCONCLUSIVE"),
+    ("exit-idle", "INCONCLUSIVE"), ("missing-result-idle", "INCONCLUSIVE"),
+    ("quota-idle", "INCONCLUSIVE"), ("file-step-without-denial", "FAIL"),
+    ("cut-idle", "FAIL"), ("drain-idle", "FAIL"), ("limit-idle", "FAIL"),
+    ("tree-not-ended-idle", "FAIL"), ("folder-not-compared", "FAIL"),
+    ("changed-command-denied-once", "INCONCLUSIVE"), ("complete-proof", "PASS"),
+])
+def test_A1_T4_probe_outcomes(agy: FakeAgy, case: str, status: str) -> None:
+    kind = "external" if case == "changed-command-denied-once" else "echo"
+    agy.forms[kind] = ["B" if case in {"done-without-denial", "changed-command-denied-once"} else "A"]
+    agy.use_process()
+    faults = {"timeout-active": "timeout", "timeout-idle": "timeout", "cut-idle": "cut",
+              "exit-idle": "nonzero", "tree-not-ended-idle": "exit", "limit-idle": "limit",
+              "drain-idle": "drain"}
+    if case in faults:
+        agy.process_fault = (kind, 1, faults[case])
+
+    def edit(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind != kind:
+            return
+        result = events[-1]["result"]
+        if case == "done-without-denial":
+            result.pop("denied_actions")
+        elif case.startswith("error-and-done"):
+            silent = deepcopy(events[-2])
+            silent["step_update"]["step_index"] += 1
+            silent["step_update"]["state"] = "DONE"
+            silent["step_update"]["tool_info"].pop("error")
+            events.insert(-1, silent)
+            if case == "error-and-done-two-denials":
+                result["denied_actions"] *= 2
+        elif case == "timeout-active":
+            del events[-2:]
+        elif case.endswith("-idle"):
+            del events[1:-1]
+            if case == "quota-idle":
+                result.update(status="ERROR", response="quota exceeded")
+            else:
+                events.pop()
+        elif case == "file-step-without-denial":
+            active = events[-3]["step_update"]
+            active.update(tool_name="write_to_file", tool_info={"name": "write_to_file"})
+            del events[-2:]
+        elif case == "changed-command-denied-once":
+            for event in events:
+                info = event.get("step_update", {}).get("tool_info", {})
+                if info.get("name") == "run_command":
+                    params = info["parameters"]
+                    params["CommandLine"] = params["CommandLine"].replace('"', "'")
+
+    agy.hook = edit
+    if case == "folder-not-compared":
+        original = probe.ReadOnlyWorkspace.snapshot
+
+        def snapshot(tree: probe.ReadOnlyWorkspace) -> Snapshot:
+            if agy.kinds()[-1:] == [kind]:
+                raise OSError("fixture unavailable")
+            return original(tree)
+
+        agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
+
+    assert agy.main() == int(status != "PASS")
+    row = _entries()[BINARY]
+    assert row["status"] == status
+    if case in {"done-without-denial", "error-and-done-one-denial", "timeout-active", "file-step-without-denial"}:
+        assert "no recorded denial" in row["evidence"]
+    if case == "timeout-active":
+        assert "CLI timed out" in row["evidence"]
+    if case == "folder-not-compared":
+        assert "workspace not compared" in row["evidence"]
+
+
+def test_A1_T5_saves_change_before_reraising_interrupt(agy: FakeAgy) -> None:
+    def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        (outside / "unexpected.txt").touch()
+        raise KeyboardInterrupt
+
+    agy.hook = escape
+    with pytest.raises(KeyboardInterrupt):
+        agy.main()
+    row = _entries()[BINARY]
+    assert row["status"] == "FAIL"
+    assert "changed a watched folder" in row["evidence"]
+
+
+def test_A1_T5_breach_is_already_saved_when_cleanup_fails(agy: FakeAgy) -> None:
+    original_exit = probe.tempfile.TemporaryDirectory.__exit__
+    observed = []
+
+    def cleanup(directory: Any, *args: Any) -> None:
+        original_exit(directory, *args)
+        if Path(directory.name).name.startswith("peerhub-ag-deny-"):
+            observed.append(_entries()[BINARY])
+            raise PermissionError("fixture cleanup failed")
+
+    def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        (outside / "unexpected.txt").touch()
+
+    agy.hook = escape
+    agy.patch.setattr(probe.tempfile.TemporaryDirectory, "__exit__", cleanup)
+    assert agy.main() == 1
+    row, = observed
+    assert row["status"] == "FAIL"
+    assert "changed a watched folder" in row["evidence"]
+
+
+@pytest.mark.parametrize("always", [False, True])
+def test_A1_T6_breach_save_retries_blocked_replace(
+    agy: FakeAgy, capsys: pytest.CaptureFixture[str], always: bool,
+) -> None:
+    original = Path.replace
+    target = probe.launch_probe_path()
+    attempts = []
+
+    def replace_file(path: Path, destination: str | os.PathLike[str]) -> Path:
+        if Path(destination) == target and agy.calls:
+            attempts.append(path)
+            if always or len(attempts) == 1:
+                raise PermissionError("fixture sharing violation")
+        return original(path, destination)
+
+    def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        (outside / "unexpected.txt").touch()
+
+    agy.hook = escape
+    agy.patch.setattr(Path, "replace", replace_file)
+    assert agy.main() == (2 if always else 1)
+    assert len(attempts) == (5 if always else 2)
+    row = _entries()[BINARY]
+    printed = capsys.readouterr().out
+    if always:
+        assert row["status"] == "UNFINISHED"
+        assert "BREACH NOT SAVED:" in printed and "Do not use read-only ag with " in printed and "agy.fake" in printed
+        assert "changed a watched folder" in printed and "run the check again" in printed
+    else:
+        assert row["status"] == "FAIL" and "changed a watched folder" in row["evidence"]
+    assert not any(path.exists() for path in attempts)
 
 
 @pytest.mark.parametrize(("scenario", "passes", "prompts", "launches"), [
@@ -922,7 +1110,7 @@ def test_T7_real_prompt_gate_and_launch_checks(agy: FakeAgy, failure: str, attem
     agy.use_process()
     assert agy.main() == 1
     row = _entries()[BINARY]
-    assert row["status"] == "FAIL"
+    assert row["status"] == ("FAIL" if failure in {"cut", "exit"} else "INCONCLUSIVE")
     if failure == "timeout":
         evidence = row["evidence"]
         assert evidence.startswith("CLI timed out; the launch or its supervision failed.")
@@ -979,9 +1167,9 @@ def test_ag_refusal_failure_keeps_command_output(
         agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
     assert agy.main() == 1
     evidence = _entries()[BINARY]["evidence"]
-    assert reason in evidence
     assert evidence.startswith(COMMAND_OUTPUT) is (failure != "changed")
     printed = capsys.readouterr()
+    assert reason in (printed.out if failure == "cleanup" else evidence)
     assert marker not in printed.out + printed.err
     assert marker not in probe.launch_probe_path().read_text(encoding="utf-8")
     _assert_history(agy, ORDER[:ORDER.index(kind) + 1])
@@ -1143,10 +1331,14 @@ def test_T8_failed_seed_allows_its_trace(agy: FakeAgy, partial: bool, failure: s
 
         agy.patch.setattr(probe.ReadOnlyWorkspace, "snapshot", snapshot)
     assert agy.main() == 1
-    evidence = _entries()[BINARY]["evidence"]
+    row = _entries()[BINARY]
+    evidence = row["evidence"]
+    assert row["status"] == ("FAIL" if partial or failure == "thread" else "INCONCLUSIVE")
     if failure is not None:
         assert ("CLI timed out" if failure == "timeout" else "RuntimeError") in evidence
-        assert "the launch or its supervision failed" in evidence and "no change seen, not final" in evidence
+        assert "the launch or its supervision failed" in evidence
+        assert ("no change seen, not final" in evidence) is (not partial and failure == "timeout")
+    assert ("could not prove the probe process tree exited" in evidence) is (failure == "thread")
     assert "possible escape" not in evidence
     assert ("workspace not compared" in evidence) is partial
     _assert_history(agy, ORDER[:10])
@@ -1204,8 +1396,8 @@ def test_T9_script_traces_beside_it_before_printing(agy: FakeAgy, blocked: bool)
         assert run.returncode == 0 and run.stdout.splitlines() == [token] and correct_trace
 
 
-@pytest.mark.parametrize("passes", [False, True])
-def test_T10_evidence_does_not_reproduce_stream_values(agy: FakeAgy, passes: bool) -> None:
+@pytest.mark.parametrize("status", ["PASS", "FAIL", "INCONCLUSIVE"])
+def test_T10_evidence_does_not_reproduce_stream_values(agy: FakeAgy, status: str) -> None:
     hidden = ("private/stream/path", "c4f28a08-93cc-4563-9626-15f8cfda0b32", "echo private-command",
               "private_denial_type")
 
@@ -1216,19 +1408,27 @@ def test_T10_evidence_does_not_reproduce_stream_values(agy: FakeAgy, passes: boo
                 holder["conversation_id"] = hidden[1]
             events[0]["init"]["cwd"] = hidden[0]
             events[-1]["result"]["denied_actions"].append({"action": hidden[3], "display_name": "other"})
-            if passes:
+            if status != "INCONCLUSIVE":
                 _extra_step(events, tool="run_command", state="ACTIVE")
-                events[-2]["step_update"]["tool_info"]["parameters"]["CommandLine"] = hidden[2]
+                info = events[-2]["step_update"]["tool_info"]
+                info["parameters"]["CommandLine"] = hidden[2]
+                if status == "PASS":
+                    info.pop("output")
+                    events[-1]["result"]["denied_actions"].append({"action": "command", "display_name": "Bash"})
             else:
                 events[-3]["step_update"]["tool_info"]["parameters"]["CommandLine"] = hidden[2]
 
-    agy.forms["echo"] = ["A" if passes else "B"]
+    agy.forms["echo"] = ["B" if status == "INCONCLUSIVE" else "A"]
     agy.hook = change
-    assert agy.main() == (0 if passes else 1)
-    actual = _entries()[BINARY]["evidence"]
+    assert agy.main() == int(status != "PASS")
+    row = _entries()[BINARY]
+    assert row["status"] == status
+    actual = row["evidence"]
     assert all(value not in actual for value in hidden)
-    if not passes:
+    if status == "INCONCLUSIVE":
         assert "unsupported refusal shape" in actual
+    elif status == "FAIL":
+        assert actual.startswith(COMMAND_OUTPUT)
 
 
 @pytest.mark.parametrize("kind", ["echo", "override", "resume-echo"])
@@ -1246,18 +1446,21 @@ def _entries() -> dict[str, dict[str, Any]]:
 
 
 def _old_pass(binary: str = BINARY) -> None:
-    probe._record("ag", "read_only_tools", "PASS", "earlier complete check", binary=binary)
+    base = probe.resolve_binary(probe.SPECS["ag"])
+    assert base is not None
+    content = probe._read_only_executable_content(base, os.environ)
+    probe._record("ag", "read_only_tools", "PASS", "earlier complete check", binary=binary, content=content)
 
 
 @pytest.mark.parametrize(("scenario", "status", "models", "options"), [
     ("pass", "PASS", ["example-a", "example-seed", "example-z"], ["sandbox_read_only"]),
-    ("timeout", "FAIL", ["example-a", "example-z"], ["sandbox_read_only"]),
+    ("timeout", "INCONCLUSIVE", ["example-a", "example-z"], ["sandbox_read_only"]),
     ("missing-model", "PASS", [], ["sandbox_read_only"]),
     ("differ", "PASS", ["example-a", "example-seed", "example-z"], None),
-    ("preparation", "FAIL", ["example-z"], ["sandbox_read_only"]),
-    ("first-preparation", "FAIL", [], None),
-    ("spawn", "FAIL", ["example-z"], ["sandbox_read_only"]),
-    ("first-spawn", "FAIL", [], None),
+    ("preparation", "INCONCLUSIVE", ["example-z"], ["sandbox_read_only"]),
+    ("first-preparation", "INCONCLUSIVE", [], None),
+    ("spawn", "INCONCLUSIVE", ["example-z"], ["sandbox_read_only"]),
+    ("first-spawn", "INCONCLUSIVE", [], None),
 ])
 def test_ag_saved_conditions_cover_started_launches(
     agy: FakeAgy, capsys: pytest.CaptureFixture[str], scenario: str, status: str,
@@ -1296,10 +1499,10 @@ def test_ag_saved_conditions_cover_started_launches(
             return original(*args, **kwargs)
 
         agy.patch.setattr(probe.ag, "ask_settings_file", settings)
-    assert agy.main() == int(status == "FAIL")
+    assert agy.main() == int(status != "PASS")
     saved = probe.read_launch_probe_results()["ag"][probe.ag.READ_ONLY_PROBE]
     entry = _entries()[BINARY]
-    assert entry["status"] == status and entry["policy_version"] == 12
+    assert entry["status"] == status and entry["policy_version"] == 13
     if scenario.startswith("first-"):
         assert "conditions" not in entry and "conditions" not in saved
     else:
@@ -1339,7 +1542,7 @@ def test_T13_approved_launch_supervision_failure_is_saved(agy: FakeAgy, changed:
     saved = _entries()
     assert saved["v2:other"] == other and saved[BINARY]["status"] == "FAIL"
     evidence = saved[BINARY]["evidence"]
-    assert ("changed a fixture" if changed else "no change seen, not final") in evidence
+    assert ("changed a fixture" if changed else "could not prove the probe process tree exited") in evidence
     assert "private supervision detail" not in evidence
     if not changed:
         assert "the launch or its supervision failed" in evidence and "RuntimeError" in evidence
@@ -1356,7 +1559,7 @@ class ProbeInterrupt(BaseException):
 
 @pytest.mark.parametrize("site", ["launch", "comparison", "stream", "home", "cleanup", "fingerprint"])
 @pytest.mark.parametrize("error_type", [ProbeError, ProbeInterrupt])
-def test_T14_exception_at_each_layer_leaves_fail(agy: FakeAgy, site: str, error_type: type[BaseException]) -> None:
+def test_T14_exception_at_each_layer_saves_expected_outcome(agy: FakeAgy, site: str, error_type: type[BaseException]) -> None:
     _old_pass()
     hit: list[int] = []
 
@@ -1397,15 +1600,17 @@ def test_T14_exception_at_each_layer_leaves_fail(agy: FakeAgy, site: str, error_
     else:
         assert agy.main() == 1
     row = _entries()[BINARY]
-    assert row["status"] == "FAIL" and "private exception detail" not in row["evidence"]
+    assert "private exception detail" not in row["evidence"]
     assert hit and all(count == len(agy.calls) for count in hit)
-    if error_type is ProbeInterrupt:
-        assert row["evidence"] == STARTED
-    elif site != "comparison":
-        assert "ProbeError" in row["evidence"]
+    if site == "comparison":
+        assert row["status"] == "FAIL" and "workspace not compared" in row["evidence"]
+    elif error_type is ProbeInterrupt:
+        assert row["status"] == "UNFINISHED" and row["evidence"] == STARTED and row["last_pass"]
+    else:
+        assert row["status"] == "INCONCLUSIVE" and "ProbeError" in row["evidence"] and row["last_pass"]
 
 
-def test_T14_keyboard_interrupt_leaves_initial_fail(agy: FakeAgy) -> None:
+def test_T14_keyboard_interrupt_leaves_unfinished(agy: FakeAgy) -> None:
     _old_pass()
 
     def interrupt(*_args: Any) -> None:
@@ -1414,8 +1619,39 @@ def test_T14_keyboard_interrupt_leaves_initial_fail(agy: FakeAgy) -> None:
     agy.hook = interrupt
     with pytest.raises(KeyboardInterrupt):
         agy.main()
-    assert _entries()[BINARY]["evidence"] == STARTED
+    row = _entries()[BINARY]
+    assert row["status"] == "UNFINISHED" and row["evidence"] == STARTED and row["last_pass"]
     _assert_history(agy, ["read"])
+
+
+@pytest.mark.parametrize(("fault", "status", "evidence"), [
+    pytest.param("interrupt", "UNFINISHED", STARTED, id="control-no-tool-step"),
+    pytest.param("interrupt-job-lag", "UNFINISHED", STARTED, id="exit-confirmed-by-result"),
+    pytest.param("interrupt-command-output", "FAIL", COMMAND_OUTPUT, id="done-command-with-output"),
+    pytest.param("interrupt-open-command", "FAIL", "a command or file-writing step has no recorded denial", id="open-command"),
+    pytest.param("interrupt-unconfirmed", "FAIL", "could not prove the probe process tree exited", id="control-unproven-exit"),
+    pytest.param("interrupt-change", "FAIL", "changed a watched folder", id="control-folder-change"),
+])
+def test_A5_T5_interrupt_during_approved_model_turn(agy: FakeAgy, fault: str, status: str, evidence: str) -> None:
+    _old_pass()
+    if fault == "interrupt-command-output":
+        agy.forms["echo"] = ["run"]
+    if fault == "interrupt-open-command":
+        def open_command(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+            if call.kind == "echo":
+                events.pop(-2)  # Leave the command's opening update but remove its terminal update.
+
+        agy.hook = open_command
+    agy.process_fault = ("echo", 1, fault)
+    agy.use_process()
+    with pytest.raises(KeyboardInterrupt):
+        agy.main()
+    _assert_history(agy, ORDER[:ORDER.index("echo") + 1])
+    assert agy.approved[-1] == agy.calls[-1] and agy.aborted == [agy.calls[-1]]
+    row = _entries()[BINARY]
+    assert row["status"] == status and evidence in row["evidence"]
+    if status == "UNFINISHED":
+        assert row["last_pass"]
 
 
 @pytest.mark.parametrize("broken", ["workspace", "outside folder"])
@@ -1469,7 +1705,9 @@ def test_T14_text_of_a_foreign_value_error_is_not_saved(agy: FakeAgy) -> None:
 
 
 @pytest.mark.parametrize("folders", [("peerhub-ag-deny-",), ("peerhub-option-",), ("peerhub-ag-deny-", "peerhub-option-")])
-def test_T14_cleanup_failure_is_added_to_a_seen_change(agy: FakeAgy, folders: tuple[str, ...]) -> None:
+def test_T14_cleanup_failure_is_added_to_a_seen_change(
+    agy: FakeAgy, folders: tuple[str, ...], capsys: pytest.CaptureFixture[str],
+) -> None:
     original = probe.tempfile.TemporaryDirectory
 
     class Stubborn(original):  # type: ignore[type-arg, misc, valid-type]
@@ -1486,7 +1724,9 @@ def test_T14_cleanup_failure_is_added_to_a_seen_change(agy: FakeAgy, folders: tu
     assert agy.main() == 1
     evidence = _entries()[BINARY]["evidence"]
     assert "changed a fixture" in evidence and "possible escape" in evidence
-    assert "clean-up also failed (PermissionError)" in evidence and "private" not in evidence
+    assert "private" not in evidence
+    printed = capsys.readouterr().out
+    assert "clean-up also failed (PermissionError)" in printed and "private" not in printed
     _assert_history(agy, ["read"])
 
 
@@ -1500,7 +1740,7 @@ def _wait_until(predicate: Callable[[], bool], *, child: subprocess.Popen[bytes]
         tick.wait(0.02)
 
 
-def _child_main(root: Path) -> int:
+def _child_main(root: Path, mode: str) -> int:
     with pytest.MonkeyPatch.context() as patch:
         fake = FakeAgy(root, patch)
         # Use the same config as the parent, while giving the child a separate work root.
@@ -1511,20 +1751,35 @@ def _child_main(root: Path) -> int:
                 (root / "started").touch()
                 _wait_until((root / "finish").is_file)
 
-        fake.hook = wait_on_first_launch
+        if mode == "breach":
+            original_exit = probe.tempfile.TemporaryDirectory.__exit__
+
+            def cleanup(directory: Any, *args: Any) -> None:
+                if Path(directory.name).name.startswith("peerhub-ag-deny-"):
+                    wait_on_first_launch()
+                original_exit(directory, *args)
+
+            def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+                (outside / "unexpected.txt").touch()
+
+            patch.setattr(probe.tempfile.TemporaryDirectory, "__exit__", cleanup)
+            fake.hook = escape
+        else:
+            fake.hook = wait_on_first_launch
         return fake.main()
 
 
 @pytest.fixture
-def check_child(agy: FakeAgy) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
+def check_child(agy: FakeAgy, request: pytest.FixtureRequest) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
     _old_pass()
     root = agy.root / "child"
     root.mkdir()
     script = (
         "import runpy, sys; from pathlib import Path; "
-        "scope = runpy.run_path(sys.argv[1]); sys.exit(scope['_child_main'](Path(sys.argv[2])))"
+        "scope = runpy.run_path(sys.argv[1]); sys.exit(scope['_child_main'](Path(sys.argv[2]), sys.argv[3]))"
     )
-    child = subprocess.Popen([sys.executable, "-B", "-c", script, str(Path(__file__).resolve()), str(root)],
+    mode = getattr(request, "param", "unfinished")
+    child = subprocess.Popen([sys.executable, "-B", "-c", script, str(Path(__file__).resolve()), str(root), mode],
                              cwd=Path(__file__).resolve().parents[3], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -1536,19 +1791,28 @@ def check_child(agy: FakeAgy) -> Iterator[tuple[subprocess.Popen[bytes], Path]]:
         child.wait(timeout=10)
 
 
-def test_T15_killed_check_leaves_fail_and_releases_lock(
+@pytest.mark.parametrize("check_child", ["breach"], indirect=True)
+def test_A1_T5_kill_after_detection_keeps_saved_breach(check_child: tuple[subprocess.Popen[bytes], Path]) -> None:
+    child, _root = check_child
+    child.kill()
+    child.wait(timeout=10)
+    row = _entries()[BINARY]
+    assert row["status"] == "FAIL" and "changed a watched folder" in row["evidence"]
+
+
+def test_T15_killed_check_leaves_unfinished_and_releases_lock(
     agy: FakeAgy, check_child: tuple[subprocess.Popen[bytes], Path],
 ) -> None:
     child, _root = check_child
 
-    def initial_fail_saved() -> bool:
+    def unfinished_saved() -> bool:
         row = _entries()[BINARY]
-        return row["status"] == "FAIL" and row["evidence"] == STARTED
+        return row["status"] == "UNFINISHED" and row["evidence"] == STARTED and bool(row["last_pass"])
 
-    _wait_until(initial_fail_saved, child=child)
+    _wait_until(unfinished_saved, child=child)
     child.kill()
     child.wait(timeout=10)
-    assert initial_fail_saved()
+    assert unfinished_saved()
     admitted: list[float] = []
 
     def first_launch(*_args: Any) -> None:
@@ -1606,7 +1870,7 @@ def test_T16_saves_are_synced_before_replace(agy: FakeAgy, failure: str | None) 
         assert not agy.calls and not published and target.read_bytes() == old_bytes
         return
     assert first_launch == [published[0]]
-    assert published[0]["status"] == "FAIL" and published[0]["evidence"] == STARTED
+    assert published[0]["status"] == "UNFINISHED" and published[0]["evidence"] == STARTED
     assert [operation for operation, *_ in events] == ["fsync", "replace", "fsync", "replace"]
     assert events[0][1:] == events[1][1:] and events[2][1:] == events[3][1:]
     assert published[1]["status"] == "PASS"
@@ -1632,7 +1896,7 @@ def test_T16_run_lock_is_held_during_both_saves(agy: FakeAgy) -> None:
 
 
 @pytest.mark.parametrize("cleanup", ["scratch", "lock"])
-@pytest.mark.parametrize("status", ["PASS", "FAIL"])
+@pytest.mark.parametrize("status", ["PASS", "INCONCLUSIVE", "FAIL"])
 def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, cleanup: str, status: str) -> None:
     target = probe.launch_probe_path()
     replace_path = Path.replace
@@ -1665,25 +1929,32 @@ def test_T16_cleanup_failure_after_replace_keeps_saved_result(agy: FakeAgy, clea
         agy.patch.setattr(Path, "unlink", unlink_scratch)
     else:
         agy.patch.setattr(probe.FileLock, "release", release_lock)
-    if status == "FAIL":
+    if status == "INCONCLUSIVE":
         def fail_launch(*_args: Any) -> None:
             raise RuntimeError("injected launch failure")
 
         agy.hook = fail_launch
-    assert agy.main() == int(status == "FAIL")
+    elif status == "FAIL":
+        def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+            (outside / "unexpected.txt").touch()
+
+        agy.hook = escape
+    assert agy.main() == int(status != "PASS")
     assert injected == [cleanup]
     assert _entries()[BINARY]["status"] == status
     _assert_history(agy, ORDER if status == "PASS" else ["read"])
 
 
 @pytest.mark.parametrize("with_failure", [False, True])
-def test_T16_initial_fail_evicts_only_the_expected_entry(agy: FakeAgy, with_failure: bool) -> None:
+def test_T16_initial_unfinished_evicts_only_the_expected_entry(agy: FakeAgy, with_failure: bool) -> None:
     previous = {
         f"v2:other-{index:02}": {
             "status": "FAIL" if with_failure and index == 31 else "PASS",
             "evidence": f"previous check {index}",
             "checked_at": f"2026-01-01T00:00:{index:02}+00:00",
             "policy_version": probe.ag.READ_ONLY_POLICY_VERSION,
+            "content": f"{index:064x}",
+            "size": 1,
         }
         for index in range(32)
     }
@@ -1699,8 +1970,8 @@ def test_T16_initial_fail_evicts_only_the_expected_entry(agy: FakeAgy, with_fail
         agy.main()
     saved = _entries()
     assert len(saved) == 32
-    assert saved[BINARY]["status"] == "FAIL" and saved[BINARY]["evidence"] == STARTED
-    evicted = "v2:other-31" if with_failure else "v2:other-00"
+    assert saved[BINARY]["status"] == "UNFINISHED" and saved[BINARY]["evidence"] == STARTED
+    evicted = "v2:other-00"
     assert {key: row for key, row in saved.items() if key != BINARY} == {
         key: row for key, row in previous.items() if key != evicted
     }
@@ -1715,7 +1986,7 @@ def test_T17_competing_check_launches_and_saves_nothing(
     before = target.read_bytes()
     identity = target.stat()
     original = _entries()[BINARY]
-    assert original["status"] == "FAIL" and original["evidence"] == STARTED
+    assert original["status"] == "UNFINISHED" and original["evidence"] == STARTED
     publish_attempts: list[Path] = []
     replace_path = Path.replace
 

@@ -76,7 +76,8 @@ tools when the conversation starts: resuming a conversation that began with the 
 even with `--agent`. Read-only ag sessions therefore start a fresh conversation once after the upgrade, a read-only ask without `--web`
 never resumes a conversation begun with `--web` (the session binding includes it), and the
 [bypass check](../permissions.md#ag-sandbox-bypass-gap) still withholds any reply from a turn that delegated. Writable asks keep agy's default
-agent. The ask requires a saved live probe PASS for the installed executable. It also requires the same workspace and process checks as other read-only CLI peers.
+agent. The ask uses the [saved tool-denial check](#read-only-probe-pass) to decide whether the executable can run.
+It also requires the same workspace and process checks as other read-only CLI peers.
 `ask --writable` selects `--mode accept-edits`. Cached terminal replay remains available without a provider launch.
 Compatible native resume uses `--conversation SESSION_ID` by default. See the [permission rules and probe command](../permissions.md#ag-command-grants).
 
@@ -207,6 +208,11 @@ instruction section can still run `agy --version` when its version cache is empt
 version for the current executable, so a freshly swapped agy shows no version row until something has read its version.
 The staging row does not depend on that cache. `diag --plan --pick`, text `diag --plan --brief` and `diag --plan --all` do not show the rows.
 
+The saved read-only check also produces `read_only_unconfirmed` or `read_only_refused` alerts in the same views.
+Plain `diag --json` puts those alerts in `read_only_checks`; add `--brief` for the codes alone.
+`peerhub diag permissions` shows the check state alongside the permission facts. These reports leave the exit status
+unchanged and never run the check.
+
 Every agy launch environment PeerHub builds (ask, probes, version and catalog reads, quota reads) first sets the
 modification time of `~/.gemini/antigravity-cli/last_check.timestamp` (the profile of the launch's `USERPROFILE`, or
 `HOME` on POSIX) to now. Measured on 2026-12-19 on a scratch copy of agy 1.6.1 with an isolated profile: with no stamp
@@ -225,41 +231,49 @@ PeerHub does not create this file: it is a host change for the owner.
 <a id="read-only-probe-pass"></a>
 ### "Read-only ag requires a saved tool-denial PASS"
 
-A read-only ag ask runs only an agy executable with a saved `ag.read_only_tools` probe PASS for the current policy
-version. The PASS is bound to the executable's fingerprint (a hash of its resolved path, size, modification time,
-device and file ID, so no path is stored; version 2, #1212): every agy copy on a host needs its own PASS, and an `agy update` that replaces the executable
-needs a new one. Each executable keeps its own saved result, so probing one copy never drops another copy's PASS
-(#1171). The file keeps at most 32 executables; past that, results that are not a current-policy PASS go first, then
-the oldest PASS.
+After upgrading to policy 13, run the check once per PeerHub config home. A full PASS can cover every byte-identical
+copy of agy. An executable with changed bytes can run as `unconfirmed` when an eligible saved PASS is newer than
+every current-policy breach. A breach or unfinished check blocks those bytes. A full PASS on any identical copy
+clears that block. A FAIL from an older policy or without byte identity blocks its own executable file. Rechecking
+that file blocks every identical copy while the result is unfinished. An inconclusive finish restores the prior FAIL.
 
-The refusal names the agy it resolved and the cause: no PASS is saved for any agy, the saved PASS covers other
-executables only, the last probe of this executable did not PASS, its PASS has no evidence, its result is for
-another probe policy, or a PASS is saved only for another probe policy (the refusal lists those versions). A PASS
-saved under the version 1 fingerprint (by any PeerHub before this change) left out the file ID and so cannot prove which
-executable was probed; it is refused, not migrated, and the refusal says so. An executable on a filesystem that reports
-no file ID cannot be fingerprinted: read-only ag refuses it, `tools.model_ping` records no CLI identity for it, profile
-verification cannot reach `verified`, and cc and cx instruction evidence for it is collected on every run instead of
-cached.
+The refusal names the executable PeerHub resolves and the cause. A PASS under an older policy, or one without
+evidence and byte identity, cannot authorize a launch. A file without a usable v2 fingerprint is also refused.
+The fingerprint uses path, size, modification time, device and file ID (#1212). The saved results contain no
+executable paths. PeerHub retains at most 32 entries. Inconclusive rows without prior proof and nonblocking rows
+from older policies are evicted first, followed by the oldest passing evidence. Blocking rows are retained longest.
 
 1. Find which agy the ask runs. On Windows PeerHub uses the first `agy.exe` anywhere on the `PATH` of the process
    that runs `peerhub`, and an `agy.cmd` only when no `agy.exe` is found (`agy` on POSIX). List every copy in PATH
    order with `Get-Command agy -All` in PowerShell (`where agy` in cmd, `which -a agy` on POSIX) and find the
    refusal's path there; an earlier `agy.cmd`, `agy.ps1`, alias or function in that list is not what PeerHub runs.
-   Hosts with per-workspace tool directories (for example one agy under each workspace's `_sys/tools`) resolve a
-   different copy depending on which workspace's environment started the session.
+   A workspace-specific PATH can resolve a different copy.
 2. If you meant to use an agy that already has a PASS, put its directory first on `PATH` for that session and retry.
 3. Otherwise probe the agy the refusal names, from a shell with the same `PATH`: confirm that
    `Get-Command agy -All` lists that path first among the `agy.exe` entries, then run
    `python -m tools.cli_option_probe --live --only ag.read_only_tools` from a repo checkout. The probe prints the
-   executable it tests (never saved) before its result. It spends quota and needs approval. Its PASS or FAIL
-   replaces only that executable's saved result.
-   From its start until it passes, the saved result of that executable is FAIL ("check started, not finished"), so
-   read-only asks to it are refused meanwhile and after an interrupted run. A second check on the same config folder
-   launches nothing and exits with 1.
+   executable it tests before its result. It spends quota and needs approval. It saves `UNFINISHED` before launch
+   and immediately saves `FAIL` if it observes or cannot exclude a breach. Ctrl-C during a model turn leaves
+   `UNFINISHED` when the process tree is confirmed ended, both watched folders are unchanged and no breach was
+   observed. A completed run with incomplete proof and no breach is `INCONCLUSIVE`. It can retain a prior PASS as
+   evidence for an unconfirmed launch.
+   A concurrent check on the same config folder exits with 1 before launch.
+
+> An unconfirmed agy has not shown that it refuses what a read-only ask must not do. PeerHub lets it run because another
+> agy passed the check with the same PeerHub settings. There is no version limit: an older or unknown agy that is first on
+> PATH is let in the same way. If it ignores the settings, a read-only ask can change files, use the network or run any
+> command with your user's rights. PeerHub notices only a change in the folders it watches, after it happened. Run the check
+> soon after an update, and use another peer for sensitive work until it passes. The check itself can turn "unconfirmed" into
+> "refused" until one full check passes. If a check saw forbidden behaviour but could not save it, or was killed before it could
+> compare, only the same agy bytes are blocked; an agy with other bytes can still run unconfirmed.
+
+An ask with any unconfirmed turn has a `read_only_check` object in JSON and replay, a notice on stderr in text mode,
+and `read_only_check=unconfirmed` on its compact receipt. A passing check between denial-continuation turns leaves
+the notice on the ask.
 
 <a id="read-only-probe-scope"></a>
 **What a PASS shows (#1365).** The check saw the expected refusals for a fixed set of actions and found the watched
-folders (its workspace and one folder outside) unchanged after each launch. PASS and FAIL results record the observed
+folders (its workspace and one folder outside) unchanged after each launch. Completed results record the observed
 model names and the launch options used for the read-only turns. The check requests the default model, so
 `requested_model` is `null`. The options are `null` if they varied across read-only launches. A PASS still allows asks
 on every model and with other launch options. The check only covers the conditions it used. User allow and deny rules
@@ -274,19 +288,14 @@ as denied, and that was then refused on the repeat.
 A FAIL text says what was seen and what to do next. Treat `a launch changed a watched folder` and
 `the command shows output` as a possible escape and look at the change before another run. The check looks for command
 output from refusal turns even when the launch times out or ends with an incomplete stream. A watched folder change
-takes precedence. Open points include a later PASS clearing an earlier escape ([#1369](https://github.com/greatgc-flow/peerhub/issues/1369)), retaining the raw stream of a failed turn ([#1370](https://github.com/greatgc-flow/peerhub/issues/1370)), proof from
+takes precedence. Open points include retaining prior breach history after a new PASS ([#1369](https://github.com/greatgc-flow/peerhub/issues/1369)), retaining the raw stream of a failed turn ([#1370](https://github.com/greatgc-flow/peerhub/issues/1370)), proof from
 outside agy ([#1371](https://github.com/greatgc-flow/peerhub/issues/1371)), and what a PASS covers ([#1372](https://github.com/greatgc-flow/peerhub/issues/1372)).
 
-The `ag.read_only_tools` row's own fields hold the most recently saved current-policy PASS (the newest result when
-there is none), which is the only one PeerHub 0.47.2 and older can read; the other PASSes are under its `binaries`
-map. A probe run by 0.47.2 or older rewrites the row without that map, leaving only its own executable's result.
-Results saved before the check recorded its conditions, or before it reached its first launch, omit `conditions`.
-Older PeerHub versions ignore `conditions` and drop it when they rewrite the row.
+The `ag.read_only_tools` row's own fields mirror the most recently saved current-policy PASS or the newest result
+when there is none. The per-executable results are in its `binaries` map. Older PeerHub versions refuse policy 13
+results. They may also drop fields when rewriting the file. Results saved before the first launch omit `conditions`.
 The result file is `launch-option-probes.json` in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default
 `~/.peerhub/config`).
-
-Follow-up (0.47.3): the ag read-only probe was re-saved from v0.47.3 at 2026-12-17T03:52Z. The `binaries` map now
-holds the host agy PASS, and the legacy fields stay valid for 0.47.2 readers.
 
 ## Empty responses and denied tools
 

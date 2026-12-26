@@ -695,8 +695,8 @@ class BoundedProcess:
                 raise OSError("process-tree termination could not be confirmed")
             self._termination_confirmed = True
 
-    def abort(self) -> None:
-        """Kill and reap (used when the consumer stops iterating a delivery)."""
+    def abort(self) -> ProcessResult:
+        """Kill and reap the process, returning the captured result."""
         with self._kill_lock:
             self._aborted.set()
             p = self._proc
@@ -710,7 +710,7 @@ class BoundedProcess:
                         self._termination_confirmed = self._confirmed_exit(p, killed)
                     except subprocess.TimeoutExpired:
                         self._termination_confirmed = False
-        self.wait()
+        return self.wait()
 
     def wait(self, *, checkpoint: tuple[float, Callable[[float], None]] | None = None,
              on_activity: Callable[[float], None] | None = None) -> ProcessResult:

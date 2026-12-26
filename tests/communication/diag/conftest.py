@@ -6,6 +6,13 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_read_only_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.cli import diag_cmd
+
+    monkeypatch.setattr(diag_cmd, "_read_only_check_alerts", lambda: [])
+
+
 def forbid_host_probes(patch: pytest.MonkeyPatch) -> list[str]:
     """Make every real host probe raise and record it in the returned list."""
     from peerhub.extensions import monitor_system

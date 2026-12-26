@@ -544,6 +544,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
     profile = metrics.get("profile") or getattr(args, "receipt_profile", args.profile) or "?"
     model = metrics.get("model") or args.model or "?"
     answering_model = result.get("answering_model")
+    read_only = _record(result.get("read_only_check"))
+    read_only_status = "unconfirmed" if read_only and read_only.get("status") == "unconfirmed" else None
     timing = getattr(args, "ask_started_at", None)
     elapsed_ms = round((time.monotonic() - timing) * 1000) if timing is not None else 0
     breach: dict[str, Any] = result.get("scope_breach") or {}
@@ -578,6 +580,8 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
             detail += f" ag_sandbox_bypass={value(bypass)}"
         if (check := _bypass_check_status(result)) is not None:
             detail += f" ag_bypass_check={value(check)}"
+        if read_only_status:
+            detail += f" read_only_check={read_only_status}"
         if prespawn_reason is not None:
             detail += f" reason={value(prespawn_reason)}"
         if timing is not None:
@@ -605,11 +609,11 @@ def _print_ask_result(args: argparse.Namespace, result: dict[str, Any], facts: d
               "cc_local_settings": result.get("cc_local_settings"),
               "ag_command_denial": result.get("ag_command_denial"),
               "ag_sandbox_bypass": _bypass_text(result), "ag_bypass_check": _bypass_check_status(result),
+              "read_only_check": read_only_status,
               "transport": "argv_fallback" if result.get("ag_transport_source") == "timeout_fallback" else None,
               "response_output_code": result.get("response_output_code"),
               "reason": prespawn_reason,
               "next": hint, "model": model, "answering_model": answering_model}
-
     print("ASK-RESULT " + " ".join(f"{key}={value(raw)}" for key, raw in fields.items() if raw is not None))
 
 
@@ -1287,6 +1291,12 @@ def run_ask(args: argparse.Namespace) -> int:
     if advice and not summary:
         for line in _bypass_notices(result):
             print(line, file=sys.stderr)
+    if advice and (check := _record(result.get("read_only_check"))) and check.get("status") == "unconfirmed":
+        from peerhub.core.text import clean_text
+        line = f"read-only check: unconfirmed. {clean_text(check['reason'])}"
+        if check.get("command"):
+            line += f" Run {clean_text(check['command'])}."
+        print(line, file=sys.stderr)
     if not is_success:
         error_obj = result.get("error")
         message = cast("dict[str, object]", error_obj).get("message") if isinstance(error_obj, dict) else error_obj

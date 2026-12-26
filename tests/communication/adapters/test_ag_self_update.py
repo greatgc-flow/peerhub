@@ -164,6 +164,22 @@ def _helper():
     return diag_cmd._ag_self_update_alerts()  # pyright: ignore[reportPrivateUsage]
 
 
+@pytest.mark.parametrize("permissions", [False, True])
+def test_A3_T1_cached_diag_reads_leave_update_stamp_alone(tmp_path, monkeypatch, resolvers, launches, permissions):
+    home = tmp_path / "home"
+    stamp = home / ag_self_update.CHECK_STAMP
+    stamp.parent.mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    executable = _agy(tmp_path / "bin", staged=True)
+    resolvers(lambda _spec: [executable], lambda *_args: [executable], lambda *_args: CliVersion(MEASURED))
+    if permissions:
+        assert diag_cmd._sandbox_bypass_check_state("ag") is not None  # pyright: ignore[reportPrivateUsage]
+    else:
+        assert _codes(_helper()) == ["ag_self_update_staged"]
+    assert not stamp.exists() and not launches
+
+
 def test_the_ask_and_quota_executables_are_both_inspected(tmp_path, resolvers, launches):
     ask_exe = _agy(tmp_path / "path", staged=True)
     quota_exe = _agy(tmp_path / "override", staged=True)

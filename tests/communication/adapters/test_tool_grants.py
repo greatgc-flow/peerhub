@@ -1,6 +1,7 @@
 """Pin per-ask web grants and agy's command rules."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import re
@@ -142,11 +143,16 @@ def test_ag_read_only_keeps_mode_plan_pin_with_slash_commands_disabled(session, 
 
 
 @pytest.mark.parametrize("change", [{}, {"status": "FAIL"}, {"binary": "other"}, {"policy_version": 0}, {"policy_version": 8}])
-def test_ag_read_only_probe_must_match_executable_and_policy(monkeypatch, change):
-    monkeypatch.setattr(ag.common, "executable_fingerprint", lambda *_: "current")
-    saved = {"status": "PASS", "evidence": "observed", "binary": "current", "policy_version": ag.READ_ONLY_POLICY_VERSION}
+def test_ag_read_only_probe_must_match_executable_and_policy(tmp_path, monkeypatch, change):
+    binary = tmp_path / "agy.exe"
+    binary.write_bytes(b"fixture")
+    base = [str(binary)]
+    fingerprint = ag.common.executable_fingerprint(base, {})
+    assert fingerprint is not None
+    saved = {"status": "PASS", "evidence": "observed", "binary": fingerprint, "policy_version": ag.READ_ONLY_POLICY_VERSION,
+             "content": hashlib.sha256(b"fixture").hexdigest(), "size": 7}
     monkeypatch.setattr(cli_runtime, "read_launch_probe_results", lambda: {"ag": {ag.READ_ONLY_PROBE: saved | change}})
-    target = CliRuntimeTarget("ag", WORKSPACE, command=["agy"])
+    target = CliRuntimeTarget("ag", WORKSPACE, command=base)
     if change:
         with pytest.raises(PrespawnError, match="saved tool-denial PASS"):
             target.validate_execution_policy()

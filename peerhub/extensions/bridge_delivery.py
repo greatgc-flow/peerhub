@@ -667,7 +667,8 @@ class BridgeDelivery(BridgeSessions):
                     with self.claims.fenced(token) as conn:
                         self._transition_in(conn, did, STARTED, "started", token=token, execution_id=ev[1],
                                             external_session_id=ext, session_generation=gen, invocation_no=invocation,
-                                            **{key: process[key] for key in ("provider_pid", "provider_created", "provider_identity")
+                                            **{key: process[key] for key in ("provider_pid", "provider_created", "provider_identity",
+                                                                            "read_only_check")
                                                if key in process})
                         conn.execute("UPDATE bridge_deliveries SET execution_id=? WHERE delivery_id=?", (ev[1], did))
                     started = True

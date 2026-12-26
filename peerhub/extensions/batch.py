@@ -685,7 +685,8 @@ def run_batch(tasks: Sequence[Task], *, batch_id: str, max_parallel: int, db: st
         if receipt_only and result is not None and not (killed or unconfirmed or timed_out and status == "UNCERTAIN"):
             located = reason != "reply_inconsistent" and _matches_task_reply(result, t.peer, stream, request)
             out_row.update({key: result[key] for key in (
-                "certainty", "error", "output_truncated", "reply_complete", "reply_completeness_version", "empty_response", "scope_breach"
+                "certainty", "error", "output_truncated", "reply_complete", "reply_completeness_version", "empty_response",
+                "scope_breach", "read_only_check"
             ) if key in result})
             if status == "COMPLETED":
                 out_row["response"] = result["response"]
@@ -889,6 +890,9 @@ def format_receipt(results: Sequence[Mapping[str, Any]], *, batch_id: str | None
                          response_position=position if locator else None))
         if isinstance(result.get("web"), bool):
             rows[-1]["web"] = result["web"]
+        check = result.get("read_only_check")
+        if isinstance(check, dict) and cast(dict[str, object], check).get("status") == "unconfirmed":
+            rows[-1]["read_only_check"] = "unconfirmed"
         if attributed and result.get("certainty") == "TERMINAL" and verification != "complete":
             rows[-1]["reply_verification"] = verification
         if isinstance(timeout := result.get("timeout_event"), dict):

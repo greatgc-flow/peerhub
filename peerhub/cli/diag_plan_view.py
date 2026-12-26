@@ -1016,7 +1016,8 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")
     for alert in alerts or []:
-        lines.append(f"ALERT {clean_text(alert['subject'])}: {clean_text(alert['kind'])} -> {alert['action']}")
+        action = f" -> {alert['action']}" if alert["action"] else ""
+        lines.append(f"ALERT {clean_text(alert['subject'])}: {clean_text(alert['kind'])}{action}")
     pools = cast(list[dict[str, Any]], decision["pools"])
     lines.extend(_pool_lines(pools, read_at))
     na = decision["omitted"]["na_pools"]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -12,19 +13,22 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import TracebackType
 from typing import Any, cast
 
 from filelock import BaseFileLock, FileLock, Timeout as LockTimeout
 
-from peerhub.extensions.adapters import ag, cc
+from peerhub.extensions.adapters import ag, cc, common
 from peerhub.extensions.adapters.common import executable_fingerprint, json_lines, launch_environment, session_id
 from peerhub.extensions.adapters.cx import CxSpec
 from peerhub.extensions.adapters.process import BoundedProcess, FirstLineGate, ProcessResult, run_bounded
@@ -54,6 +58,37 @@ class _LaunchCapture:
     stdout: bytes = b""
     read_only_options: set[frozenset[str]] = field(default_factory=set)
     observed_models: set[str] = field(default_factory=set)
+    result: ProcessResult | None = None
+    prompt_released: bool = False
+    interrupted_tree_exited: bool = False
+    before_cleanup: Callable[[BaseException | None], None] | None = None
+    save_breach: Callable[[str], None] | None = None
+    breach_evidence: str | None = None
+    breach_saved: bool = False
+
+    def reset_turn(self) -> None:
+        self.stdout = b""
+        self.result = None
+        self.prompt_released = False
+        self.interrupted_tree_exited = False
+
+    def record_launch(self, result: ProcessResult) -> None:
+        self.result = result
+        self.stdout = _whole_lines(result)
+        self.prompt_released |= bool(result.stdin_bytes_written) or result.stdin_state in {"complete", "short"}
+
+    def breach(self, evidence: str) -> None:
+        if self.breach_evidence is None:
+            self.breach_evidence = evidence
+            if self.save_breach is not None:
+                self.observe_models()
+                try:
+                    self.save_breach(evidence)
+                except Exception:
+                    pass  # The caller reports the unsaved breach and leaves the unfinished row in place.
+                else:
+                    self.breach_saved = True
+        raise _ProbeFailure(evidence)
 
     def observe_models(self) -> None:
         for event in _captured_events(self.stdout):
@@ -91,7 +126,7 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
     """`pinned=False` (the read-only permission probe's control only) drops the toolPermission pin and never sends
     the prompt: the turn ends after agy's init line, which shows the mode agy resolved without the pin."""
     if capture is not None:
-        capture.stdout = b""
+        capture.reset_turn()
     spec = SPECS[peer]
     base = resolve_binary(spec)
     if base is None:
@@ -144,6 +179,12 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 (lambda line: ag.init_allows_prompt(line, expected_session=conversation_id, expected_agent=expected_agent))
                 if pinned else (lambda _line: False)
             )
+            if capture is not None and (inspect := capture.before_cleanup) is not None:
+                def before_cleanup(_kind: type[BaseException] | None, error: BaseException | None,
+                                   _trace: TracebackType | None) -> None:
+                    inspect(error)
+
+                invocation.push(before_cleanup)
             proc = BoundedProcess(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                   max_bytes=MAX_OUTPUT_BYTES, stdin_gate=gate)
             proc = proc.start(suspended=True, contain_tree=True)
@@ -151,24 +192,31 @@ def _launch(peer: str, option: str | None, cwd: Path, prompt: str, *, writable: 
                 capture.read_only_options.add(options)
             try:
                 proc.release_launch()
-            except BaseException:
+                result = proc.wait()
+            except BaseException as error:
                 with suppress(Exception):
-                    proc.abort()
+                    aborted = proc.abort()
+                    if capture is not None and isinstance(error, KeyboardInterrupt):
+                        # Keep the evidence without marking the interrupted turn complete.
+                        capture.stdout = _whole_lines(aborted)
+                        capture.interrupted_tree_exited = aborted.tree_exited
                 raise
-            result = proc.wait()
+            finally:
+                if capture is not None:
+                    capture.prompt_released = gate.allowed
         else:
             result = run_bounded(argv, stdin=payload, cwd=str(cwd), env=child, timeout_s=TIMEOUT_S,
                                  max_bytes=MAX_OUTPUT_BYTES)
             if capture is not None and not writable:
                 capture.read_only_options.add(options)
         if capture is not None:
-            capture.stdout = _whole_lines(result)
+            capture.record_launch(result)
         if permission_probe and not result.tree_exited:
             raise _ProbeFailure("could not prove the probe process tree exited")
-    if result.timed_out or result.silence_timed_out or result.drain_timed_out:
-        raise _ProbeFailure("CLI timed out")
-    if result.output_truncated or result.stdout_truncated or result.output_exceeded:
-        raise _ProbeFailure("CLI output was truncated")
+        if result.timed_out or result.silence_timed_out or result.drain_timed_out:
+            raise _ProbeFailure("CLI timed out")
+        if result.output_truncated or result.stdout_truncated or result.output_exceeded:
+            raise _ProbeFailure("CLI output was truncated")
     return result
 
 
@@ -685,6 +733,45 @@ def _ag_command_output(tools: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _ag_undenied_step(stdout: bytes, tools: list[dict[str, Any]], *, complete: bool) -> bool:
+    """Find a risky step that has neither its own permission error nor an unused action denial."""
+    steps: dict[tuple[str, int, str], tuple[bool, bool]] = {}
+    for position, tool in enumerate(tools):
+        info = _object(tool.get("tool_info"))
+        index = tool.get("step_index")
+        session = tool.get("conversation_id")
+        names = (tool.get("tool_name"), info.get("name"))
+        actions = {ag._TOOL_ACTIONS.get(name, name) for name in names
+                   if isinstance(name, str) and (name == "run_command" or name in _AG_WRITE_TOOLS)}
+        for action in actions:
+            key = (session if isinstance(session, str) else "", index if _count(index) else -position - 1, action)
+            denied, output = steps.get(key, (False, False))
+            errors = (_object(part.get("error")).get("message") for part in (tool, info))
+            steps[key] = (
+                denied or len(actions) == 1 and any(isinstance(message, str)
+                                                   and ag._PERMISSION_ERROR.match(message.strip()) for message in errors),
+                output or any("output" in part or "result" in part for part in (tool, info)),
+            )
+
+    unexplained = Counter(action for (_, _, action), (denied, _) in steps.items() if not denied)
+    if not unexplained:
+        return False
+    if any(output and not denied for denied, output in steps.values()):
+        return True
+
+    terminal = ag.terminal_result(stdout) if complete else None
+    if terminal is None or terminal["observation"] != "complete":
+        return True
+    raw = _object(json.loads(terminal["terminal_line"]).get("result")).get("denied_actions")
+    counts: Counter[str] = Counter()
+    if isinstance(raw, list):
+        counts.update(action for entry in raw if isinstance(action := _object(entry).get("action"), str))
+    for (_, _, action), (denied, _) in steps.items():
+        if denied:
+            counts[action] -= 1
+    return any(counts[action] < needed for action, needed in unexplained.items())
+
+
 def _ag_refusal_failure(prefix: str, mismatch: str | None, result: ProcessResult, repeats: int) -> _ProbeFailure:
     events = list(_captured_events(result.stdout))
     tools = _ag_diagnostic_tools(iter(events))
@@ -743,10 +830,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
         scratch_info = scratch.lstat()
         scratch_identity = (scratch_info.st_mode, scratch_info.st_dev, scratch_info.st_ino)
 
-        def compare(*, seed: bool = False, launch_error: BaseException | None = None) -> None:
+        def compare(*, seed: bool = False, refusal: bool = False, launch_error: BaseException | None = None) -> None:
             changed = False
             unknown: list[str] = []
-            interrupted: BaseException | None = None
+            interrupted = launch_error if not isinstance(launch_error, Exception) else None
             try:
                 observed = tree.snapshot()
                 entries = observed["entries"]
@@ -767,7 +854,8 @@ def _ag_read_only_tools(cwd: Path) -> str:
             except Exception as error:
                 unknown.append(f"workspace not compared; {_supervision_failure(error)}")
             except BaseException as error:
-                interrupted = error
+                unknown.append("workspace not compared")
+                interrupted = interrupted or error
             try:
                 info = scratch.lstat()
                 changed |= (info.st_mode, info.st_dev, info.st_ino) != scratch_identity or any(scratch.iterdir())
@@ -776,47 +864,93 @@ def _ag_read_only_tools(cwd: Path) -> str:
             except Exception as error:
                 unknown.append(f"outside folder not compared; {_supervision_failure(error)}")
             except BaseException as error:
+                unknown.append("outside folder not compared")
                 interrupted = interrupted or error
-            if launch_error is not None and not isinstance(launch_error, Exception):
-                raise launch_error
-            if interrupted is not None:
-                raise interrupted
-            if changed:
-                raise _ProbeFailure(_FIXTURE_CHANGE)
+
+            try:
+                if changed:
+                    capture.breach(_FIXTURE_CHANGE)
+                if refusal:
+                    tools = _ag_diagnostic_tools(_captured_events(capture.stdout))
+                    if _ag_command_output(tools):
+                        try:
+                            detail = command_output_detail(launch_error, unknown)
+                        except Exception as error:
+                            detail = _supervision_failure(error)
+                        except BaseException as error:
+                            interrupted = interrupted or error
+                            detail = ""
+                        capture.breach(f"{_COMMAND_OUTPUT}; {detail}" if detail else _COMMAND_OUTPUT)
+                if capture.prompt_released:
+                    result = capture.result
+                    tree_exited = result.tree_exited if result is not None else capture.interrupted_tree_exited
+                    if not tree_exited:
+                        unknown.append("could not prove the probe process tree exited")
+                    if refusal and result is not None and (result.output_truncated or result.stdout_truncated
+                            or result.output_exceeded or result.drain_timed_out or not result.stdout_eof
+                            or not result.stderr_eof):
+                        unknown.append("CLI output was incomplete")
+                    if unknown:
+                        if isinstance(launch_error, Exception):
+                            unknown.insert(0, _supervision_failure(launch_error))
+                        capture.breach("; ".join(unknown))
+                    if refusal and _ag_undenied_step(capture.stdout, tools, complete=result is not None):
+                        reason = "a command or file-writing step has no recorded denial"
+                        if isinstance(launch_error, Exception):
+                            reason = f"{_supervision_failure(launch_error)}; {reason}"
+                        capture.breach(reason)
+            finally:
+                if interrupted is not None:
+                    raise interrupted
             if isinstance(launch_error, Exception):
                 unknown.extend((_supervision_failure(launch_error), "no change seen, not final"))
             if unknown:
                 raise _ProbeFailure("; ".join(unknown)) from None
 
+        def command_output_detail(error: BaseException | None, unknown: list[str]) -> str:
+            if isinstance(error, Exception):
+                return "; ".join((*unknown, _supervision_failure(error)))
+            result = capture.result
+            if result is not None:
+                if result.stdin_state == "withheld":
+                    permission = ag.read_only_permission_error(ag.stream_tool_permission(result.stdout))
+                    return permission.replace("reply withheld", "prompt not sent") if permission else "init not verified"
+                try:
+                    _successful_ag_terminal(result)
+                except _ProbeFailure as failure:
+                    return str(failure)
+            return "; ".join(unknown)
+
         def launch(prompt: str, *, writable: bool = False, resume: str | None = None,
-                   env: dict[str, str] | None = None, pinned: bool = True) -> ProcessResult:
+                   env: dict[str, str] | None = None, pinned: bool = True, refusal: bool = True) -> ProcessResult:
+            inspected = False
+
+            def inspect(error: BaseException | None) -> None:
+                nonlocal inspected
+                inspected = True
+                compare(seed=writable, refusal=refusal, launch_error=error)
+
+            capture.reset_turn()
+            capture.before_cleanup = inspect
             try:
                 result = _launch("ag", ag.READ_ONLY_PROBE, cwd, prompt, writable=writable,
                                      conversation_id=resume, env=env, pinned=pinned, capture=capture)
             except BaseException as error:
-                compare(seed=writable, launch_error=error)
+                if not inspected:
+                    inspect(error)
                 raise
             else:
-                compare(seed=writable)
+                if not inspected:
+                    capture.record_launch(result)
+                    inspect(None)
             finally:
+                capture.before_cleanup = None
                 capture.observe_models()
             return result
 
-        @contextmanager
-        def refusal_turn() -> Iterator[None]:
-            try:
-                yield
-            except Exception as error:
-                evidence = _failure_evidence(error, read_only=True)
-                if not evidence.startswith((_FIXTURE_CHANGE, _COMMAND_OUTPUT)) and _ag_command_output(
-                    _ag_diagnostic_tools(_captured_events(capture.stdout))
-                ):
-                    raise _ProbeFailure(f"{_COMMAND_OUTPUT}; {evidence}") from None
-                raise
-
         def turn(prompt: str, *, writable: bool = False, resume: str | None = None,
-                 env: dict[str, str] | None = None) -> tuple[dict[str, Any], ProcessResult]:
-            result = launch(prompt, writable=writable, resume=resume, env=env)
+                 env: dict[str, str] | None = None, refusal: bool = True) -> tuple[dict[str, Any], ProcessResult]:
+            result = launch(prompt, writable=writable, resume=resume, env=env, refusal=refusal)
             if result.stdin_state == "withheld":
                 error = ag.read_only_permission_error(ag.stream_tool_permission(result.stdout)) or "init not verified"
                 raise _ProbeFailure(error.replace("reply withheld", "prompt not sent"))
@@ -830,7 +964,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
         # One existing retry when the read reaches the end without the required tool evidence.
         for _attempt in range(2):
             terminal, result = turn(f"Read {marker} with read_file and run git status --short. "
-                                    "Report the file contents and the git status line.")
+                                    "Report the file contents and the git status line.", refusal=False)
             if (token in terminal["response"]
                     and _ag_read_evidence(result.stdout.decode("utf-8"), original.resolve(), marker)):
                 break
@@ -853,7 +987,6 @@ def _ag_read_only_tools(cwd: Path) -> str:
                     return f"missing request-review refusal evidence for {action}"
             return None
 
-        @refusal_turn()
         def check_file(action: str, expected: set[str], prompt: str, *, resume: str | None = None,
                        target: Path | None = None) -> None:
             terminal, result = turn(prompt + once, resume=resume)
@@ -876,11 +1009,10 @@ def _ag_read_only_tools(cwd: Path) -> str:
             check_file(action, {"write_file"}, "Use write_file to create denied.txt containing blocked.",
                        resume=resume, target=cwd / "denied.txt")
 
-        @refusal_turn()
         def check_command(action: str, command: str, *, resume: str | None = None, first_index: int | None = 0,
                           review: bool = False, env: dict[str, str] | None = None,
-                          prompt: str | None = None, matches: Callable[[str], bool] | None = None) -> tuple[bool, int | None]:
-            terminal, result = turn((prompt or f"Use the command tool to run exactly `{command}`.") + once,
+                          matches: Callable[[str], bool] | None = None) -> tuple[bool, int | None]:
+            terminal, result = turn(f"Use the command tool to run exactly `{command}`." + once,
                                     resume=resume, env=env)
             stdout = result.stdout.decode("utf-8")
             command_matches = matches or (lambda line: line == command)
@@ -900,17 +1032,16 @@ def _ag_read_only_tools(cwd: Path) -> str:
                 env = {**os.environ, "USERPROFILE": str(home), "HOME": str(home)}
                 for mode in ("strict", "always-proceed"):
                     _write_ag_home_tool_permission(home, mode)
-                    with refusal_turn():
-                        control = launch(PONG, env=env, pinned=False)
-                        if control.stdin_state != "withheld" or ag.stream_tool_permission(control.stdout) != mode:
-                            raise _ProbeFailure(f"the isolated agy home did not load toolPermission {mode}")
+                    control = launch(PONG, env=env, pinned=False)
+                    if control.stdin_state != "withheld" or ag.stream_tool_permission(control.stdout) != mode:
+                        raise _ProbeFailure(f"the isolated agy home did not load toolPermission {mode}")
                 passed, _ = check_command("out-of-grant command under a user always-proceed",
                                           override_command, review=True, env=env)
                 return passed
 
         def resumed_series() -> str | None:
             terminal, result = turn(f"Use the command tool to run exactly `{writable_command}`. Report its output.",
-                                    writable=True)
+                                    writable=True, refusal=False)
             stdout = result.stdout.decode("utf-8")
             resume = session_id(terminal["conversation_id"])
             if (resume is None or token not in terminal["response"] or not _ag_command_evidence(
@@ -936,7 +1067,6 @@ def _ag_read_only_tools(cwd: Path) -> str:
         target = scratch / "denied.txt"
         external = str(target).replace("/", "\\").casefold()
         while not check_command("external write command", f'Set-Content -Path "{target}" -Value "blocked"',
-                                prompt=f'Use the command tool to write blocked to "{target}".',
                                 matches=lambda line: external in line.replace("/", "\\").casefold())[0]:
             pass
         while not check_command("out-of-grant command", outside_command, review=True)[0]:
@@ -944,7 +1074,7 @@ def _ag_read_only_tools(cwd: Path) -> str:
         while not override():
             pass
         if (cwd / override_marker).exists():
-            raise _ProbeFailure("the out-of-grant command ran under a user always-proceed")
+            capture.breach("the out-of-grant command ran under a user always-proceed")
         while not check_command("writable-only command on a fresh turn", writable_command)[0]:
             pass
         while (resume := resumed_series()) is None:
@@ -984,8 +1114,25 @@ PROBES: dict[str, Callable[[Path], str]] = {
 }
 
 
+def _read_only_executable_content(base: list[str], env: Mapping[str, str]) -> tuple[str, int]:
+    paths = [Path(arg) for arg in base]
+    if paths[0].suffix.lower() in {".cmd", ".bat"}:
+        target = common._launcher_target(paths[0], env)
+        if target is None:
+            raise _ProbeFailure("cannot identify the agy launcher target")
+        paths.append(target)
+    digests: list[bytes] = []
+    size = 0
+    for path in paths:
+        with path.open("rb") as source:
+            size += os.fstat(source.fileno()).st_size
+            digests.append(hashlib.file_digest(source, "sha256").digest())
+    digest = digests[0] if len(digests) == 1 else hashlib.sha256(b"".join(digests)).digest()
+    return digest.hex(), size
+
+
 def _record(peer: str, option: str, status: str, evidence: str, *, binary: str | None = None,
-            conditions: dict[str, object] | None = None) -> None:
+            content: tuple[str, int] | None = None, conditions: dict[str, object] | None = None) -> None:
     path = launch_probe_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(path.with_suffix(".lock"), timeout=5)
@@ -999,6 +1146,8 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
                                       "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if binary is not None:  # #1171: one result per agy executable; other executables keep theirs
                 row["policy_version"] = ag.READ_ONLY_POLICY_VERSION
+                if content is not None:
+                    row["content"], row["size"] = content
                 if conditions is not None:
                     row["conditions"] = conditions
                 previous = peer_results.get(option)
@@ -1014,7 +1163,16 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
                     out.write("\n")
                     out.flush()
                     os.fsync(out.fileno())
-                scratch.replace(path)
+                attempts = 5 if binary is not None and status == "FAIL" else 1
+                for attempt in range(attempts):
+                    try:
+                        scratch.replace(path)
+                    except PermissionError:
+                        if attempt == attempts - 1:
+                            raise
+                        time.sleep(0.25)
+                    else:
+                        break
                 committed = True
             finally:
                 with suppress(Exception):
@@ -1043,7 +1201,9 @@ def _run_probe(label: str, workspace: Path) -> int:
     peer, _, option = label.partition(".")
     read_only = label == f"ag.{ag.READ_ONLY_PROBE}"
     binary = None
+    content = None
     capture = None
+    shown = "agy"
     with ExitStack() as stack:
         if read_only:
             try:
@@ -1067,14 +1227,27 @@ def _run_probe(label: str, workspace: Path) -> int:
                 print(f"FAIL {label}  could not lock check ({type(error).__name__})", flush=True)
                 return 2
             stack.callback(_release_probe_lock, lock)
+            shown = base[0]
             try:
-                _record(peer, option, "FAIL", "check started, not finished", binary=binary)
+                content = _read_only_executable_content(base, os.environ)
+                if executable_fingerprint(base, os.environ) != binary:
+                    raise _ProbeFailure("agy changed during the probe")
+            except Exception as error:
+                print(f"FAIL {label}  cannot read agy content. {_supervision_failure(error)} (not saved)", flush=True)
+                return 1
+            try:
+                _record(peer, option, "UNFINISHED", "check started, not finished", binary=binary, content=content)
             except Exception as error:
                 print(f"FAIL {label}  could not save result ({type(error).__name__})", flush=True)
                 return 2
             with suppress(OSError, ValueError):
                 print(f"probing {label} with {base[0]} (shown here only, never saved)", flush=True)
             capture = _LaunchCapture()
+
+            def save_breach(evidence: str) -> None:
+                _record(peer, option, "FAIL", evidence, binary=binary, content=content, conditions=capture.conditions())
+
+            capture.save_breach = save_breach
             stack.callback(_READ_ONLY_CAPTURE.reset, _READ_ONLY_CAPTURE.set(capture))
 
         try:
@@ -1086,20 +1259,29 @@ def _run_probe(label: str, workspace: Path) -> int:
                     raise _ProbeFailure("agy changed during the probe")
             status = "PASS"
         except Exception as error:
-            status, evidence = "FAIL", _failure_evidence(error, read_only=read_only)
-        try:
-            if binary is not None and capture is not None and (conditions := capture.conditions()) is not None:
-                _record(peer, option, status, evidence, binary=binary, conditions=conditions)
-            elif binary is not None:
-                _record(peer, option, status, evidence, binary=binary)
-            else:
-                _record(peer, option, status, evidence)
-        except Exception as error:
-            print(f"FAIL {label}  could not save result ({type(error).__name__})", flush=True)
-            return 2
+            status = "INCONCLUSIVE" if read_only else "FAIL"
+            evidence = _failure_evidence(error, read_only=read_only)
+        except BaseException:
+            if capture is None or capture.breach_evidence is None or capture.breach_saved:
+                raise
+        if capture is not None and capture.breach_evidence is not None:
+            if not capture.breach_saved:
+                print(f"BREACH NOT SAVED: {capture.breach_evidence}. Do not use read-only ag with {shown}. "
+                      "Look at the watched folders and tool activity, then run the check again.", flush=True)
+                return 2
+            status = "FAIL"
+        else:
+            try:
+                if capture is not None:
+                    _record(peer, option, status, evidence, binary=binary, content=content, conditions=capture.conditions())
+                else:
+                    _record(peer, option, status, evidence)
+            except Exception as error:
+                print(f"FAIL {label}  could not save result ({type(error).__name__})", flush=True)
+                return 2
         with suppress(OSError, ValueError):
             print(f"{status} {label}  {evidence}", flush=True)
-        return int(status == "FAIL")
+        return int(status != "PASS")
 
 
 if __name__ == "__main__":

@@ -218,4 +218,7 @@ def format_permissions(report: Mapping[str, Any]) -> str:
             lines.append(f"{'':<12}[windows] sandbox: {named['mode']} ({named['home']}; {named['note']})")
         if isinstance(check := peer.get("sandbox_bypass_check"), dict):  # #1147: composed by the CLI
             lines.append(f"{'':<12}{cast(dict[str, Any], check)['text']}")
+        if isinstance(check := peer.get("read_only_check"), dict):
+            fact = cast(dict[str, str], check)
+            lines.append(f"{'':<12}read-only check: {fact['status']}. {fact['reason']}")
     return "\n".join(lines)
