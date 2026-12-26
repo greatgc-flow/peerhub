@@ -83,7 +83,7 @@ def test_leads_come_after_recent_and_running_with_the_column_order(frame):
 
 @pytest.mark.parametrize(("over", "cell"), [
     ({"context_pct": 11}, "ctx #.... 11%"), ({"context_pct": 83}, "ctx ####. 83%!"),
-    ({"context_pct": None, "context_window": None}, "ctx 106k"),
+    ({"context_pct": None, "context_window": None}, "ctx 106K"),
     ({"context_pct": None, "context_window": None, "context_tokens": None}, "ctx ?"),
 ])
 def test_the_four_ctx_forms(frame, over, cell):
@@ -461,7 +461,7 @@ def test_the_view_marks_leads_at_the_read_model_threshold(frame):
 
 def test_the_legend_names_the_leads_columns():
     legend = " ".join(MONITOR_LEGEND)
-    assert "LEADS" in legend and "?busy" in legend and "ctx" in legend and "106k" in legend
+    assert "LEADS" in legend and "?busy" in legend and "ctx" in legend and "106K" in legend
     assert f"! {LEAD_CONTEXT_MARK_PCT}% or more" in legend
 
 
@@ -668,7 +668,7 @@ def test_peer_session_rows_name_their_lead(width):
     block = session_block({"actors": actors}, NOW, width, False, None)
     assert block is not None
     rows = dict(block.shown)
-    assert rows["actor:p1"].endswith(("m1" if width == 100 else "12k/200k") + " @ops#aaaa")
+    assert rows["actor:p1"].endswith(("m1" if width == 100 else "12K/200K") + " @ops#aaaa")
     assert rows["actor:p4"].endswith(" @solo") and "@" not in rows["actor:p3"]
     assert rows["actor:p2"].endswith(" @ops#aaaa") is (width == 100)
     assert all(cell_width(text) <= width for text in rows.values() if width == 60)

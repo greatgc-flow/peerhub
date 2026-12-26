@@ -237,7 +237,7 @@ uses `RECENT_EXPAND` before fitting the terminal. Unbounded `--expand` shows up 
 plus the superseded asks in the read model's `SUPERSEDED_CAP` sample. A running ask stays in RUNNING.
 
 Both monitor layouts show recent outcomes under the heading. For example,
-`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25k`. Per profile with finished asks in
+`usable 24h (failed/asks, in/ok): cx.effort 98% 1/52 1.9M | ag.neon 93% 2/30 25.4K`. Per profile with finished asks in
 the window (`RELIABILITY_WINDOW_HOURS`): usable rate, failed over finished asks (an open ask is not counted) and input
 tokens per usable reply (total provider input, including reported cache reads and writes). Every finished ask contributes
 to cost, including failures. An ask lacking telemetry counts at the measured mean. The most active profiles appear first.
@@ -247,7 +247,7 @@ so every profile shows. The definitions are those of
 and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follows the list once.
 
 ```
- ● ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply"
+ ● ok 3m cc.effort lead7 s-ab12 R u3 62K/6% c91% "reply"
 ```
 
 | Field | Meaning |
@@ -259,7 +259,7 @@ and the `mark if unusable: peerhub outcome <id> <rejected|retried>` syntax follo
 | stream | the stream's name, `s-ab12`. |
 | `R` / `F` | the ask resumed an existing session (`R`) or started a fresh one (`F`). |
 | `u<n>` | how many times the stream's session has been used. |
-| ctx | context at the end of the ask, `62k/6%` (tokens and share of the model's maximum input). For `cx` and `ag`, `est` marks a compatible SESSIONS sample observed at or after the ask started. |
+| ctx | context at the end of the ask, `62K/6%` (tokens and share of the model's maximum input). For `cx` and `ag`, `est` marks a compatible SESSIONS sample observed at or after the ask started. |
 | `c91%` | the cache-read share of the ask's input. |
 | reply | the reply's first words, in quotes. |
 
@@ -408,7 +408,7 @@ folders (`CLAUDE_CONFIG_DIR` or `~/.claude`, plus `PEERHUB_LEAD_DIRS`, plus the 
 ask history. `LEADS n entries |
 k sessions found` counts entries before the display cap (three rows in the compact frame). Columns: label (16 cells),
 state (`busy`, `?busy` = alive not confirmed, `?` unknown, `-` no session), age of the last activity, `ctx`, running
-asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106k` tokens with an unknown window, `ctx ?`
+asks, model, title, and token counts where available. `ctx 11%` is a share of the model's maximum input, `ctx 106K` tokens with an unknown window, `ctx ?`
 unknown; `!` after the percentage marks 80% or more. Both layouts show the capped percentage when a context count is too large to render. The rich view draws a five-cell meter
 (`■■□□□`, ASCII `##...`). `PEERHUB_MONITOR_TEXT=off` hides names, titles and prompts. Historical lead-session measurements used Claude Code 2.1.323 and 2.1.325 on Windows 11. See the [packaged CLI version observations](../peerhub/config_data/model-defaults.toml).
 

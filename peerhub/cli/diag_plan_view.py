@@ -10,6 +10,7 @@ from math import floor
 import time
 from typing import Any, Literal, TypedDict, cast
 
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.decision_options import PaceCeiling
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import ordered_pools
@@ -343,10 +344,7 @@ def decision_environment(frame: Mapping[str, Any] | None, load: Mapping[str, Any
 
 
 def decision_context(lead: Mapping[str, Any]) -> str:
-    tokens = lead["context_tokens"]
-    if tokens is None:
-        return "?"
-    return f"{int(tokens) // 1000}k" if tokens >= 1000 else f"{int(tokens)}"
+    return format_compact(lead["context_tokens"])
 
 
 def decision_cells(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str, str, str]:
@@ -586,7 +584,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     return {
         "read_at": read_at,
         "host": _host(frame, version),
-        "running": {"used": load.get("active"), "cap": total},
+        "running": {"used": load.get("active"), "cap": total, "mine": load.get("active_mine")},
         "peers": rows,
         "leads": None if leads is None else [leads["verified_busy"], leads["verified_live"]],
         "monitor_decision": shared,
@@ -664,6 +662,7 @@ def plan_summary(decision: Mapping[str, Any]) -> dict[str, Any]:
                 for pool in shown if "quota_reason" in pool or "probe_reason" in pool}
     summary = {"v": "2.0", "at": _utc(decision["read_at"]),
             "run": [decision["running"]["used"], decision["running"]["cap"]],
+            "run_mine": decision["running"].get("mine"),
             "peers": {row["peer"]: [row["used"], row["cap"]] for row in decision["peers"]},
             "leads": decision["leads"],
             "start_deferred": {peer: row["reason"] for peer, row in admission.items() if not row["allowed"]},
@@ -1012,7 +1011,7 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
         if board["host"]["hold_new_lanes"]:
             host += " | hold new lanes"
         host += f" | lead {decision_context(board['lead'])} context"
-    lines = [host, run_line(total, peers), *admission_lines]
+    lines = [host, run_line(total, peers, mine=running.get("mine")), *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")

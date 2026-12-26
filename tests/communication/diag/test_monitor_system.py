@@ -215,7 +215,7 @@ def test_lead_cache_and_output_kept_apart():
     row, screen = _lead_screen(facts)
     assert row["context_tokens"] == 2192000
     assert (row["cache_read_tokens"], row["cache_write_tokens"], row["output_tokens"]) == (2100000, 90000, 41000)
-    assert "cache r/w 2.1M/90k" in screen and "out 41k" in screen
+    assert "cache r/w 2.1M/90K" in screen and "out 41K" in screen
 
 
 def test_lead_session_start_from_bounded_head(monkeypatch):
@@ -237,7 +237,7 @@ def test_lead_session_start_from_bounded_head(monkeypatch):
             tail = data[offset:], offset, 0.0
             start = lead_sessions._session_start("fixture", ("projects", "p", name), tail)  # pyright: ignore[reportPrivateUsage]
             _, screen = _lead_screen({"session_start_tokens": start})
-            assert ("start 38k" if name == "early.jsonl" else "start ?") in screen
+            assert ("start 38K" if name == "early.jsonl" else "start ?") in screen
     assert reads == [(name, 65_536, True) for name in transcripts]
 
 
@@ -279,9 +279,9 @@ def test_tokens_strip_from_ask_measurements(token_rows):
     assert head.split() == ["model", "in", "out", "cache", "read", "wr", "hit", "uses", "fresh-in"]
     for peer, model in (("cc", "opus-5.5"), ("cx", "gpt-6.2-sol"), ("ag", "gemini-neon")):
         line = next(row for row in rows if row.lstrip().startswith(f"{peer}.effort"))
-        assert line.split() == [f"{peer}.effort", model, "41k", "10k", "[##########]", "98%", "10k", "9/10", "u3", "2k"]
+        assert line.split() == [f"{peer}.effort", model, "41K", "10K", "[##########]", "98%", "10K", "9/10", "u3", "2K"]
     ga = next(row for row in rows if row.lstrip().startswith("ga.effort"))
-    assert ga.split() == ["ga.effort", "gemini-api", "1k", "1k", "?", "?", "?", "u1", "1k"]
+    assert ga.split() == ["ga.effort", "gemini-api", "1K", "1K", "?", "?", "?", "u1", "1K"]
 
 
 @pytest.mark.parametrize("adaptive", [False, True])

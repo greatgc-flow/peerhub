@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import sys
 import threading
@@ -117,8 +118,71 @@ def test_draw_samples_host_beside_store(gpu_state: str, monkeypatch: pytest.Monk
         release.set()
     assert drained.wait(1) and timeout_values == [0.5]
     assert all(field in out for field in ("Example", "RUN 2", "CPU 17%", "RAM 2.5G free"))
-    assert ("GPU0 23% 1.0/4.0G" in out) == (gpu_state == "ready")
+    assert ("GPU0 23% 1/4G" in out) == (gpu_state == "ready")
     assert out.isascii()
+
+
+def test_draw_counts_only_the_stdin_session_in_existing_activity_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from peerhub.extensions import caller, monitor_activity, monitor_read_model
+
+    monkeypatch.setattr(caller, "host_id", lambda: "fixture-host")
+    monkeypatch.setattr(caller, "pid_namespace", lambda: "fixture-ns")
+    monkeypatch.setenv(caller.SESSION_ENV, "other")
+    monkeypatch.setenv(caller.OWNER_ENV, "shared-owner")
+    monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    monkeypatch.setattr("peerhub.cli.monitor.store_profiles", lambda _: ([], None, None))
+    monkeypatch.setattr(monitor_activity, "_workspace_generation", lambda _: ("fixture-gen", None))
+
+    def project(_conn: sqlite3.Connection, row: sqlite3.Row, _now: float, **_: object) -> dict[str, Any]:
+        ended = row["delivery_id"] == 5
+        return {"state": "ok" if ended else "run", "peer": "cx", "lead": None, "superseded": False,
+                "elapsed_s": 1, "ended_at": 1 if ended else None, "alive": None,
+                "_delivery": row["delivery_id"], "_local_lead": False}
+
+    def raw(session: str, host: str = "fixture-host") -> str:
+        return json.dumps({"v": 1, "host": host, "ns": "fixture-ns", "session": session, "owner": "shared-owner"})
+
+    reads: list[str] = []
+
+    def activity_rows(conn: sqlite3.Connection, *_: object) -> list[sqlite3.Row]:
+        reads.append("activity")
+        return conn.execute(
+            """WITH asks(delivery_id, is_detail, caller_detail) AS
+                   (VALUES (1, 1, ?), (2, 0, ?), (3, 1, ?), (4, 1, ?), (5, 1, ?), (6, 1, NULL))
+               SELECT *, delivery_id AS seq, 1 AS wsgen_match, 0 AS sup,
+                      NULL AS claim_generation, NULL AS c_generation, 300 AS scope_total, 0 AS sup_total
+               FROM asks""",
+            (raw("self"), raw("self"), raw("other"), raw("self", "remote-host"), raw("self")),
+        ).fetchall()
+
+    def frame(db: str, groups: list[str], *, activity_reader: dict[str, object] | None = None,
+              **_: object) -> dict[str, Any]:
+        assert groups == ["capacity", "activity"]
+        output: dict[str, Any] = {}
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            monitor_activity.read_activity_group(conn, db, 2, human=True, text_on=False, liveness=None,
+                                                 process_probe=None, output=output, errors={}, reader=activity_reader)
+        return {"groups": output, "read_at": 2}
+
+    monkeypatch.setattr(monitor_activity, "_ask_row", project)
+    monkeypatch.setattr(monitor_activity, "activity_rows", activity_rows)
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", frame)
+    args = build_parser().parse_args(["statusline", "--color", "never", "--glyphs", "ascii"])
+    for payload, expected in (
+        (b'{"session_id":"self"}', "RUN 5 (mine 2)"),
+        (b'{"session_id":"new-session"}', "RUN 5 (mine 0)"),
+        (b'{"session_id":"invalid id"}', "RUN 5 cx"),
+        (b"{}", "RUN 5 cx"),
+    ):
+        out = statusline_cmd.draw_statusline(args, stdin=io.BytesIO(payload), env={"COLUMNS": "120"},
+                                             store_selector=lambda _: Path(__file__))
+        assert out.startswith(expected)
+    assert reads == ["activity"] * 4
 
 
 def test_draw_reads_utf8_stdin_under_a_non_utf8_text_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:

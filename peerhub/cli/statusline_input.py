@@ -24,6 +24,7 @@ class SessionInput:
     input_tokens: int | None = None
     context_window_size: int | None = None
     current_dir: str | None = None
+    session_id: str | None = None
 
 
 def _non_empty_str(value: object) -> str | None:
@@ -90,6 +91,7 @@ def parse_session_input(raw: bytes | str) -> SessionInput:
 
     ws_obj = _as_mapping(data.get("workspace"))
     current_dir = _non_empty_str(ws_obj.get("current_dir")) or _non_empty_str(data.get("cwd"))
+    session_id = data.get("session_id")
 
     return SessionInput(
         model=model,
@@ -98,6 +100,7 @@ def parse_session_input(raw: bytes | str) -> SessionInput:
         input_tokens=input_tokens,
         context_window_size=context_window_size,
         current_dir=current_dir,
+        session_id=session_id if isinstance(session_id, str) else None,
     )
 
 

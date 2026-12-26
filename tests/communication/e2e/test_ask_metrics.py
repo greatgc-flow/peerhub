@@ -51,10 +51,10 @@ def test_claude_profile_stats_and_usable_cost_include_all_provider_input(monkeyp
     assert main(argv) == 0
     text = capsys.readouterr().out
     assert "IN/ASK includes cache reads and writes" in text
-    assert "38k" in next(line for line in text.splitlines() if line.startswith("cc.deepthink "))
+    assert "37.7K" in next(line for line in text.splitlines() if line.startswith("cc.deepthink "))
     usable = profile_stats.usable_by_profile("unused.db")
     assert usable[0]["input_per_usable"] == 37_730
-    assert "cc.deepthink 100% 0/1 38k" in usable_line(usable, width=120, unicode=False, hours=24)
+    assert "cc.deepthink 100% 0/1 37.7K" in usable_line(usable, width=120, unicode=False, hours=24)
 
 
 @pytest.mark.parametrize(("second_start", "second_reset", "last_left", "expected"), [
@@ -177,7 +177,7 @@ def test_stats_and_receipts_use_per_ask_token_deltas(recorded_usage, capsys):
         (None, None, None), (30_000, 500, 30), (None, None, None), (30_000, 500, 30),
         (None, None, None), (200_000, 50, 0), (None, None, None), (4000, 0, None),
     ]
-    for ask_id, tokens in (("ask-4", "30000/500/30%"), ("ask-id", "-/-/-"), ("ask-5", "-/-/-"), ("ask-9", "4000/0/-")):
+    for ask_id, tokens in (("ask-4", "30K/500/30%"), ("ask-id", "-/-/-"), ("ask-5", "-/-/-"), ("ask-9", "4K/0/-")):
         metrics = read_receipt_measurements(__file__, ask_id)
         assert f"tokens {tokens}" in render_ask_receipt(ask_id, None, metrics)
     assert main(["--db", __file__, "profile", "stats", "--json"]) == 0
@@ -307,8 +307,8 @@ def test_profile_stats_text_is_a_compact_table(monkeypatch, capsys):
     lines = lines[:-len(USABLE_LEGEND.splitlines())]
     assert [line.split() for line in lines[:-1]] == [
         ["PROFILE", "N", "P50", "CACHE%", "IN/ASK", "OUT/ASK", "POOL/OK", "BENCH", "STALE", "TOK%"],
-        ["cx.astra", "3", "11s", "90%", "30k", "501", "0.25pp", "2026-11-20", "-", "67%"],
-        ["cx.deepthink", "2", "3m10s", "-", "2M", "-", "-", "-", "yes", "0%"],
+        ["cx.astra", "3", "11s", "90%", "30.1K", "501", "0.25pp", "2026-11-20", "-", "67%"],
+        ["cx.deepthink", "2", "3m10s", "-", "1.8M", "-", "-", "-", "yes", "0%"],
         ["oa.standard", "0", "-", "-", "-", "-", "-", "-", "-", "-"],
     ]
     assert lines[-1] == PROFILE_STATS_LEGEND

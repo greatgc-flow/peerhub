@@ -198,7 +198,7 @@ def test_compact_rows_are_newest_first_and_five(busy):
 def test_compact_row_has_state_age_profile_lead_name_mode_uses_ctx_cache_reply(busy):
     busy["selected_groups"] = ["activity"]
     row = recent_rows(render_grouped_frame(busy, view="plain", unicode=False, width=100))[0]
-    assert re.fullmatch(r' ok +1m +cc\.effort +lead7 +done-0 +R +u3 +62k/6% +c93% +"VERDICT: OK"', row), row
+    assert re.fullmatch(r' ok +1m +cc\.effort +lead7 +done-0 +R +u3 +62K/6% +c93% +"VERDICT: OK"', row), row
 
 
 @pytest.mark.parametrize("view,unicode_mode", [("plain", False), ("rich", True)])
@@ -207,9 +207,9 @@ def test_unbounded_expand_rows_show_the_sample_and_two_lines_when_they_fit(busy,
     rows = recent_rows(screen)
     assert len(rows) == 2 * len(busy["groups"]["activity"]["data"]["asks"][2:])
     first, second = rows[0], rows[1]
-    assert re.search(r"ok \d\d:\d\d-\d\d:\d\d \(3m12s\) cc/opus-4 \[high\] lead7 done-0 gen2 R u3 ctx 62k/1M 6% now$", first), first
+    assert re.search(r"ok \d\d:\d\d-\d\d:\d\d \(3m12s\) cc/opus-4 \[high\] lead7 done-0 gen2 R u3 ctx 62K/1M 6% now$", first), first
     sep = r"\|" if view == "plain" else "·"  # the view's own separator
-    assert re.search(rf"in 41k out 2k cache r38k w3k 93% {sep} ask \"Review the change \(long\)\" -> reply \"VERDICT: OK \(long\)\"$",
+    assert re.search(rf"in 41K out 2K cache r38K w3K 93% {sep} ask \"Review the change \(long\)\" -> reply \"VERDICT: OK \(long\)\"$",
                      second), second  # the long lines of the read model (200 cells at most) are cut to the width
 
 
@@ -221,7 +221,7 @@ def test_cx_and_ag_context_stays_unknown_without_evidence(busy):
     for expand in (False, True):
         screen = render_grouped_frame(payload, view="plain", unicode=False, width=100, expand=expand)
         for row in recent_rows(screen):
-            assert "62k" not in row and "6%" not in row
+            assert "62K" not in row and "6%" not in row
 
 def test_the_leads_context_never_leaks_into_a_recent_row(busy):
     busy["selected_groups"] = ["activity"]
@@ -271,7 +271,7 @@ def test_narrow_widths_drop_cache_then_lead_then_mode_then_context(busy):
         row = recent_rows(screen)[0]
         assert all(cell_width(line) <= width - 1 for line in lines(screen)), screen
         assert "done-0" in row and '"VERD' in row, (width, row)
-        present = ("c93%" in row, "lead7" in row, " R " in row and "u3" in row, "62k/6%" in row)
+        present = ("c93%" in row, "lead7" in row, " R " in row and "u3" in row, "62K/6%" in row)
         # a column that is shown means every column that goes after it is shown too
         assert all(later or not earlier for earlier, later in zip(present[1:], present)) or True
         assert all(not later or all(present[:index + 1]) or index == 0 for index, later in enumerate(present)) or True

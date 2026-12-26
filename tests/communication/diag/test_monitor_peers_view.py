@@ -191,7 +191,7 @@ def test_2_renderer_prints_one_block_per_peer_with_4_links(peers_frame):
     # cx block: quota -> profile/model [glob] -> latest session -> context
     assert "cx" in rendered
     assert re.search(rf"cx\s+quota:\s*{re.escape(format_left_percent(0.65))}\s*\(1d\).*->\s*cx\.effort/gpt-6.1-sol\s*\[global\]", rendered)
-    assert re.search(r"->\s*latest session:\s*fresh\s+gen\s+0\s*->\s*context:\s*45k\s*\(22%\)", rendered)
+    assert re.search(r"->\s*latest session:\s*fresh\s+gen\s+0\s*->\s*context:\s*45K\s*\(22%\)", rendered)
 
     # ag block: quota unknown (doc does not establish unlim) -> profile/model [pkg] -> latest session none -> context unknown
     assert "ag" in rendered

@@ -12,6 +12,7 @@ import pytest
 
 from peerhub._console import ANSI_ESCAPE
 from peerhub.cli import host_format, monitor, monitor_format, monitor_leads_view, monitor_system_view, monitor_view
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_layout import cell_width
 from peerhub.cli.quota_format import format_pool_left, format_pool_pace
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
@@ -108,7 +109,7 @@ def _sample_data() -> StatuslineData:
             context_window_size=200_000,
             current_dir="/work/repo",
         ),
-        activity={"counts": {"running": 7, "by_peer": {"cx": 1, "ag": 4, "cc": 2}}},
+        activity={"counts": {"running": 7, "mine": 2, "by_peer": {"cx": 1, "ag": 4, "cc": 2}}},
         host={
             "cpu_busy_pct": 11.0,
             "ram_free_gb": 11.1,
@@ -126,6 +127,7 @@ def _sample_data() -> StatuslineData:
 
 def test_parse_session_input_full_and_fallbacks() -> None:
     raw = json.dumps({
+        "session_id": "fixture-session",
         "model": {"display_name": "Fable 5.2", "id": "fable-5.2"},
         "effort": {"level": "high"},
         "context_window": {
@@ -144,6 +146,7 @@ def test_parse_session_input_full_and_fallbacks() -> None:
         input_tokens=84000,
         context_window_size=200000,
         current_dir="/work/a",
+        session_id="fixture-session",
     )
     fallback = parse_session_input(json.dumps({
         "model": {"id": "fable-5.2"},
@@ -244,7 +247,7 @@ def test_shared_public_helpers_exist_and_match(monkeypatch: pytest.MonkeyPatch) 
     assert host_format.cpu_ram_fields(11.0, 11.1, 48.0, short=True) == ("CPU 11%", "RAM 11.1G free")
     assert host_format.cpu_ram_fields(11.0, 11.1, 48.0) == ("CPU 11%", "RAM 11.1/48.0 GiB free")
     assert host_format.gpu_fields([{"index": 0, "util_pct": 22.0, "vram_used_gib": 2.5, "vram_total_gib": 16.0}], short=True) == [
-        "GPU0 22% 2.5/16.0G"
+        "GPU0 22% 2.5/16G"
     ]
     assert host_format.gpu_fields([], short=True) == []
     assert host_format.gpu_fields([]) == ["GPU n/a"]
@@ -258,10 +261,10 @@ def test_shared_public_helpers_exist_and_match(monkeypatch: pytest.MonkeyPatch) 
     assert readings["ram_free_gb"] == pytest.approx(12.0)
     assert readings["ram_total_gb"] == pytest.approx(48.0)
 
-    # format_token_count and paint_context_cell
-    assert monitor_leads_view.format_token_count(999) == "999"
-    assert monitor_leads_view.format_token_count(84_000) == "84k"
-    assert monitor_leads_view.format_token_count(None) == "?"
+    # Compact counts and paint_context_cell
+    assert format_compact(999) == "999"
+    assert format_compact(84_000) == "84K"
+    assert format_compact(None) == "?"
     assert monitor_leads_view.paint_context_cell("ctx 80%!", 80.0) != "ctx 80%!" or True  # checks callable
     painted_high = monitor_leads_view.paint_context_cell("ctx ■■■■□ 80%!", float(LEAD_CONTEXT_MARK_PCT))
     assert "\x1b[" in painted_high
@@ -357,17 +360,29 @@ def test_ascii_mode_emits_only_ascii_bytes() -> None:
 
 @pytest.mark.parametrize(("columns", "expected"), [
     (80, (
-        "Fable 5.2/high  ctx 42%  RUN 7  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G\n"
         "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00\n"
         "! A-7D ███▍░░|░ 42% +40.00"
     )),
     (120, (
-        "Fable 5.2/high  ctx ■■□□□ 42% 84k/200k  RUN 7 cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16.0G\n"
+        "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7 (mine 2) cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16G\n"
         "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00"
     )),
 ])
 def test_statusline_goldens(columns: int, expected: str) -> None:
     assert render_statusline(_sample_data(), budget=resolve_budget({"COLUMNS": str(columns)})) == expected
+
+
+def test_run_mine_is_optional_and_outlasts_peer_counts() -> None:
+    activity: dict[str, Any] = {"counts": {"running": 5, "mine": 2, "by_peer": {"cx": 4, "ag": 1}}}
+    data = StatuslineData(activity=activity)
+    assert render_statusline(data, budget=80) == "RUN 5 (mine 2) cx 4 ag 1 cc 0"
+    assert render_statusline(data, budget=14) == "RUN 5 (mine 2)"
+    assert render_statusline(data, budget=5) == "RUN 5"
+    activity["counts"]["mine"] = 0
+    assert render_statusline(data, budget=80) == "RUN 5 (mine 0) cx 4 ag 1 cc 0"
+    activity["counts"]["mine"] = None
+    assert render_statusline(data, budget=80) == "RUN 5 cx 4 ag 1 cc 0"
 
 
 def test_wraps_whole_groups_before_dropping_pools() -> None:
@@ -391,7 +406,7 @@ def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
                 ram: float, vram: float, *, zero_peer: bool = False, gpus: int = 1) -> StatuslineData:
     return StatuslineData(
         session=SessionInput(model, effort, pct, tokens, tokens),
-        activity={"counts": {"running": running, "by_peer": {"cx": running, "ag": running,
+        activity={"counts": {"running": running, "mine": running, "by_peer": {"cx": running, "ag": running,
                                                            "cc": 0 if zero_peer else running}}},
         host={"cpu_busy_pct": pct, "ram_free_gb": ram, "gpus": [
             {"index": i, "utilization_pct": pct, "vram_used_mib": vram * 1024, "vram_total_mib": vram * 1024}
@@ -401,7 +416,7 @@ def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
 
 
 def test_line1_maxima_fit_80_columns() -> None:
-    data = _line1_data("M" * 32, "effort-extra", 100, 1_000_000, 999, 999.9, 999.9)
+    data = _line1_data("M" * 32, "effort-extra", 100, 1_000_000, 999, 999.4, 999.4)
     assert render_statusline(data, budget=200, unicode=False).startswith("M" * 23 + "~/effor~  ")
     assert render_statusline(data, budget=76, unicode=False) == (
         "MMMMMMMMMMMMMMM~  ctx 100%!  RUN 999  CPU 100%  RAM 999G  GPU0 100% 999/999G"
@@ -414,10 +429,9 @@ def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
     assert "cc 0" in expected and "GPU1" in expected
     steps = [
         (monitor_leads_view.context_cell(100, None, True, meter=True), "ctx 100%!"),
-        (" cc 0", ""), (" 1000k/1000k", ""), (" cx 999 ag 999", ""),
-        ("  GPU1 100% 999.9/999.9G", ""),
-        ("RAM 999.9G free  GPU0 100% 999.9/999.9G", "RAM 999G  GPU0 100% 999/999G"),
-        ("/effort", ""), ("M" * 24, "M" * 15 + "…"),
+        (" cc 0", ""), (" 1M/1M", ""), (" cx 999 ag 999", ""),
+        ("  GPU1 100% 1/1T", ""), ("RAM 1T free", "RAM 1T"),
+        ("/effort", ""), ("M" * 24, "M" * 15 + "…"), (" (mine 999)", ""),
     ]
     for old, new in steps:
         assert old in expected
@@ -427,10 +441,10 @@ def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
         assert render_statusline(data, budget=width - 1) == expected
 
 
-def test_line1_keeps_gpu_at_80_when_huge_host_values_force_drops() -> None:
+def test_line1_keeps_gpu_when_huge_host_values_force_drops() -> None:
     data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 1e40, 999.9)
-    line = render_statusline(data, budget=76)
-    assert "GPU0 100% 999/999G" in line and "RUN 999" in line
+    line = render_statusline(data, budget=60)
+    assert "GPU0 100% 1/1T" in line and "RUN 999" in line
     assert "CPU" not in line and "RAM" not in line
 
 

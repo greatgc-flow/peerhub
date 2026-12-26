@@ -241,6 +241,11 @@ Quota collection and diagnostics match Codex and Claude readings by the local au
 
 `diag --plan` prints the budgeted decision view. `--plan --all` prints a compact pool summary including n/a pools. In the decision view, `START` lines follow `RUN`, and the last line is always `USABLE`. When PICK names a profile and others were skipped, a `SKIP` line gives the counts by reason. [Quota words](#quota-words) explains the `POOL` table; scripts read the JSON instead ([For scripts](#for-scripts)). With a workspace pact, `RUN` shows used/cap for the host and each capped peer, and a peer at its cap gets an `ALERT` that uses the same ranking as `--pick` to suggest an eligible peer with room. PICK skips compatibility aliases and considers top-tier profiles (the effective `top_tier` field) with `--tier top`. For Codex deepthink, use `--profile cx.effort --effort high`. The `HOST` line shows a cached latest release only when it is newer than the installed version. Use `--monitor summary` for a decision summary of about 2,000 bytes or `--monitor all` for the full embedded snapshot.
 
+`RUN 5/8 (mine 2)` shows five running asks, a cap of eight, and two asks matching the caller identity
+used by `diag running`. The count is in `running.mine` in full JSON and `run_mine` in the summary.
+The text omits it when the caller or load is unknown. The status line uses the Claude session from stdin
+for its own `(mine N)` count. Compact token and byte displays use `K`, `M`, `G` and `T`.
+
 `diag --json` reports stream totals, counts by state and up to five stream IDs in `streams`. Use `diag --json --all` to include the full list at `sections.streams.data.streams`.
 
 `diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. If neither group has rows, it shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.

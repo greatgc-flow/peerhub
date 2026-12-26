@@ -6,6 +6,7 @@ from typing import Any
 
 from peerhub.core.scalars import finite_converted_number as finite_number
 from peerhub.core.text import clean_text, format_duration
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_layout import (
     Column,
     ACTIVITY_SNIPPET_COLS,
@@ -94,19 +95,6 @@ def _recent_head(data: dict[str, Any], ended: list[dict[str, Any]], *, supersede
     return head
 
 
-def _kilo(value: object) -> str | None:
-    """A token count as `850`, `62k`, `1M`, `1.2M`; None when it is not a count."""
-    number = finite_number(value)
-    if number is None or number < 0:
-        return None
-    count = int(number)
-    if count < 1000:
-        return str(count)
-    if count < 999_500:
-        return f"{round(count / 1000)}k"
-    return f"{count / 1_000_000:.1f}".removesuffix(".0") + "M"
-
-
 def _whole(value: object, high: float | None = None) -> int | None:
     number = finite_number(value)
     return int(number) if number is not None and number >= 0 and (high is None or number <= high) else None
@@ -150,7 +138,7 @@ def _recent_text(row: dict[str, Any]) -> object:
 def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep: str | None, *, rich: bool = False,
                     paint: bool = False, links: bool = False, limit: int | None = None) -> list[str]:
     """The compact RECENT rows (the first `limit`, RECENT_CAP by default, of `ended`):
-    `ok 3m cc.effort lead7 s-ab12 R u3 62k/6% c91% "reply snippet"`: state, age since the end, profile, lead, name,
+    `ok 3m cc.effort lead7 s-ab12 R u3 62K/6% c91% "reply snippet"`: state, age since the end, profile, lead, name,
     R resume | F fresh, `u<uses>`, context, cache-read share, the reply. A narrow width drops the cache share, then the
     lead, then the mode with the uses, then the context; the name and the reply stay, and the reply is cut by cell width.
     The rich view puts a state dot before the state when that costs no column."""
@@ -160,7 +148,7 @@ def _recent_compact(ended: list[dict[str, Any]], width: int, unicode: bool, keep
     table: list[dict[str, str]] = []
     for row in shown:
         facts = _recent_facts(row)
-        tokens, pct = _kilo(facts["ctx_tokens"]), facts["ctx_pct"]
+        tokens, pct = format_compact(facts["ctx_tokens"], missing=""), facts["ctx_pct"]
         ctx = f"{tokens}/{pct}%" if tokens and pct is not None else tokens or (f"{pct}%" if pct is not None else "-")
         if facts["ctx_estimate"]:
             ctx += f" {CONTEXT_ESTIMATE_LABEL}"
@@ -243,8 +231,9 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
     model = re.sub(r"^claude-", "", clean_text(row.get("model") or ""))
     peer = cell(row.get("peer"))
     who = f"{peer}/{cell(model or None)}" + (f" [{cell(row.get('effort'))}]" if row.get("effort") else "")
-    tokens, window, pct = _kilo(facts["ctx_tokens"]), _kilo(facts["ctx_window"]), facts["ctx_pct"]
-    ctx = "-" if tokens is None and pct is None else " ".join(
+    tokens, window = (format_compact(facts[key], missing="") for key in ("ctx_tokens", "ctx_window"))
+    pct = facts["ctx_pct"]
+    ctx = "-" if not tokens and pct is None else " ".join(
         part for part in (f"{tokens}/{window}" if tokens and window else tokens, f"{pct}%" if pct is not None else None)
         if part)
     joined = any(facts[key] is not None for key in ("mode", "uses", "generation")) or (ctx != "-" and not facts["ctx_estimate"])
@@ -257,14 +246,12 @@ def _recent_entry(row: dict[str, Any], width: int, unicode: bool, keep: str | No
         "gen-" if facts["generation"] is None else f"gen{facts['generation']}", facts["mode"] or "-",
         "u-" if facts["uses"] is None else f"u{facts['uses']}", f"ctx {ctx}", *(["now"] if joined else []),
         *([cell(row["_ask_id"])] if row.get("_ask_id") else [])])  # the ID for `peerhub outcome`, named once below
-    cache = [part for part in (None if facts["cache_read"] is None else f"r{_kilo(facts['cache_read'])}",
-                               None if facts["cache_write"] is None else f"w{_kilo(facts['cache_write'])}",
+    cache = [part for part in (None if facts["cache_read"] is None else f"r{format_compact(facts['cache_read'])}",
+                               None if facts["cache_write"] is None else f"w{format_compact(facts['cache_write'])}",
                                None if facts["cache_pct"] is None else f"{facts['cache_pct']}%") if part]
 
-    def count(key: str) -> str:
-        return _kilo(facts[key]) or "-"
-
-    prefix = f"in {count('input')} out {count('output')} cache {' '.join(cache) or '-'}{sep}"
+    inputs, outputs = (format_compact(facts[key], missing="-") for key in ("input", "output"))
+    prefix = f"in {inputs} out {outputs} cache {' '.join(cache) or '-'}{sep}"
     ask = row.get("ask_line_long") or row.get("ask_line")
     said = row.get("reply_line_long") or row.get("reply_line")  # a note stands in for a reply that was never written
     reply = said or (f"({clean_text(row['note'])})" if row.get("note") else None)

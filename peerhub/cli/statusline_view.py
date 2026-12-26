@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from peerhub.cli.compact_units import format_compact
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
 from peerhub.cli.monitor_format import (
     ordered_pools,
@@ -15,6 +16,7 @@ from peerhub.cli.monitor_format import (
     pool_family_ranges,
 )
 from peerhub.cli.monitor_layout import (
+    as_dict,
     cell_text,
     cell_width,
     compact_age,
@@ -23,7 +25,6 @@ from peerhub.cli.monitor_layout import (
 )
 from peerhub.cli.monitor_leads_view import (
     context_cell,
-    format_token_count,
     paint_context_cell,
 )
 from peerhub.cli.monitor_system_view import running_counts
@@ -54,8 +55,9 @@ class _Line1State:
     zero_peers: bool = True
     tokens: bool = True
     peer_counts: bool = True
+    mine: bool = True
     only_first_gpu: bool = False
-    whole_gib: bool = False
+    ram_free_label: bool = True
     effort: bool = True
     model_limit: int = 24
     cpu: bool = True
@@ -203,7 +205,7 @@ def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, co
         elif session.input_tokens is not None:
             context = painted = context_cell(None, session.input_tokens, unicode)
         if state.tokens and session.input_tokens is not None and session.context_window_size is not None:
-            counts = f"{format_token_count(session.input_tokens)}/{format_token_count(session.context_window_size)}"
+            counts = f"{format_compact(session.input_tokens)}/{format_compact(session.context_window_size)}"
             context = f"{context if session.used_pct is not None else 'ctx'} {counts}"
             painted = f"{painted if session.used_pct is not None else 'ctx'} {counts}"
         if context:
@@ -214,12 +216,13 @@ def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, co
         if total != "?":
             shown = [(_safe_text(peer, unicode), count) for peer, count in peers
                      if state.zero_peers or count != "0"] if state.peer_counts else []
-            run = run_line(total, shown, compact=True)
+            mine = as_dict(data.activity.get("counts")).get("mine") if state.mine else None
+            run = run_line(total, shown, mine=mine, compact=True)
             fields.append((run, run))
 
     cpu = data.host.get("cpu_busy_pct")
     ram = data.host.get("ram_free_gb")
-    cpu_field, ram_field = cpu_ram_fields(cpu, ram, None, short=True, whole=state.whole_gib)
+    cpu_field, ram_field = cpu_ram_fields(cpu, ram, None, short=True, show_free=state.ram_free_label)
     if state.cpu and finite_number(cpu, overflow_is_missing=True) is not None:
         fields.append((cpu_field, cpu_field))
     if state.ram and finite_number(ram, overflow_is_missing=True) is not None:
@@ -231,7 +234,7 @@ def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, co
         for item in readings:
             if item["index"] is not None:
                 item["index"] = _safe_text(item["index"], unicode)
-        fields.extend((text, text) for text in gpu_fields(readings, short=True, whole=state.whole_gib))
+        fields.extend((text, text) for text in gpu_fields(readings, short=True))
 
     return fields
 
@@ -242,9 +245,10 @@ _LINE1_STEPS: tuple[tuple[str, bool | int], ...] = (
     ("tokens", False),
     ("peer_counts", False),
     ("only_first_gpu", True),
-    ("whole_gib", True),
+    ("ram_free_label", False),
     ("effort", False),
     ("model_limit", 16),
+    ("mine", False),
     ("cpu", False),
     ("ram", False),
     ("run", False),
