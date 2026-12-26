@@ -42,6 +42,7 @@ PREFIX = re.compile(r"^(ag|cc|cx|ca|oa|ga)[.:]")
 _COLLECTORS = frozenset({"frozenset", "set", "tuple", "list"})
 COMPOSITION_ROOTS = frozenset({  # modules whose job is to list the providers: exempt from the `import` rule only
     "peerhub/extensions/adapters/registry.py", "peerhub/extensions/quota_probes/__init__.py",
+    "peerhub/extensions/launch_probe.py",  # PROBES registers checks that inspect their provider's own evidence.
 })
 
 

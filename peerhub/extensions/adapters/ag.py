@@ -23,7 +23,7 @@ from peerhub.core.peer_kinds import MODEL_SLUG_EFFORTS
 from peerhub.core.temp_names import AG
 from peerhub.extensions.adapters import ag_bypass, ag_self_update, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
-from peerhub.extensions.adapters.process import ProcessResult, decode_stderr
+from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, decode_stderr
 from peerhub.extensions.adapters.python_grant import shadowed_checks
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
@@ -921,6 +921,8 @@ class AgSpec(common.ProviderSpec):
     workspace_access, read_only_isolation = "write", "provider_policy"  # agy plan mode (#512) is a policy, not a sandbox
     win_names, session_source = ("agy.exe", "agy.cmd"), "ag.conversation_id"
     kind, binary, resume_flag, stdin_prompt = "ag", "agy", "--conversation", False
+    probe_workspace_scratch = True  # agy inherits the trusted workspace from which the probe runs
+    read_only_probe_option = READ_ONLY_PROBE
     catalog_args = ("models",)
     contains_read_only_checks = True
     optional_profile_pools = frozenset({"3P-5H", "3P-7D"})
@@ -1002,6 +1004,38 @@ class AgSpec(common.ProviderSpec):
 
     def sandbox_bypass_check_state(self, version: str | None) -> dict[str, Any] | None:
         return ag_bypass.detection_state(version)  # #1147: BypassSandbox detection (docs/permissions.md)
+
+    def probe_turn(self, invocation: ExitStack, prefix: list[str], cwd: Path, prompt: str, *,
+                   option: str | None, options: frozenset[str], writable: bool,
+                   schema: Path | None, add_dirs: tuple[str, ...], conversation_id: str | None,
+                   pinned: bool) -> common.ProbeTurn:
+        if option is not None and option != self.read_only_probe_option:
+            argv = [*prefix, *self.stream_argv(None, None, writable, options=options, add_dirs=add_dirs)]
+            return common.ProbeTurn(argv, encode_user_line(prompt))
+
+        settings_path = ask_settings_file(invocation, cwd, add_dirs, writable=writable, web=False,
+                                          note=lambda *args, **kwargs: None)
+        if not pinned:
+            settings = json.loads(settings_path.read_text(encoding="ascii"))
+            settings.pop("toolPermission", None)
+            settings_path.write_text(json.dumps(settings, separators=(",", ":")), encoding="ascii")
+        argv = self.turn_argv(None, None, None, writable, conversation_id, options=options, add_dirs=add_dirs,
+                              web=False, base=prefix, settings_path=settings_path)
+        gate = None
+        if option == self.read_only_probe_option:
+            expected_agent = None if writable else read_only_agent_name(settings_path)
+            # The unpinned control reads init and withholds the prompt unconditionally.
+            gate = FirstLineGate(
+                (lambda line: init_allows_prompt(line, expected_session=conversation_id, expected_agent=expected_agent))
+                if pinned else (lambda _line: False)
+            )
+        return common.ProbeTurn(argv, encode_user_line(prompt), gate)
+
+    def probe_reply(self, output: bytes) -> tuple[str, str] | str:
+        terminal = successful_probe_terminal(output)
+        if isinstance(terminal, str):
+            return terminal
+        return output.decode("utf-8"), cast(str, terminal["response"])
 
     def argv(self, model: str | None, effort: str | None, prompt: str, writable: bool = False,
              vendor_session_id: str | None = None, *, options: frozenset[str] = frozenset(),
@@ -1625,6 +1659,13 @@ def _tool_step_denials(events: list[dict[str, Any]], reported: list[str]) -> lis
         if action in reported:
             denied.append(action)
     return sanitize_denied_action_names(denied)
+
+
+def successful_probe_terminal(output: bytes) -> dict[str, Any] | str:
+    terminal = terminal_result(output)
+    if terminal["observation"] != "complete" or terminal["status"] != "SUCCESS":
+        return "no complete ag SUCCESS stream"
+    return terminal
 
 
 def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None, writable: bool = False) -> dict[str, Any]:

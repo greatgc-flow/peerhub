@@ -80,6 +80,118 @@ def cc_result(reply="PONG", **extra):
     return dict(type="result", subtype="success", is_error=False, result=reply, session_id="test-session-id", **extra)
 
 
+def test_parser_probe_names_match_dispatch_table():
+    from peerhub._probe_args import PROBE_NAMES
+
+    assert set(PROBE_NAMES) == set(probe.PROBES)
+
+
+def test_building_parser_does_not_load_launch_probe():
+    run = subprocess.run(
+        [sys.executable, "-c", "import sys; from peerhub.cli import build_parser; build_parser(); "
+         "assert 'peerhub.extensions.launch_probe' not in sys.modules"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert run.returncode == 0, run.stderr
+
+
+def test_probe_is_unavailable_only_on_dispatch_with_extensions_disabled():
+    command = [sys.executable, "-m", "tests.communication.harness.core_only", "probe"]
+    help_run = subprocess.run([*command, "--help"], capture_output=True, text=True, timeout=30)
+    assert help_run.returncode == 0 and "--only PEER.OPTION" in help_run.stdout, help_run.stderr
+    run = subprocess.run([*command, "--live", "--only", "cc.restricted"],
+                         capture_output=True, text=True, timeout=30)
+    assert run.returncode == 5 and "[probe_unavailable]" in run.stderr
+    assert "LOADED_EXTENSIONS:[]" in run.stderr and "Traceback" not in run.stderr
+
+
+def _capture_probe_turns(tmp_path, monkeypatch):
+    """Capture the exact child inputs with only generated paths and agent names normalized."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    schema = workspace / "schema.json"
+    added = workspace / "other root"
+    env = {"HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "CODEX_HOME": str(tmp_path)}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(probe.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(probe, "enabled_launch_options", lambda *_: frozenset({"add_dir"}))
+    monkeypatch.setattr(probe, "launch_option_states", lambda *_: {})
+    monkeypatch.setattr(probe, "resolve_binary", lambda spec: [spec.binary + "-fake"])
+    monkeypatch.setattr(probe.sys, "platform", "win32")  # exercise the gated path with a fake process on all hosts
+    captured = {}
+
+    def capture(argv, *, stdin, **_kwargs):
+        argv = list(argv)
+        settings = None
+        if "--settings" in argv:
+            index = argv.index("--settings") + 1
+            value = argv[index]
+            if value.startswith("{"):
+                settings = value.encode("ascii")
+                argv[index] = "<inline settings>"
+            else:
+                path = Path(value)
+                settings = path.read_bytes()
+                argv[index] = "<settings folder>/settings.json"
+                if "--agent" in argv:
+                    agent_index = argv.index("--agent") + 1
+                    assert argv[agent_index] == probe.ag.read_only_agent_name(path)
+                    assert argv[agent_index - 2] == str(path.parent / "agent-root")
+                    argv[agent_index - 2] = "<settings folder>/agent-root"
+                    argv[agent_index] = "<generated agent>"
+        paths = {str(schema): "<workspace>/schema.json", str(added): "<workspace>/other root"}
+        argv = [paths.get(arg, arg) for arg in argv]
+        captured[case] = {
+            "argv": argv,
+            "settings_sha256": hashlib.sha256(settings).hexdigest() if settings is not None else None,
+            "stdin": stdin.decode("utf-8") if stdin is not None else None,
+        }
+        return replace(result(), tree_exited=True)
+
+    class FakeCli:
+        def __init__(self, argv, **kwargs):
+            self.result = capture(argv, **kwargs)
+
+        def start(self, *, suspended, contain_tree):
+            assert suspended and contain_tree
+            return self
+
+        def release_launch(self):
+            pass
+
+        def wait(self):
+            return self.result
+
+    monkeypatch.setattr(probe, "run_bounded", capture)
+    monkeypatch.setattr(probe, "BoundedProcess", FakeCli)
+    for case in probe.PROBES:
+        peer, option = case.split(".")
+        probe._launch(peer, option, workspace, probe.PONG, env=env, writable=option == "sandbox_writable",
+                      schema=schema if option == "structured_output" else None,
+                      config=("-c", 'model_provider="peerhub_probe"') if option == "bounded_retries" else ())
+    for peer in ("ag", "cc", "cx"):
+        case = f"{peer}.default"
+        probe._launch(peer, None, workspace, probe.PONG, env=env, add_dirs=(str(added),))
+    case = "ag.read_only_tools.resumed"
+    probe._launch("ag", "read_only_tools", workspace, probe.PONG, conversation_id="Session-A", env=env)
+    case = "ag.read_only_tools.writable"
+    probe._launch("ag", "read_only_tools", workspace, probe.PONG, writable=True, env=env)
+    case = "ag.read_only_tools.unpinned"
+    probe._launch("ag", "read_only_tools", workspace, probe.PONG, pinned=False, env=env)
+    return captured
+
+
+def test_probe_turns_match_the_pre_refactor_fake_cli_inputs(tmp_path, monkeypatch):
+    # Captured at 3d2ff1fd. Digest the settings bytes so the fixture need not repeat the permission rules.
+    baseline = Path(__file__).with_name("launch_probe_baseline.json")
+    expected = json.loads(baseline.read_text(encoding="utf-8"))
+    observed = _capture_probe_turns(tmp_path, monkeypatch)
+    assert observed.keys() == expected.keys()
+    for case, turn in observed.items():
+        assert turn == expected[case], case
+
+
 @pytest.mark.parametrize("tools,passed", [(["Read", "Grep"], True), (["Read", "Bash"], False), ([], False)])
 def test_restricted_uses_cli_tool_inventory_and_one_launch(monkeypatch, tools, passed):
     launches = []
