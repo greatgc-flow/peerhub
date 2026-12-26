@@ -1,0 +1,1 @@
+- `show ask PROMPT_ID --full --json` now exits 3 for eligible held prompts and returns the incomplete-reply diagnosis with a null response. Pollers previously received exit 1 for these prompts.

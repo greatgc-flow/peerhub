@@ -1,7 +1,7 @@
 Guidance Code: unknown_id
 Meaning:       The selected scope returned no ask evidence for this ID.
 Why:           The ID did not match readable evidence in the selected store and workspace
-               generation.
+               generation. Show ask exits 3 for an eligible held prompt.
 Exit Code:     1
 Avoid:         Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.
 Recovery Steps:

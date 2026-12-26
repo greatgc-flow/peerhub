@@ -1,5 +1,7 @@
 usage: peerhub show ask [-h] --full [--json] PROMPT_ID
 
+A verified reply returns exit 0. An eligible held prompt returns exit 3.
+
 positional arguments:
   PROMPT_ID   ID of the retained ask prompt
 

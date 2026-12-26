@@ -13,7 +13,6 @@ import pytest
 from peerhub._reply_completeness import reply_evidence
 from peerhub.cli import batch_cmd
 from peerhub.cli.app import main
-from peerhub.cli.arguments import ArgumentParser
 from peerhub.core.migrations import get_migration_registry
 from peerhub.core.models import json_digest
 from peerhub.extensions import ask, batch, bridge_schema, delivery_reads, run_worker
@@ -22,15 +21,8 @@ PROMPT = "rec-000000000001"
 RESPONSE = "rec-000000000002"
 
 
-def _show(db, record_id=PROMPT):
-    # I00 registers the same parser and handler in app.main.
-    from peerhub.cli import job_views
-
-    parser = ArgumentParser()
-    job_views.register_show_parser(parser.add_subparsers(dest="subcommand"))
-    args = parser.parse_args(["show", "ask", record_id, "--full"])
-    args.db, args.db_source = str(db), "explicit"
-    return job_views.run_show(args)
+def _show(db, record_id=PROMPT, *flags):
+    return main(["--db", str(db), "show", "ask", record_id, "--full", *flags])
 
 
 @pytest.mark.parametrize("disappears_before_open", [False, True])
@@ -50,7 +42,8 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
                stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, tmp_path=None,
-               comparison=None, newer_delivery=False):
+               comparison=None, newer_delivery=False, newer_owner=None, has_reply=True,
+               result_json=None, terminal_fields=None, certainty="TERMINAL", lifecycle_event=None):
     db = Path(__file__)
     if tmp_path is not None:
         db = (tmp_path / "core.db").resolve()
@@ -74,6 +67,8 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e")),
             ("rec-000000000003", "cx", 3, "response", "unlinked answer", PROMPT, {}),
         ):
+            if record_id == RESPONSE and not has_reply:
+                continue
             conn.execute(
                 "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
                 "metadata_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,'','','')",
@@ -82,11 +77,16 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
         conn.execute(
             "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
             "attempt,certainty,claim_generation,execution_id,result_json,response_record_id,acked) "
-            "VALUES ('d',1,?,'cx',?,1,1,'TERMINAL',1,'e',?,?,?)",
-            (stream, PROMPT, json.dumps(dict(proof, response=reply)), RESPONSE, acked),
+            "VALUES ('d',1,?,'cx',?,1,1,?,1,'e',?,?,?)",
+            (stream, PROMPT, certainty,
+             result_json if result_json is not None else json.dumps(dict(proof, response=reply, **(terminal_fields or {}))),
+             RESPONSE if has_reply else None, acked),
         )
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
                      (stream, json.dumps(dict(v=1, owner=owner))))
+        if lifecycle_event:
+            conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx',?,'{}')",
+                         (stream, lifecycle_event))
         if comparison is not None:
             conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith("CREATE TABLE IF NOT EXISTS bridge_invocations (")))
             conn.execute("INSERT INTO bridge_invocations VALUES ('d',1,?,'cx',1,NULL,NULL)", (stream,))
@@ -112,14 +112,15 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
                 "VALUES ('d',?,'cx','session_telemetry',?)",
                 (stream, json.dumps(telemetry)),
             )
-        if newer_delivery:
+        if newer_delivery or newer_owner is not None:
             conn.execute(
                 "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
-                "attempt,certainty,claim_generation,acked) VALUES ('later',2,?,'cx',?,1,2,'MAY_HAVE_STARTED',2,0)",
-                (stream, PROMPT),
+                "attempt,certainty,claim_generation,acked,result_json) VALUES ('later',2,?,'cx',?,1,2,?,2,0,?)",
+                (stream, PROMPT, "TERMINAL" if newer_owner is not None else "MAY_HAVE_STARTED",
+                 json.dumps(reply_evidence(terminal=True, answer_loss=True)) if newer_owner is not None else None),
             )
             conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('later',?,'cx','caller',?)",
-                         (stream, json.dumps(dict(v=1, owner=owner))))
+                         (stream, json.dumps(dict(v=1, owner=newer_owner if newer_owner is not None else owner))))
         conn.commit()
         conn.execute("PRAGMA query_only=ON")
         conn.set_trace_callback(trace.append)
@@ -154,10 +155,95 @@ def test_show_full(monkeypatch, capsys):
     assert all(sql.lstrip().upper().startswith(("BEGIN", "SELECT", "PRAGMA")) for sql in trace)
 
 
-def test_show_requires_reply_proof(monkeypatch, capsys):
+@pytest.mark.parametrize("has_reply,acked", [(True, 1), (False, 1), (True, 0), (False, 0)])
+def test_show_requires_reply_proof(monkeypatch, capsys, has_reply, acked):
+    db, trace = _seed_show(monkeypatch, verified=False, has_reply=has_reply, acked=acked,
+                           terminal_fields={"reply_issue": "non_json_output"})
+    assert _show(db, PROMPT, "--json") == 3
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert json.loads(output.out) == {
+        "requested_record_id": PROMPT, "status": "held", "reason": "reply_incomplete",
+        "reply_issue": "non_json_output", "response": None,
+    }
+    assert trace.count("BEGIN") == 1
+    assert _result(db, PROMPT, "--full", "--json") == 3
+    output = capsys.readouterr()
+    assert "complete answer" not in output.out + output.err
+    result = json.loads(output.out)
+    assert result["reply_issue"] == "non_json_output" and "response" not in result
+    assert _result(db, PROMPT) == 3
+    output = capsys.readouterr()
+    assert "Provider stdout contained a line outside the JSON event stream." in output.out
+    assert "complete answer" not in output.out + output.err
+
+
+@pytest.mark.parametrize("terminal_fields,issue", [
+    ({"unknown_event_types": ["item:hook"]}, "unsupported_event"),
+    ({"reply_issue": "unrecognized_code"}, "detail_unavailable"),
+    ({"reply_issue": None, "unknown_event_types": ["item:hook"]}, "detail_unavailable"),
+])
+def test_held_prompt_and_result_share_legacy_diagnosis(monkeypatch, capsys, terminal_fields, issue):
+    db, _ = _seed_show(monkeypatch, verified=False, has_reply=False, acked=0, terminal_fields=terminal_fields)
+    assert _result(db, PROMPT, "--json") == 3
+    assert json.loads(capsys.readouterr().out)["reply_issue"] == issue
+    assert _show(db, PROMPT, "--json") == 3
+    assert json.loads(capsys.readouterr().out)["reply_issue"] == issue
+
+
+@pytest.mark.parametrize("fields", [
+    {"verified": True, "acked": 0},
+    {"verified": True, "has_reply": False},
+    {"result_json": '{"reply_complete":0}'},
+    {"result_json": '{"reply_complete":"false"}'},
+    {"result_json": '{"reply_complete":false,"reply_complete":true}'},
+    {"result_json": '{"reply_complete":false,"reply_completeness_version":"4"}'},
+    {"result_json": "{}"},
+    {"result_json": '{"reply_complete":false'},
+    {"certainty": "NOT_STARTED", "terminal_fields": {"reason": "quota_workspace"}},
+    {"certainty": "MAY_HAVE_STARTED"},
+    {"owner": "fixture-other"},
+    {"owner": None},
+    {"generation": "old"},
+    {"newer_owner": "fixture-other"},
+    {"newer_delivery": True},
+    {"terminal_fields": {"error": {}}},
+    {"terminal_fields": {"partial_response": True}},
+    {"terminal_fields": {"reason": "workspace_changed"}},
+    {"terminal_fields": {"reason": "workspace_check_unavailable"}},
+    {"terminal_fields": {"termination_confirmed": False}},
+    {"terminal_fields": {"status": "uncertain"}},
+    {"terminal_fields": {"timeout_event": {"kind": "total"}}},
+    {"lifecycle_event": "runtime_disconnect"},
+])
+def test_show_ineligible_attempt_is_unknown(monkeypatch, capsys, fields):
+    db, _ = _seed_show(monkeypatch, **({"verified": False} | fields))
+    assert _show(db, PROMPT, "--json") == 1
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"reason": "unknown_id", "records_returned": 0}
+    assert "unknown_id" in output.err
+
+
+def test_show_verified_attempt_survives_a_newer_unfinished_attempt(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, newer_delivery=True)
+    assert _show(db, PROMPT, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["response_record_id"] == RESPONSE
+
+
+def test_show_held_reply_id_is_unknown(monkeypatch, capsys):
     db, _ = _seed_show(monkeypatch, verified=False)
-    assert _show(db) == 1
-    assert json.loads(capsys.readouterr().out)["records_returned"] == 0
+    assert _show(db, RESPONSE, "--json") == 1
+    assert json.loads(capsys.readouterr().out) == {"reason": "unknown_id", "records_returned": 0}
+
+
+def test_result_diagnoses_unacknowledged_true_proof_without_claiming_text(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, acked=0)
+    assert _result(db, PROMPT, "--json") == 3
+    assert json.loads(capsys.readouterr().out)["reply_issue"] == "detail_unavailable"
+    assert _result(db, PROMPT) == 3
+    output = capsys.readouterr()
+    assert "Whether reply text was found is unavailable." in output.out
+    assert "complete answer" not in output.out + output.err
 
 
 def test_show_full_recovers_reply_locator(monkeypatch, capsys):
@@ -169,12 +255,22 @@ def test_show_full_recovers_reply_locator(monkeypatch, capsys):
     assert (output["stream"], output["response_record_id"], output["response_position"]) == (stream, RESPONSE, 2)
 
 
-def test_show_generation_changes_during_read(monkeypatch, capsys):
-    db, _ = _seed_show(monkeypatch)
+@pytest.mark.parametrize("verified", [True, False])
+def test_show_generation_changes_during_read(monkeypatch, capsys, verified):
+    db, _ = _seed_show(monkeypatch, verified=verified)
     snapshots = iter(["g1", "g2"])
     monkeypatch.setattr(delivery_reads, "running_workspace_generation", lambda db: next(snapshots))
     assert _show(db) == 1
     assert json.loads(capsys.readouterr().out) == {"reason": "scope_changed", "records_returned": 0}
+
+
+def test_show_held_exit_is_documented(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["show", "ask", "--help"])
+    assert exc.value.code == 0
+    assert "exit 3" in " ".join(capsys.readouterr().out.split())
+    commands = Path("docs/commands.md").read_text(encoding="utf-8")
+    assert "status=held" in commands and "polling" in commands and "exit 3" in commands
 
 
 def _chain(monkeypatch, *, failed=False, fault=False):
@@ -481,7 +577,8 @@ def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatc
     identifier = _seed_run(db) if identifier == RUN else identifier
     assert _result(db, identifier, "--full", "--json") == 3
     assert json.loads(capsys.readouterr().out) == {
-        "prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified"}
+        "prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
+        "reply_issue": "detail_unavailable"}
     assert _result(db, identifier, "--full") == 3
     assert "complete answer" not in capsys.readouterr().out
     assert _result(db, RESPONSE, "--full", "--json") == 1
