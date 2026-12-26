@@ -11,7 +11,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TYPE_CHECKING, cast
 
-from peerhub._reply_completeness import linked_reply_proof_sql
+from peerhub._reply_completeness import (
+    REPLY_ISSUE_MESSAGES,
+    REPLY_TEXT_NOT_FOUND,
+    REPLY_TEXT_UNAVAILABLE,
+    REPLY_TEXT_WITHHELD,
+    linked_reply_proof_sql,
+    reply_diagnosis,
+    unresolved_lifecycle_evidence_sql,
+)
 from peerhub.cli.store_select import report_missing_store
 from peerhub.cli.support import error_line
 from peerhub.core.load_limits import MINE
@@ -29,7 +37,10 @@ if TYPE_CHECKING:
 def register_show_parser(subparsers: Subparsers) -> None:
     show = subparsers.add_parser("show", help="Show retained job evidence")
     subjects = show.add_subparsers(dest="show_subject", required=True, metavar="{ask}")
-    ask = subjects.add_parser("ask", help="Show the verified response to an ask prompt")
+    ask = subjects.add_parser(
+        "ask", help="Show the verified response to an ask prompt",
+        description="A verified reply returns exit 0. An eligible held prompt returns exit 3.",
+    )
     ask.add_argument("record_id", metavar="PROMPT_ID")
     ask.add_argument("--full", action="store_true", required=True, help="Return the full verified response")
 
@@ -98,10 +109,67 @@ def _result_target(conn: sqlite3.Connection, identifier: str, lookup: RunLookup)
     return None
 
 
+_TERMINAL_JSON = "CASE WHEN json_valid(d.result_json) THEN d.result_json END"
+_ISSUE_CODES_SQL = ", ".join(f"'{code}'" for code in REPLY_ISSUE_MESSAGES)
+# Match Python's str.strip() when testing for text inside SQLite.
+_SQL_WHITESPACE = ("char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,8194,8195,8196,"
+                   "8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)")
+
+
+def _reply_diagnosis_fields(*, include_finding: bool) -> str:
+    j = _TERMINAL_JSON
+    false_proof = f"json_type({j},'$.reply_complete')='false'"
+    finding = ""
+    if include_finding:
+        # Match the committed JSON member semantics even if a damaged row has duplicates.
+        false_proof += (
+            f" AND NOT EXISTS(SELECT 1 FROM json_each({j}) WHERE key IN "
+            "('reply_complete','reply_issue','unknown_event_types','empty_response','response') GROUP BY key HAVING count(*)>1)"
+        )
+        finding = (
+            f"CASE WHEN {false_proof} THEN CASE "
+            f"WHEN json_type({j},'$.empty_response')='true' THEN 'absent' "
+            f"WHEN json_type({j},'$.empty_response') IS NULL AND json_type({j},'$.response')='text' "
+            f"AND trim(json_extract({j},'$.response'),{_SQL_WHITESPACE})<>'' THEN 'found' END END AS reply_text, "
+        )
+    return (
+        f"CASE WHEN {false_proof} AND json_extract({j},'$.reply_issue') IN ({_ISSUE_CODES_SQL}) "
+        f"THEN json_extract({j},'$.reply_issue') END AS reply_issue, "
+        f"({false_proof} AND json_type({j},'$.reply_issue') IS NULL "
+        f"AND json_type({j},'$.unknown_event_types')='array' "
+        f"AND EXISTS(SELECT 1 FROM json_each({j},'$.unknown_event_types') WHERE type='text' AND value<>'')) "
+        "AS legacy_unknown_events, "
+        + finding
+    )
+
+
+def _eligible_held_prompt_sql() -> str:
+    j = _TERMINAL_JSON
+    return (
+        f"AND d.certainty='TERMINAL' AND json_type({j},'$.reply_complete')='false' "
+        f"AND COALESCE(json_type({j},'$.reply_completeness_version'),'integer')='integer' "
+        f"AND COALESCE(json_type({j},'$.error'),'null')='null' "
+        f"AND COALESCE(json_type({j},'$.partial_response'),'null')='null' "
+        f"AND COALESCE(json_extract({j},'$.reason'),'reply_incomplete')='reply_incomplete' "
+        f"AND COALESCE(json_extract({j},'$.status'),'completed') IN ('completed','COMPLETED') "
+        f"AND COALESCE(json_type({j},'$.processed_status'),'null')='null' "
+        f"AND COALESCE(json_type({j},'$.termination_confirmed'),'null') IN ('null','true') "
+        f"AND (COALESCE(json_type({j},'$.timeout_event'),'null')='null' "
+        f"OR json_type({j},'$.timeout_event.termination_confirmed')='true') "
+        f"AND NOT {unresolved_lifecycle_evidence_sql('d.delivery_id')} "
+        f"AND NOT EXISTS(SELECT 1 FROM json_each({j}) WHERE key IN "
+        "('reply_complete','reply_completeness_version','reason','status','processed_status','error',"
+        "'partial_response','termination_confirmed','timeout_event','reply_issue','unknown_event_types',"
+        "'empty_response','response') "
+        "GROUP BY key HAVING count(*)>1) "
+    )
+
+
 def _verified_response(
-    conn: sqlite3.Connection, record_id: str, generation: str, *, aliases: bool, lookup: RunLookup | None = None,
+    conn: sqlite3.Connection, record_id: str, generation: str, *, aliases: bool, held_prompt: bool = False,
+    lookup: RunLookup | None = None,
 ) -> tuple[sqlite3.Row | None, _RunHold | None]:
-    from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
+    from peerhub.extensions.delivery_reads import invocation_caller_field, invocation_marker_join, invocation_process_fields
 
     if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
                     "AND name IN ('records','bridge_deliveries','bridge_evidence')").fetchone()[0] != 3:
@@ -110,22 +178,42 @@ def _verified_response(
     if not isinstance(target, _Target):
         return None, target
     proof = linked_reply_proof_sql("d", "r")
+    verified = f"(d.acked=1 AND {proof}='complete')"
+    projection = (
+        ("SELECT 0 AS verified, " + _reply_diagnosis_fields(include_finding=False)
+         + invocation_caller_field("d.delivery_id") + " ")
+        if held_prompt else (
+            "SELECT r.record_id, "
+            + (f"CASE WHEN {verified} THEN r.body_json END AS body_json" if aliases else "r.body_json")
+            + ", r.stream_id, r.position, p.record_id AS prompt_id, d.delivery_id, "
+            "p.stream_id AS prompt_stream, p.position AS prompt_position, "
+            f"{verified} AS verified, "
+            + (_reply_diagnosis_fields(include_finding=True) if aliases else "")
+            + invocation_process_fields("d.delivery_id")
+        )
+    )
+    eligibility = _eligible_held_prompt_sql() if held_prompt else "" if aliases else f"AND d.acked=1 AND {proof}='complete' "
+    delivery_join = (
+        # Restrict the candidate before checking held eligibility or caller ownership.
+        # Unary + keeps the stream check while making it ineligible for index selection.
+        "d.delivery_id=(SELECT latest.delivery_id FROM bridge_deliveries latest "
+        "WHERE latest.record_id=p.record_id AND +latest.stream_id=p.stream_id "
+        "ORDER BY latest.seq DESC, latest.delivery_id DESC LIMIT 1) "
+        if held_prompt else "d.record_id=p.record_id AND d.stream_id=p.stream_id "
+    )
     row = conn.execute(
-        "SELECT r.record_id, r.body_json, r.stream_id, r.position, p.record_id AS prompt_id, d.delivery_id, "
-        "p.stream_id AS prompt_stream, p.position AS prompt_position, "
-        f"(d.acked=1 AND {proof}='complete') AS verified, "
-        + invocation_process_fields("d.delivery_id")
-        + "FROM records p JOIN bridge_deliveries d ON d.record_id=p.record_id AND d.stream_id=p.stream_id "
-        + ("LEFT " if aliases else "") + "JOIN records r ON r.record_id=d.response_record_id "
+        projection
+        + "FROM records p JOIN bridge_deliveries d ON " + delivery_join
+        + ("LEFT " if aliases or held_prompt else "") + "JOIN records r ON r.record_id=d.response_record_id "
         + invocation_marker_join("d.delivery_id")
         + "WHERE p.record_id=? AND p.kind='prompt' AND (? IS NULL OR r.record_id=?) AND (? IS NULL OR d.seq=?) "
         "AND json_extract(CASE WHEN json_valid(p.metadata_json) THEN p.metadata_json END,'$.workspace_generation')=? "
-        + ("" if aliases else f"AND d.acked=1 AND {proof}='complete' ")
+        + eligibility
         + "ORDER BY d.seq DESC, d.delivery_id DESC LIMIT 1",
         (target.prompt_id, target.reply_id, target.reply_id, target.delivery_seq, target.delivery_seq, generation),
     ).fetchone()
     # Only the prompt side of an unverified exchange is held; a claimed reply ID stays unknown.
-    if row is not None and not row["verified"] and not (aliases and target.reply_id is None):
+    if row is not None and not row["verified"] and not ((aliases or held_prompt) and target.reply_id is None):
         row = None
     return row, target.run_hold
 
@@ -230,6 +318,8 @@ def _read_verified(
                 conn, args.record_id, lineage, aliases=aliases,
                 lookup=lambda run_id: lookup_scoped_run(db, scope, run_id),
             ) if lineage else (None, None)
+            if row is None and not aliases and lineage:
+                row, _ = _verified_response(conn, args.record_id, lineage, aliases=False, held_prompt=True)
             if row is not None and caller_relation(reader, caller_facts(row["caller_detail"]) or {})[0] != MINE:
                 row = None
             if aliases and row is not None and row["verified"]:
@@ -249,6 +339,11 @@ def run_show(args: argparse.Namespace) -> int:
     code, row, _, _ = _read_verified(args, aliases=False)
     if row is None or isinstance(row, _RunHold):
         return code
+    if not row["verified"]:
+        issue, _ = reply_diagnosis(row["reply_issue"], legacy_unknown_events=bool(row["legacy_unknown_events"]))
+        print(json.dumps({"requested_record_id": args.record_id, "status": "held", "reason": "reply_incomplete",
+                          "reply_issue": issue, "response": None}))
+        return 3
     print(json.dumps({"requested_record_id": args.record_id, "response_record_id": row["record_id"],
                       "response": json.loads(row["body_json"]), "stream": row["stream_id"],
                       "response_position": row["position"]}))
@@ -281,11 +376,15 @@ def read_result(
     evidence = {"workspace_comparison": comparison} if comparison is not None else {}
     if not row["verified"]:
         locator = f"{row['prompt_stream']}@{row['prompt_position']}"
+        finding = {"absent": REPLY_TEXT_NOT_FOUND, "found": REPLY_TEXT_WITHHELD}.get(row["reply_text"], REPLY_TEXT_UNAVAILABLE)
+        issue, message = reply_diagnosis(row["reply_issue"], legacy_unknown_events=bool(row["legacy_unknown_events"]),
+                                         finding=finding)
         if args.json:
             print(json.dumps({"prompt_id": row["prompt_id"], "locator": locator, "status": "held",
-                              "verification": "unverified", **evidence}))
+                              "verification": "unverified", "reply_issue": issue, **evidence}))
         else:
             print(f"held unverified {one_line_cause(locator)}")
+            print(message)
             _print_workspace_comparison(comparison)
         return 3, None, None, {}
     return 0, row, meter, evidence
