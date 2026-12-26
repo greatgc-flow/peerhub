@@ -577,6 +577,7 @@ def worker_main() -> None:
         with (patch.object(psutil, "virtual_memory", return_value=SimpleNamespace(available=16 * 2**30, total=32 * 2**30)),
               patch.object(psutil, "cpu_percent", return_value=12.0), patch.object(os, "cpu_count", return_value=8),
               patch.object(platform, "node", return_value="synthetic-host"),
+              patch.object(monitor_system, "_load_nvml", side_effect=OSError, create=True),
               patch.object(monitor_system, "resolve_nvidia_smi", return_value=None),
               patch.object(shutil, "disk_usage", return_value=SimpleNamespace(total=512 * 2**30, used=20 * 2**30,
                                                                              free=492 * 2**30))):
