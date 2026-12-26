@@ -370,6 +370,8 @@ def test_bare_json_flags_proven_reply_without_body(cause, monkeypatch, capsys):
     assert main(["--db", "unused.db", "ask", "cx", "brief", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["class"] == "response_output_failed" and payload["cause"] == cause
+    if cause == "reply_missing":
+        assert payload["response_output_error"] == "The requested reply record is missing. Whether reply text was found is unavailable."
 
 
 def test_reply_file_replace_failure_preserves_previous_file(tmp_path, monkeypatch, capsys):

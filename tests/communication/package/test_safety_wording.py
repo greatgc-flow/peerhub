@@ -34,6 +34,7 @@ FOLLOWUP_INSPECT = ("predecessor_uncertain, frontier_unrelated, started_unreconc
 SAFETY_ROWS: tuple[tuple[str, str], ...] = (
     ("lesson caller-ownership", "Never share it or set it in a shell profile · For other and unknown asks, only observe and report them. Never cancel them or reuse their streams"),
     ("lesson monitor-states / unknown-event-types / invalid-arguments / api-peers", "does not re-execute / a replay without re-execution / retry only if no execution began / Once the attempt is settled, use a new stream and request ID"),
+    ("lesson monitor-states / unknown-event-types", "The replay shows only diagnostics / The replay shows only diagnostics for an incomplete reply"),
     ("lesson ag-recipe", "omit --writable to use agy's plan mode · Pass the trusted project root with -w · resume the turn once under the same grant · Use --writable for pyright and writing turns"),
     ("lesson ag-recipe", "after a confirmed read-only denial, retry with the content inlined on a new stream and request ID · For writable or uncertain asks, follow peerhub explain writes-and-uncertain first · inspect the old stream before creating a new independent task · Check for partial effects after an uncertain reply"),
     ("lesson ask-timeouts", "After losing the caller, check diag running in the same store · Inspect the workspace after an uncertain result"),

@@ -116,6 +116,7 @@ withheld.” when the stored payload contains nonblank reply text and omits the 
 - In `_receipt_bytes` and `_CORE_ROW_FIELDS`, keep the code with the prompt evidence reference and report-only
   action through the 1,000-byte fallback. The receipt carries `reply_issue`, `evidence_ref` and `next_action`,
   without the message or names. Point receipt readers to `peerhub monitor open PROMPT_ID` using `evidence_ref`.
+  Put this pointer in the `reply_incomplete` explain entry; the receipt gets no new field for it.
 - Add text and JSON guidance for `response_output_failed` (the requested output could not be delivered, including
   file writes) and `reply_incomplete` (the proof could not verify the reply). List the reasons and text findings
   in the latter. “Inspect with `peerhub result PROMPT_ID` or replay the original request with `--json` in the

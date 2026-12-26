@@ -74,6 +74,7 @@ class CaptureHarness:
         monkeypatch.setattr(cli_runtime, "BoundedProcess", CountedTurn)
         monkeypatch.setattr(self.target, "deliver", capture_terminal)
         monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: self.target)
+        monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
 
     def deliver(self) -> dict:
         record = SimpleNamespace(body="work", stream_id="s")
@@ -81,10 +82,11 @@ class CaptureHarness:
             pass
         return self.terminal
 
-    def ask(self, request_id: str, *, mode: str = "--json") -> CliCapture:
+    def ask(self, request_id: str, *, mode: str = "--json", extra: tuple[str, ...] = ()) -> CliCapture:
         rc = main([
             "--db", str(self.workspace / "core.db"), "ask", "cx", "work", "--writable",
-            "--workspace", str(self.workspace), "--stream", "s", "--request-id", request_id, mode,
+            "--workspace", str(self.workspace), "--stream", "s", "--request-id", request_id,
+            *([mode] if mode else []), *extra,
         ])
         output = self.capture.readouterr()
         return CliCapture(rc, output.out, output.err)
@@ -125,5 +127,76 @@ def test_replay_after_capture(tmp_path, monkeypatch, capsysbinary):
     assert original["response_record_id"]
     for result in (original, repeated):
         assert result["response"] == "OK" and result["reply_complete"] is True
+        assert "reply_issue" not in result
         assert result["response_record_id"] == original["response_record_id"]
     assert harness.provider_starts == 1
+
+
+@pytest.mark.parametrize(("prefix", "event", "issue", "names"), [
+    (b"", _item("final", "agent_message", text="OK", phase="commentary"), "commentary_only", []),
+    (b"wrapper\n", None, "non_json_output", []),
+    (b"Acc\xe8s refus\xe9\n", None, "non_json_output", []),
+    (b"\xef\xbb\xbf{}\n", None, "non_json_output", []),
+    (b'{"type":\n', None, "invalid_record", []),
+    (b"", _item("extra", "hook"), "unsupported_event", ["item:hook"]),
+    (b"", _item("extra", "agent_message", text="", phase="new_phase"), "unsupported_event", ["phase:new_phase"]),
+])
+@pytest.mark.parametrize("mode", ["", "--verbose", "--quiet", "--json", "--final-only", "--receipt-only"])
+def test_incomplete_capture_explains_fresh_and_same_id_replay(tmp_path, monkeypatch, capsysbinary, prefix, event, issue, names, mode):
+    thread, turn, final, completed = cx_records(0, 0)
+    middle = [_line(event)] if event else []
+    no_text = issue == "commentary_only"
+    harness = CaptureHarness(tmp_path, [prefix, thread, turn, *middle, *([] if no_text else [final]), completed],
+                             monkeypatch, capsysbinary)
+    finding = b"No reply text was found." if no_text else b"Reply text was found and withheld."
+    for result in (harness.ask("r", mode=mode), harness.ask("r", mode=mode)):
+        assert result.rc == 1 and b"\nOK\n" not in result.stdout and b'"OK"' not in result.stdout
+        if mode in ("--json", "--final-only"):
+            payload = json.loads(result.stdout)
+            assert payload["response"] is None and payload["response_output_cause"] == "reply_incomplete"
+            assert payload["reply_issue"] == issue
+            assert payload.get("unknown_event_types", []) == names
+            assert finding in payload["response_output_error"].encode()
+            assert payload.get("class", payload["status"]) == "response_output_failed"
+        elif mode == "--receipt-only":
+            row = json.loads(result.stdout)["rows"][0]
+            assert row["reply_issue"] == issue and row["evidence_ref"].startswith("rec-")
+            assert row["next_action"] == "resume_report_only"
+            assert not {"message", "unknown_event_types", "response_output_error"}.intersection(row)
+        else:
+            assert finding in result.stderr
+            assert all(name.encode() in result.stderr for name in names)
+            if mode != "--verbose":
+                assert f"reply_issue={issue}".encode() in result.stdout
+            if mode == "--quiet":
+                assert b"chars=0" in result.stdout
+    assert harness.provider_starts == 1
+
+
+def test_incomplete_capture_does_not_overwrite_response_file(tmp_path, monkeypatch, capsysbinary):
+    harness = CaptureHarness(tmp_path, [b"wrapper\n", *cx_records(0, 0)], monkeypatch, capsysbinary)
+    destination = tmp_path / "reply.txt"
+    destination.write_bytes(b"previous")
+    for _ in range(2):
+        result = harness.ask("r", mode="--json", extra=("--response-out", str(destination)))
+        assert result.rc == 1 and destination.read_bytes() == b"previous"
+        assert json.loads(result.stdout)["reply_issue"] == "non_json_output"
+    assert harness.provider_starts == 1
+
+
+def test_incomplete_receipt_preserves_diagnosis_in_size_fallback():
+    from peerhub.cli.ask_receipts import _receipt_bytes
+
+    prompt = "rec-123456abcdef"
+    result = dict(
+        status="delivered", certainty="TERMINAL", record_id=prompt, requested_record_id=prompt, reply_complete=False,
+        stream_id="s" * 2000, answering_model="m" * 2000, next_action="resume_report_only",
+        reply_issue="open_reply_item", response_output_cause="reply_incomplete",
+        response_output_error="A reply item started and did not complete.", unknown_event_types=["future.event"],
+    )
+    encoded = _receipt_bytes(SimpleNamespace(task_class="review", expect_paths=[]), result)
+    assert len(encoded) <= 1000
+    row = json.loads(encoded)["rows"][0]
+    assert row["reply_issue"] == "open_reply_item"
+    assert row["evidence_ref"] == prompt and row["next_action"] == "resume_report_only"
+    assert "message" not in row and "unknown_event_types" not in row

@@ -1535,6 +1535,105 @@ def test_cx_tool_record_without_spec_fact_is_a_gap():
     _check_cx_gap(1_000_000, _cx_item(_CX_TOOL), True, spec=False)
 
 
+@pytest.mark.parametrize(("prefix", "issue", "names"), [
+    (b"wrapper\n", "non_json_output", []),
+    (b"Acc\xe8s refus\xe9\n", "non_json_output", []),
+    (b"\xef\xbb\xbf{}\n", "non_json_output", []),
+    (b'{"type":"item.completed","item":{"type":"reasoning","text":"\xff"}}\n', "invalid_record", []),
+    (b'{"type":\n', "invalid_record", []),
+    (b'{"type":"reason","type":"turn.started"}\n', "invalid_record", []),
+    (b'{"type":"future.event"}\n', "unsupported_event", ["future.event"]),
+    (b'{"type":"item.completed","item":{"type":"hook"}}\n', "unsupported_event", ["item:hook"]),
+    (b'{"type":"item.completed","item":{"type":"agent_message","phase":"future\\u001b","id":5}}\n',
+     "unsupported_event", ["phase:future?"]),
+    (b'{"type":"item.completed","item":{"type":"agent_message","phase":5}}\n',
+     "unsupported_event", ["phase:non-string"]),
+    (b'{"type":"item.completed","item":{}}\n', "invalid_reply_item", []),
+    (b'{"type":"item.completed","item":{"type":"agent_message","id":5}}\n', "invalid_reply_item", []),
+    (b'{"type":"item.started","item":{"type":"agent_message"}}\n', "invalid_reply_item", []),
+    (b'{"type":"item.completed","item":{"type":"agent_message","text":5}}\n', "invalid_reply_item", []),
+    (b'{"type":"item.started","item":{"type":"agent_message","id":"a","phase":"commentary"}}\n'
+     b'{"type":"item.completed","item":{"type":"agent_message","id":"a","phase":"final"}}\n',
+     "invalid_reply_item", []),
+    (b'{"type":"item.completed","item":{"type":"agent_message","id":"a","phase":"commentary","text":""}}\n'
+     b'{"type":"item.completed","item":{"type":"agent_message","id":"a","phase":"commentary","text":"x"}}\n',
+     "invalid_reply_item", []),
+    (b'{"type":"item.completed","item":{"type":"agent_message","id":"a","text":""}}\n'
+     b'{"type":"item.started","item":{"type":"agent_message","id":"a"}}\n',
+     "invalid_reply_item", []),
+    (b'{"type":"item.started","item":{"type":"agent_message","id":"a"}}\n', "open_reply_item", []),
+    (b'wrapper\n{"type":"future.event"}\n{"type":"turn.started"}\n', "turn_unattributed", ["future.event"]),
+    (b'wrapper\n{"type":"future.event"}\n{"type":\n', "unsupported_event", ["future.event"]),
+    (b'wrapper\n{"type":\n', "invalid_record", []),
+])
+def test_cx_reply_issue_matches_loss_in_full_and_chunked_parsing(prefix, issue, names):
+    from peerhub.extensions.adapters.event_parser import parse_provider_events
+    from peerhub.extensions.adapters.registry import CX_SPEC
+
+    raw = (b'{"type":"turn.started"}\n' + prefix
+           + b'{"type":"item.completed","item":{"type":"agent_message","phase":"final","text":"OK"}}\n'
+           b'{"type":"turn.completed"}\n')
+    full = parse_provider_events(CX_SPEC, raw)
+    chunked = IncrementalEventParser("cx", spec=CX_SPEC)
+    for offset in range(0, len(raw), 11):
+        chunked.feed(raw[offset:offset + 11])
+    assert chunked.reply_issue is None
+    chunked.close()
+    for parser in (full, chunked):
+        assert parser.answer_loss and parser.parse() == "OK"
+        assert parser.unknown_event_types == names
+        assert parser.reply_issue == issue
+
+
+@pytest.mark.parametrize(("case", "issue"), [
+    ("closed", "invalid_record"),
+    ("oversized", "capture_gap"),
+    ("eviction", "capture_gap"),
+    ("open_limit", "capture_gap"),
+    ("retired_limit", "capture_gap"),
+    ("retired_id", "invalid_reply_item"),
+    ("commentary", "commentary_only"),
+])
+def test_cx_reply_issue_for_capture_and_item_lifecycle(monkeypatch, case, issue):
+    from peerhub.extensions.adapters import event_parser
+    from peerhub.extensions.adapters.registry import CX_SPEC
+
+    monkeypatch.setattr(event_parser, "MAX_OPEN_REPLY_ITEMS", 2)
+    monkeypatch.setattr(event_parser, "MAX_RETIRED_REPLY_ITEMS", 1)
+    parser = IncrementalEventParser("cx", max_bytes=4, spec=CX_SPEC)
+
+    def item(item_id, phase="commentary", text="", action="completed"):
+        parser.feed(json.dumps(dict(type=f"item.{action}", item=dict(
+            id=item_id, type="agent_message", phase=phase, text=text))).encode() + b"\n")
+
+    parser.feed(b'{"type":"turn.started"}\n')
+    if case == "oversized":
+        parser.feed(b'{"type":"future","padding":"' + b"x" * MAX_EVENT_BYTES + b'"}\n')
+    if case == "eviction":
+        item("first", "final", "a")
+        item("middle", "final", "xx")
+    if case == "open_limit":
+        item("first", "final", action="started")
+        item("second", "final", action="started")
+    if case in ("retired_limit", "retired_id"):
+        item("first")
+        item("second")
+    if case == "retired_limit":
+        item("third")
+    item("final", "commentary" if case == "commentary" else "final", "OK")
+    if case == "retired_id":
+        item("first")
+    parser.feed(b'{"type":"turn.completed"}\n')
+    parser.close()
+    if case == "closed":
+        parser.feed(b"\n")
+        parser.close()
+    expected_text = {"commentary": "", "open_limit": "", "retired_limit": "", "eviction": "a\nOK"}
+    assert parser.parse() == expected_text.get(case, "OK")
+    assert parser.answer_loss
+    assert parser.reply_issue == issue
+
+
 def _check_cx_gap(chunk_size: int, gap: str, loss: bool, *, spec: bool = True) -> None:
     from peerhub.extensions.adapters.registry import CX_SPEC
     parser = IncrementalEventParser("cx", spec=CX_SPEC if spec else None)
@@ -1547,6 +1646,8 @@ def _check_cx_gap(chunk_size: int, gap: str, loss: bool, *, spec: bool = True) -
     parser.close()
     assert parser.parse() == "first\nlast"
     assert parser.answer_loss is loss
+    if not loss:
+        assert parser.reply_issue is None
     # Only an unclassified record hides the session a resumed ask must confirm.
     assert parser.parse_session_id() == (None if loss and parser.oversized_count else "t")
 

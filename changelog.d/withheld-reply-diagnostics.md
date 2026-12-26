@@ -1,0 +1,1 @@
+- Incomplete asks now explain why PeerHub withheld the reply and whether reply text was found. Fresh asks and same-request replays show the same stored diagnosis, and receipts keep its code and prompt reference.

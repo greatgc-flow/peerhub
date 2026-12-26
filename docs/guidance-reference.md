@@ -106,7 +106,9 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 | `quota_exhausted` | 1 | The provider reported that the ask's quota or credits were exhausted. | `peerhub diag quota` (Check recorded quota and resets. For API peers, check credits and spending limits in the provider account.) | Wait for quota or credits to become available before retrying against the same limit. |
 | `read_dir_refused` | 1 or 2 (context-dependent) | An ask with --read-dir DIR was refused before a peer started. Reasons: unsupported_peer (only cc, on Windows), not_writable (a read-only ask uses --add-dir), path (not an existing, readable folder in the plain form below), overlap (DIR contains or lies in the workspace, an --add-dir folder, or a temp, store or settings folder), version (a Claude Code version below 2.1.357, including prereleases of 2.1.357, or an unknown version; found at delivery only). | `peerhub ask cc --writable --read-dir DIR --dry-run --query-file BRIEF.md` (Fix what the message names, then check the options without starting anything; the Claude Code version is checked at delivery) | Do not switch to --add-dir under --writable to get past a refusal: it also opens DIR to edits. |
 | `read_only_workspace_contains_store` | 2 | A read-only ask was refused because its workspace contains the active PeerHub store. | `peerhub --db OUTSIDE_STORE ask PEER_ID -w WORKSPACE --query-file BRIEF.md` (Select a store outside the workspace with global --db / PEERHUB_DB) | Do not run a read-only ask with the active store inside its workspace. |
+| `reply_incomplete` | 1 | PeerHub could not verify the completeness of the reply and withheld it. | `peerhub result PROMPT_ID` (Inspect with peerhub result PROMPT_ID or replay the original request with --json in the original scope. Neither returns the withheld text.) | Use replay for diagnostics. The withheld reply remains unavailable. |
 | `request_rejected` | 2 | An ask to an API peer (ca, oa, ga) was refused before anything was stored or sent. | `peerhub explain PROFILE` (Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask) | Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery. |
+| `response_output_failed` | 1 | PeerHub could not deliver the requested output. | `peerhub explain reply_incomplete` (Read the reply proof diagnostics for cause=reply_incomplete) | Check the cause before sending another ask. |
 | `review_sha_unverified` | 2 | A scoring review lacks a Reviewed-SHA line that matches the expected head. | `peerhub review summary --expect-sha SHA PATH` (Verify a saved review against the current PR head) | Reusing a prior review after the PR head changes. |
 | `run_ack_rejected` | 2 | The run inbox acknowledgement was rejected. | `peerhub run inbox --json` (Read the inbox and use a cursor from a row you have processed.) | Use only cursors from settled inbox rows. |
 | `run_await_rejected` | 2 | The run completion wait was rejected. | `peerhub run inbox --json` (Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this scope, or omit --after.) | Avoid reusing cursors from another caller or store generation. |
@@ -762,6 +764,17 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 - **Avoid**: Do not run a read-only ask with the active store inside its workspace.
 - **Documentation**: [docs/config-hierarchy.md#store](config-hierarchy.md#store)
 
+#### `reply_incomplete`
+
+- **Exit Code**: 1
+- **Meaning**: PeerHub could not verify the completeness of the reply and withheld it.
+- **Why**: The reply_issue codes identify the proof gap. turn_unattributed. The events could not be assigned to one completed turn. capture_gap. A capture limit prevented PeerHub from verifying the whole reply. unsupported_event. The stream used an unsupported event, item or phase. invalid_record. The stream contained a damaged JSON event. non_json_output. Provider stdout contained a line outside the JSON event stream. invalid_reply_item. A reply item had missing, invalid or conflicting fields. open_reply_item. A reply item started and did not complete. commentary_only. The stream contained commentary or analysis without a final reply. detail_unavailable. No complete reply was verified. The specific cause is unavailable. The stored text finding is one of these sentences. No reply text was found. Reply text was found and withheld. Whether reply text was found is unavailable.
+- **Safe Recovery Actions**:
+  1. `peerhub result PROMPT_ID`: Inspect with peerhub result PROMPT_ID or replay the original request with --json in the original scope. Neither returns the withheld text. (Prerequisites: For non_json_output, fix the stdout wrapper before asking again. For unsupported_event, check the provider CLI version first.)
+  2. `peerhub monitor open PROMPT_ID`: Use evidence_ref as PROMPT_ID to inspect the retained prompt and recorded unknown names (Prerequisites: To ask about prior work, send a report-only prompt as a new turn on the retained stream with its own new request ID.)
+- **Avoid**: Use replay for diagnostics. The withheld reply remains unavailable.
+- **Documentation**: [docs/commands.md](commands.md)
+
 #### `request_rejected`
 
 - **Exit Code**: 2
@@ -771,6 +784,16 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
   1. `peerhub explain PROFILE`: Correct the command named in the message: a ca/oa/ga profile or a valid --model, no --effort, no --writable, a new stream for a new ask (Prerequisites: PROFILE is ca.standard, ca.effort, ca.deepthink, oa.standard, oa.effort, oa.deepthink, ga.standard or ga.effort.)
 - **Avoid**: Do not retry the same command unchanged; nothing was sent, so no provider work needs recovery.
 - **Documentation**: [docs/adapters/README.md](adapters/README.md)
+
+#### `response_output_failed`
+
+- **Exit Code**: 1
+- **Meaning**: PeerHub could not deliver the requested output.
+- **Why**: The requested output needs a verified reply for the requested record and, for file output, a writable destination.
+- **Safe Recovery Actions**:
+  1. `peerhub explain reply_incomplete`: Read the reply proof diagnostics for cause=reply_incomplete (Prerequisites: For a file-write failure with a verified reply, replay with the same request ID and a writable destination.)
+- **Avoid**: Check the cause before sending another ask.
+- **Documentation**: [docs/commands.md](commands.md)
 
 #### `review_sha_unverified`
 
