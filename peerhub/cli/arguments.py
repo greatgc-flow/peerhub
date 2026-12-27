@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import re
+import sys
 from typing import Any, NoReturn, TYPE_CHECKING, cast
 
 from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
@@ -61,6 +63,13 @@ class ArgumentParser(argparse.ArgumentParser):
         while deepest._chosen is not None:
             deepest = deepest._chosen
         error_line("invalid_arguments", message, hint or f"{deepest.prog} --help")
+        if re.fullmatch(r"argument -\S+: expected one argument", message):
+            explanation = "Your shell may have dropped an empty value."
+            if deepest.prog.endswith(" ask"):
+                explanation += " Nothing was sent."
+            print(explanation, file=sys.stderr)
+        elif deepest.prog.endswith(" ask") and message == "argument --stream must not be blank":
+            print("Omit --stream to use the default stream.", file=sys.stderr)
         exc = SystemExit(INVALID_ARGUMENTS_EXIT)
         setattr(exc, "argument_error", message)
         setattr(exc, "argument_hint", hint)

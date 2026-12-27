@@ -101,6 +101,182 @@ def test_failed_api_ask_workspace_advice_control(monkeypatch, capsys):
     assert "workspace" not in json.loads(output.out)["rows"][0]
 
 
+def test_missing_stream_value_adds_standalone_explanation(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["ask", "cx", "--stream", "--dry-run", "brief"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert output.out == ""
+    assert output.err.splitlines() == [
+        "[invalid_arguments] argument --stream: expected one argument; next: peerhub ask --help",
+        "Your shell may have dropped an empty value. Nothing was sent.",
+    ]
+    assert all(len(line) <= 100 for line in output.err.splitlines())
+
+
+@pytest.mark.parametrize("option", ["-w", "--workspace", "--query-file"])
+def test_missing_value_of_an_option_with_aliases_is_explained(capsys, option):
+    with pytest.raises(SystemExit):
+        main(["ask", "cx", option])
+    assert capsys.readouterr().err.splitlines()[-1] == "Your shell may have dropped an empty value. Nothing was sent."
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_stream_is_validation_error_before_dispatch(tmp_path, monkeypatch, capsys, value):
+    called = False
+
+    def dispatch(*args, **kwargs):
+        nonlocal called
+        called = True
+        return _failed_writable_result()
+
+    monkeypatch.setattr(ask_module, "ask", dispatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", str(tmp_path / "core.db"), "ask", "cx", "brief", "--stream", value])
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert output.err.splitlines() == [
+        "[invalid_arguments] argument --stream must not be blank; next: peerhub ask --help",
+        "Omit --stream to use the default stream.",
+    ]
+    assert not called
+
+
+@pytest.mark.parametrize(("tail", "expected_stream", "expected_prompt"), [
+    (["--stream", "alpha", "beta"], "alpha", "beta"),
+    (["--stream=alpha", "beta"], "alpha", "beta"),
+    (["beta"], None, "beta"),
+])
+def test_valid_stream_shapes_reach_dispatch(monkeypatch, capsys, tail, expected_stream, expected_prompt):
+    calls = []
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: (calls.append((args, kwargs)) or
+                                                                   _failed_writable_result()))
+    assert main(["--db", "unused.db", "ask", "cx", *tail]) == 1
+    capsys.readouterr()
+    assert len(calls) == 1
+    assert calls[0][0][2] == expected_prompt
+    assert calls[0][1]["stream_id"] == expected_stream
+    from peerhub.extensions.ask import default_stream
+    if expected_stream is None:
+        assert default_stream("cx", None, stateless=False) == "peer:cx:chat"
+
+
+def test_one_token_after_stream_is_still_missing_prompt(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: calls.append((args, kwargs)))
+    with pytest.raises(SystemExit) as exc:
+        main(["--db", "unused.db", "ask", "cx", "--stream", "alpha"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert "ask requires exactly one of prompt or --query-file or --prompt-file" in output.err
+    assert "Your shell may have dropped an empty value." not in output.err
+    assert not calls
+
+
+def test_missing_session_json_keeps_selector_guidance(capsys):
+    assert main(["ask", "cx", "--session", "--json", "brief"]) == 2
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert payload["error"]["code"] == "invalid_arguments"
+    assert payload["guidance"]["code"] == "ask_selector_error"
+    assert output.err.splitlines() == [
+        "[invalid_arguments] argument --session: expected one argument; next: peerhub ask --help",
+        "Your shell may have dropped an empty value. Nothing was sent.",
+    ]
+
+
+def test_missing_non_ask_value_explanation_is_general(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["peer", "get", "--peer"])
+    output = capsys.readouterr()
+    assert exc.value.code == 2
+    assert output.err.splitlines()[-1] == "Your shell may have dropped an empty value."
+    assert "Nothing was sent." not in output.err
+
+
+def test_blank_stream_json_uses_validation_envelope(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: calls.append((args, kwargs)))
+    assert main(["--db", str(tmp_path / "core.db"), "ask", "cx", "brief", "--stream=", "--json"]) == 2
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert payload["error"]["code"] == "invalid_arguments"
+    assert payload["error"]["message"] == "argument --stream must not be blank"
+    assert payload["guidance"]["code"] == "invalid_arguments"
+    assert output.err.splitlines()[-1] == "Omit --stream to use the default stream."
+    assert not calls
+
+
+@pytest.mark.parametrize("flags", [[], ["--verbose"]])
+def test_worker_exit_hint_adds_human_only_recovery_lines(monkeypatch, capsys, flags):
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV[:3], "cc", "brief", *flags]) == 1
+    output = capsys.readouterr()
+    assert "Check whether the old ask is still running in the same store with peerhub diag running." in output.err
+    assert "Use a new stream only for genuinely separate work after the old ask stops." in output.err
+    assert all(len(line) <= 100 for line in output.err.splitlines() if line.startswith((
+        "Check whether the old ask", "Use a new stream")))
+    assert "Do not retry this stream." in output.err
+
+
+def test_worker_exit_hint_is_absent_from_json_and_receipt(monkeypatch, capsys):
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert "Do not retry this stream." in payload["error"]["next"]
+    assert "new stream only" not in payload["error"]["next"]
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--receipt-only"]) == 1
+    receipt = json.loads(capsys.readouterr().out)["rows"][0]
+    assert receipt["next"] == payload["error"]["next"][:200]
+
+
+@pytest.mark.parametrize("flags", [["--quiet"], ["--receipt-only"], ["--final-only"]])
+def test_worker_exit_hint_is_absent_from_other_output_modes(monkeypatch, capsys, flags):
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, *flags]) == 1
+    output = capsys.readouterr()
+    assert "Check whether the old ask is still running" not in output.err
+    assert "Use a new stream only" not in output.err
+
+
+def test_worker_exit_hint_is_absent_with_response_out(tmp_path, monkeypatch, capsys):
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--response-out", str(tmp_path / "reply.txt")]) == 1
+    output = capsys.readouterr()
+    assert "Check whether the old ask is still running" not in output.err
+    assert "Use a new stream only" not in output.err
+
+
+def test_held_claim_has_no_new_stream_invitation(monkeypatch, capsys):
+    result = _failed_writable_result(status="blocked_uncertain", reason="ask_claim_held")
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--verbose"]) == 1
+    output = capsys.readouterr()
+    assert "Use a new stream only" not in output.err
+
+
+def test_worker_exit_quota_override_precedes_human_hint(monkeypatch, capsys):
+    result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
+                                     error={"code": "worker_exit_error", "message": "worker exited; usage limit"},
+                                     provider_limit={"reason": "usage_limit", "reset_time": "later"})
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    assert main([*ARGV, "--verbose"]) == 1
+    output = capsys.readouterr()
+    assert "Check provider quota before new work." in output.err
+    assert "Check whether the old ask is still running" not in output.err
+
+
 SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outside the scan)"
 
 

@@ -147,6 +147,8 @@ def validate_ask_args(args: argparse.Namespace, parser: argparse.ArgumentParser)
     from peerhub.extensions.runtime_contract import InvalidWebGrant
 
     InvalidWebGrant.check_mode(web=args.web, writable=args.writable)
+    if args.stream_id is not None and not args.stream_id.strip():
+        parser.error("argument --stream must not be blank")
     validate_downstream_options(args.downstream_of, args.stream_id, args.request_id, fresh=args.fresh, session=args.session)
     normalize_session_selector(fresh=args.fresh, session=args.session)
     if getattr(args, "capabilities", False):
@@ -1417,6 +1419,10 @@ def run_ask(args: argparse.Namespace) -> int:
             detail = (f"{detail}; provider reported {limit['reason']}" + (f" (reset: {limit['reset_time']})" if limit.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
+        if (text_output or summary) and not limit and result.get("reason") == "worker_exit_error":
+            print("Check whether the old ask is still running in the same store with peerhub diag running.",
+                  file=sys.stderr)
+            print("Use a new stream only for genuinely separate work after the old ask stops.", file=sys.stderr)
     elif advice and incomplete:
         print(f"next: {action_hint}", file=sys.stderr)
     session = result.get("session")
