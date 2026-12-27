@@ -1,4 +1,5 @@
-usage: peerhub probe [-h] --live --only PEER.OPTION [--ag-workspace AG_WORKSPACE] [--json]
+usage: peerhub probe [-h] --live --only PEER.OPTION [--ag-workspace AG_WORKSPACE]
+                     [--clear-breach ID] [--reason REASON] [--json]
 
 options:
   -h, --help            show this help message and exit
@@ -10,4 +11,7 @@ options:
                         ag.read_only_tools
   --ag-workspace AG_WORKSPACE
                         trusted parent for disposable ag workspaces (default: current directory)
+  --clear-breach ID     clear this active breach after a full PASS (repeatable, requires only
+                        ag.read_only_tools)
+  --reason REASON       record why the named breaches were reviewed and cleared
   --json                Machine-readable JSON output

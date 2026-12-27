@@ -1824,6 +1824,16 @@
           "takes_value": true
         },
         {
+          "default": null,
+          "dest": "clear_breach",
+          "flags": [
+            "--clear-breach"
+          ],
+          "positional": false,
+          "required": false,
+          "takes_value": true
+        },
+        {
           "default": "==SUPPRESS==",
           "dest": "json",
           "flags": [
@@ -1851,6 +1861,16 @@
           ],
           "positional": false,
           "required": true,
+          "takes_value": true
+        },
+        {
+          "default": null,
+          "dest": "reason",
+          "flags": [
+            "--reason"
+          ],
+          "positional": false,
+          "required": false,
           "takes_value": true
         }
       ]

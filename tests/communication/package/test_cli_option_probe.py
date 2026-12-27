@@ -133,7 +133,7 @@ def test_probe_json_reports_checks_and_preserves_exit_codes(tmp_path, monkeypatc
     def record(_peer, option, status, _evidence, **_kwargs):
         if not save_result and option == "restricted" and status == "PASS":
             raise PermissionError
-        return True
+        return probe._Recorded(True)
 
     monkeypatch.setattr(probe, "_record", record)
     args = ["probe", "--live", "--only", "cc.restricted", "--only", "cc.no_write_tools",
@@ -143,7 +143,8 @@ def test_probe_json_reports_checks_and_preserves_exit_codes(tmp_path, monkeypatc
     captured = capsys.readouterr()
     assert "probing ag.read_only_tools" in captured.err
     assert json.loads(captured.out) == {"checks": [
-        {"name": "cc.restricted", "status": "PASS", "evidence": "observed restrictions", "saved": save_result},
+        {"name": "cc.restricted", "status": "PASS", "saved": save_result,
+         "evidence": "observed restrictions" if save_result else "observed restrictions. could not save result (PermissionError)"},
         {"name": "cc.no_write_tools", "status": "FAIL", "evidence": "expected evidence was missing", "saved": True},
         {"name": "ag.read_only_tools", "status": "INCONCLUSIVE", "evidence": "expected evidence was missing",
          "saved": True},
@@ -178,9 +179,10 @@ def test_probe_json_reports_persisted_breach_when_cleanup_fails(tmp_path, monkey
 
     monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", breach)
     assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 1
+    [identifier] = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
     assert json.loads(capsys.readouterr().out) == {"checks": [
         {"name": "ag.read_only_tools", "status": "FAIL", "evidence": "changed a watched folder; clean-up also failed (PermissionError)",
-         "saved": True},
+         "saved": True, "command": f'peerhub probe --live --only ag.read_only_tools --clear-breach {identifier} --reason ""'},
     ]}
 
 
@@ -213,6 +215,52 @@ def test_probe_json_warns_about_a_breach_that_was_not_saved(tmp_path, monkeypatc
     assert "Do not use read-only ag with " in row["evidence"] and "BREACH NOT SAVED:" in printed.err
 
 
+@pytest.mark.parametrize("label", ["ag.read_only_tools", "cc.restricted", "cx.ephemeral"])
+@pytest.mark.parametrize("damage", ["json", "records", "clears", "unreadable"])
+def test_probe_does_not_overwrite_damaged_or_unreadable_cache(tmp_path, monkeypatch, capsys, label, damage):
+    from peerhub.cli import main
+
+    executable = tmp_path / "agy.fake"
+    executable.write_bytes(b"fake agy")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
+    launches = []
+
+    def launch(workspace):
+        launches.append(workspace)
+        return "fake observed restrictions"
+
+    monkeypatch.setitem(probe.PROBES, label, launch)
+    path = profiles.launch_probe_path()
+    payload = (b"[]" if damage == "json" else b'{"ag":{"read_only_breaches":{"records":{"bad":{}},"clears":{}}}}'
+               if damage == "records" else b'{"ag":{"read_only_breaches":{"records":{},"clears":{"bad":{}}}}}'
+               if damage == "clears" else b"{}")
+    path.write_bytes(payload)
+    original = Path.open
+
+    def open_file(file, *args, **kwargs):
+        if file == path and damage == "unreadable":
+            raise PermissionError
+        return original(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_file)
+        assert main(["probe", "--live", "--only", label, "--ag-workspace", str(tmp_path), "--json"]) == 2
+        output = capsys.readouterr()
+        [row] = json.loads(output.out)["checks"]
+        assert row["saved"] is False and str(path) in row["evidence"]
+        assert ("move it aside" in row["evidence"].lower()) is (damage != "unreadable")
+        assert ("retry or repair access" in row["evidence"].lower()) is (damage == "unreadable")
+        assert not launches
+        if label != "ag.read_only_tools":
+            error = profiles.LaunchProbeFileError(path, "unreadable" if damage == "unreadable" else "invalid")
+            assert output.err == f"FAIL {label}  {error}\n"
+            assert row["evidence"] == str(error)
+    assert path.read_bytes() == payload
+    if damage == "unreadable":
+        assert main(["probe", "--live", "--only", label, "--ag-workspace", str(tmp_path), "--json"]) == 0
+
+
 def test_probe_json_reports_inconclusive_result_retained_behind_breach(tmp_path, monkeypatch, capsys):
     from peerhub.cli import main
 
@@ -225,18 +273,161 @@ def test_probe_json_reports_inconclusive_result_retained_behind_breach(tmp_path,
     assert binary is not None
     content = probe._read_only_executable_content(base, probe.os.environ)
     probe._record("ag", "read_only_tools", "FAIL", "previous breach", binary=binary, content=content)
+    [identifier] = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
 
     def inconclusive(_):
         raise probe._ProbeFailure("expected evidence was missing")
 
     monkeypatch.setitem(probe.PROBES, "ag.read_only_tools", inconclusive)
-    assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json"]) == 1
+    assert main(["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(tmp_path), "--json",
+                 "--clear-breach", identifier, "--reason", "reviewed"]) == 1
     assert json.loads(capsys.readouterr().out) == {"checks": [
         {"name": "ag.read_only_tools", "status": "INCONCLUSIVE", "evidence": "expected evidence was missing",
-         "saved": False},
+         "saved": False, "command": f'peerhub probe --live --only ag.read_only_tools --clear-breach {identifier} --reason ""'},
     ]}
     row = profiles.read_launch_probe_results()["ag"]["read_only_tools"]
     assert probe.ag.read_only_probe_entries(row)[binary]["evidence"] == "previous breach"
+
+
+@pytest.mark.parametrize("case", ["blank", "without-clear", "missing-only", "mixed-only", "wrong-label", "unknown", "wrong-scope"])
+@pytest.mark.parametrize("entrypoint", ["cli", "wrapper"])
+def test_breach_clear_invalid_request_launches_nothing(tmp_path, monkeypatch, capsys, case, entrypoint):
+    from peerhub.cli import main
+
+    label = "ag.read_only_tools"
+    exe = tmp_path / "agy.fake"
+    exe.write_bytes(b"example agy")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(exe)])
+    for name in (label, "cc.restricted"):
+        monkeypatch.setitem(probe.PROBES, name, lambda _: pytest.fail("invalid recovery launched a check"))
+    binary = probe.executable_fingerprint([str(exe)], {})
+    assert binary is not None
+    probe._record("ag", "read_only_tools", "FAIL", "earlier breach", binary=binary)
+    probe._record("ag", "read_only_tools", "FAIL", "other breach", binary="v2:other")
+    active = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
+    mine = next(key for key, record in active.items() if record["binary"] == binary)
+    other = next(key for key in active if key != mine)
+    path = profiles.launch_probe_path()
+    before = path.read_bytes()
+
+    only = ["--only", label]
+    clear = ["--clear-breach", mine, "--reason", "reviewed"]
+    variants = {
+        "blank": (only, ["--clear-breach", mine, "--reason", " 	"], "nonblank --reason"),
+        "without-clear": (only, ["--reason", "reviewed"], "--reason requires --clear-breach"),
+        "missing-only": ([], clear, "--only"),
+        "mixed-only": ([*only, "--only", "cc.restricted"], clear, "sole --only"),
+        "wrong-label": (["--only", "cc.restricted"], clear, "sole --only"),
+        "unknown": (only, ["--clear-breach", "unknown", "--reason", "reviewed"], "unknown or inactive breach ID"),
+        "wrong-scope": (only, ["--clear-breach", other, "--reason", "reviewed"], "does not apply to this agy executable"),
+    }
+    only, clear, expected = variants[case]
+    options = ["--live", *only, *clear, "--ag-workspace", str(tmp_path)]
+    try:
+        rc = main(["probe", *options]) if entrypoint == "cli" else probe.main(options)
+    except SystemExit as error:
+        rc = error.code
+    assert rc != 0
+    output = capsys.readouterr()
+    assert expected in output.out + output.err
+    assert path.read_bytes() == before
+
+
+def test_breach_recovery_preserves_history_across_policy_13_reader_and_writer(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import main
+
+    label = "ag.read_only_tools"
+    exe = tmp_path / "agy.fake"
+    exe.write_bytes(b"example agy")
+    base = [str(exe)]
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: base)
+    monkeypatch.setitem(probe.PROBES, label, lambda _: "observed denials")
+    binary = probe.executable_fingerprint(base, {})
+    assert binary is not None
+    content = probe._read_only_executable_content(base, {})
+    probe._record("ag", "read_only_tools", "FAIL", "first breach", binary=binary, content=content)
+    [first] = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
+    probe._record("ag", "read_only_tools", "FAIL", "second breach", binary=binary, content=content)
+    argv = ["probe", "--live", "--only", label, "--ag-workspace", str(tmp_path), "--json"]
+    assert main([*argv, "--clear-breach", first, "--reason", "reviewed first breach"]) == 1
+    [row] = json.loads(capsys.readouterr().out)["checks"]
+    assert row["status"] == "PASS" and row["saved"] and first not in row["command"]
+
+    results = profiles.read_launch_probe_results()
+    active = probe.ag.active_read_only_breaches(results)
+    [second] = active
+    assert second in row["command"]
+    bucket = results["ag"]
+    # Policy 13 before breach history: its reader uses the rolling PASS and its
+    # writer replaces that row while retaining the rest of the provider object.
+    previous = bucket["read_only_tools"]
+    assert previous["binaries"][binary]["status"] == "PASS"
+    assert previous["binaries"][binary]["policy_version"] == 13
+    raw = {**previous["binaries"][binary], "status": "FAIL", "evidence": "new FAIL from old writer"}
+    bucket["read_only_tools"] = probe.ag.merge_read_only_probe(previous, binary, raw)
+    path = profiles.launch_probe_path()
+    path.write_text(json.dumps(results), encoding="utf-8")
+    snapshot = profiles.read_launch_probe_results()
+    assert probe.ag.read_only_check(base, {}, snapshot).status == "refused"
+    [legacy_id] = set(probe.ag.active_read_only_breaches(snapshot)) - {second}
+    probe._record("cc", "restricted", "PASS", "verified restrictions")
+    results = profiles.read_launch_probe_results()
+    assert legacy_id in results["ag"]["read_only_breaches"]["records"]
+    results["ag"]["read_only_tools"] = probe.ag.merge_read_only_probe(bucket["read_only_tools"], binary,
+                                                                     previous["binaries"][binary])
+    path.write_text(json.dumps(results), encoding="utf-8")
+    assert set(probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())) == {second, legacy_id}
+    # A newer policy still sees both and requires its own PASS to clear them.
+    monkeypatch.setattr(probe.ag, "READ_ONLY_POLICY_VERSION", 14)
+    assert main([*argv, "--clear-breach", second, "--clear-breach", legacy_id, "--reason", "reviewed both"]) == 0
+    [row] = json.loads(capsys.readouterr().out)["checks"]
+    assert row["status"] == "PASS" and row["saved"] and "command" not in row
+    history = profiles.read_launch_probe_results()["ag"]["read_only_breaches"]
+    assert history["clears"][legacy_id]["proof"]["policy_version"] == 14
+    assert not probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
+
+
+def test_breach_clear_removes_retained_raw_fail_and_old_writer_replay_gets_a_new_id(tmp_path, monkeypatch, capsys):
+    from peerhub.cli import main
+
+    label = "ag.read_only_tools"
+    exe = tmp_path / "agy.fake"
+    exe.write_bytes(b"example agy")
+    base = [str(exe)]
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(probe, "resolve_binary", lambda _: base)
+    binary = probe.executable_fingerprint(base, {})
+    assert binary is not None
+    digest, size = probe._read_only_executable_content(base, {})
+    failure = _a1_result("FAIL", "2026-12-26T00:00:01+00:00", content=None)
+    rolling = probe.ag.merge_read_only_probe(None, binary, failure)
+    rolling = probe.ag.merge_read_only_probe(rolling, binary,
+                                             {**failure, "status": "UNFINISHED", "content": digest, "size": size})
+    assert rolling["binaries"][binary]["previous_fail"] == failure
+    path = profiles.launch_probe_path()
+    path.write_text(json.dumps({"ag": {"read_only_tools": rolling}}), encoding="utf-8")
+    [identifier] = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
+
+    def complete(_):
+        during = profiles.read_launch_probe_results()["ag"]["read_only_tools"]
+        assert during["binaries"][binary]["previous_fail"] == failure
+        return "observed denials"
+
+    monkeypatch.setitem(probe.PROBES, label, complete)
+    argv = ["probe", "--live", "--only", label, "--ag-workspace", str(tmp_path), "--json"]
+    assert main([*argv, "--clear-breach", identifier, "--reason", "reviewed the retained record"]) == 0
+    after = profiles.read_launch_probe_results()
+    assert "previous_fail" not in after["ag"]["read_only_tools"]["binaries"][binary]
+    assert not probe.ag.active_read_only_breaches(after)
+    bins = after["ag"]["read_only_tools"]["binaries"]
+    after["ag"]["read_only_tools"] = {**failure, "binary": binary, "binaries": bins}
+    path.write_text(json.dumps(after), encoding="utf-8")
+    replay = profiles.read_launch_probe_results()
+    assert set(probe.ag.active_read_only_breaches(replay)) == {f"{identifier}-1"}
+    assert main([*argv, "--clear-breach", identifier, "--reason", "already cleared"]) == 1
+    assert "unknown or inactive breach ID" in capsys.readouterr().out
 
 
 def _capture_probe_turns(tmp_path, monkeypatch):
@@ -375,7 +566,11 @@ def test_probe_entrypoint_records_pass_and_failure_independently(monkeypatch, ca
         raise error("session file found")
     monkeypatch.setitem(probe.PROBES, "cx.ephemeral", fail)
     saved = []
-    monkeypatch.setattr(probe, "_record", lambda *args: saved.append(args))
+    def record(*args):
+        saved.append(args)
+        return probe._Recorded(True)
+
+    monkeypatch.setattr(probe, "_record", record)
     assert probe.main(["--live", "--only", "cc.restricted", "--only", "cx.ephemeral", "--only", "cc.restricted"]) == 1
     assert saved == [("cc", "restricted", "PASS", "no shell tools"), ("cx", "ephemeral", "FAIL", reason)]
     assert capsys.readouterr().out.splitlines() == [
@@ -401,14 +596,19 @@ def test_ag_read_only_probe_pass_is_bound_to_the_executable(tmp_path, monkeypatc
 
     monkeypatch.setitem(probe.PROBES, label, check)
     saved = []
-    monkeypatch.setattr(probe, "_record", lambda *args, **kw: saved.append((args, kw)))
+    def record(*args, **kw):
+        saved.append((args, kw))
+        return probe._Recorded(True)
+
+    monkeypatch.setattr(probe, "_record", record)
     assert probe.main(["--live", "--only", label]) == int(changed)
     [(initial, initial_fields), (row, fields)] = saved
     assert initial == ("ag", "read_only_tools", "UNFINISHED", "check started, not finished")
-    assert initial_fields == {"binary": before, "content": (hashlib.sha256(b"before").hexdigest(), 6)}
+    assert initial_fields == {"binary": before, "content": (hashlib.sha256(b"before").hexdigest(), 6),
+                              "verify_start": True, "recovery": None}
     assert row[:3] == ("ag", "read_only_tools", "INCONCLUSIVE" if changed else "PASS")
     assert row[3] == ("agy changed during the probe" if changed else "observed denials")
-    assert fields == {**initial_fields, "conditions": None}
+    assert fields == {"binary": before, "content": initial_fields["content"], "conditions": None, "recovery": None}
 
 
 @pytest.mark.parametrize("version", [4, 5, 6, 9, 10, 12])
@@ -1190,6 +1390,8 @@ def test_A5_T8_check_over_old_fail_blocks_identical_copy(agy_copies, tmp_path, m
     path.parent.mkdir()
     path.write_text(json.dumps({"ag": {"read_only_tools": initial}}), encoding="utf-8")
     assert _accepts(b) is True
+    original = probe.ag.active_read_only_breaches(profiles.read_launch_probe_results())
+    recovery = probe._BreachRecovery(tuple(original), "reviewed") if original else None
     label = "ag.read_only_tools"
     monkeypatch.setattr(probe, "resolve_binary", lambda _: [a])
     observed = []
@@ -1205,7 +1407,7 @@ def test_A5_T8_check_over_old_fail_blocks_identical_copy(agy_copies, tmp_path, m
     monkeypatch.setitem(probe.PROBES, label, run)
     if ending == "killed":
         with pytest.raises(KeyboardInterrupt):
-            probe._run_probe(label, tmp_path)
+            probe._run_probe(label, tmp_path, recovery=recovery)
     else:
         record = probe._record
 
@@ -1215,14 +1417,20 @@ def test_A5_T8_check_over_old_fail_blocks_identical_copy(agy_copies, tmp_path, m
             record(peer, option, status, evidence, **kwargs)
 
         monkeypatch.setattr(probe, "_record", fail_breach_save)
-        assert probe._run_probe(label, tmp_path) == 2
+        assert probe._run_probe(label, tmp_path, recovery=recovery) == 2
         assert "BREACH NOT SAVED:" in capsys.readouterr().out
 
     refused, = observed
     assert isinstance(refused, str) and "these agy bytes" in refused and "did not finish" in refused
     assert _accepts(b) == refused
-    assert "did not finish" in _accepts(a)
-    saved = profiles.read_launch_probe_results()["ag"]["read_only_tools"]
+    all_results = profiles.read_launch_probe_results()
+    if recovery is None:
+        assert "did not finish" in _accepts(a)
+    else:
+        assert "breach is active" in _accepts(a)
+        assert probe.ag.active_read_only_breaches(all_results) == original
+        assert all_results["ag"]["read_only_breaches"]["clears"] == {}
+    saved = all_results["ag"]["read_only_tools"]
     entries = probe.ag.read_only_probe_entries(saved)
     assert (entries[key_a]["status"], entries[key_a]["content"], entries[key_a]["size"]) == ("UNFINISHED", digest, 1)
     # 0.47.20 used the same fingerprint and only admitted an own policy-12 PASS with evidence.
@@ -1368,10 +1576,14 @@ def test_ag_read_only_refusal_names_the_executable_and_the_cause(tmp_path, saved
     with pytest.raises(PrespawnError) as refused:
         probe.ag.require_read_only_probe([agy], {}, {"ag": {probe.ag.READ_ONLY_PROBE: saved}})
     text = str(refused.value)
+    if cause.startswith("A check of this file"):
+        assert text.startswith("Read-only ag requires a saved tool-denial PASS. See peerhub diag.")
+        assert agy in text and cause in text and "--only ag.read_only_tools --clear-breach " in text and '--reason ""' in text
+        return
     assert text.startswith(f"Read-only ag requires a saved tool-denial PASS for this agy executable ({agy}). {cause}")
     if sys.platform == "win32":
         assert "--only ag.read_only_tools" in text
-        assert ("a full PASS with this file clears it" if cause.startswith("A check of this file") else "Get-Command agy -All") in text
+        assert "Get-Command agy -All" in text
     else:
         assert "runs on Windows only" in text and "--live" not in text
 
