@@ -108,12 +108,13 @@ def test_reset_text_and_the_covering_pool() -> None:
 def test_a_quota_refusal_blocks_the_pool_until_its_reset(tmp_path: Path) -> None:
     db = tmp_path / "core.db"
     ask(db, "cx", "warm the store", runtime=FakeRuntimeTarget().script_deliver(("started", "a"), ("terminal", {"response": "ok"})))
-    refusal = {"status": "uncertain", "error": {"code": "delivery_failed", "message": "Individual quota reached (Resets in 50m1s)"},
+    refusal = {"status": "uncertain", "detail": {"error": "Individual quota reached (Resets in 50m1s)",
+                                                "provider_limit": {"reason": "quota_exhausted", "reset_time": "50m1s"}},
                "requested_record_id": "rec-1"}
     assert record_refusal(db, "ag", ["G-5H", "G-7D"], {"status": "delivered", "error": None}, now=1000) is None
-    assert record_refusal(db, "ag", ["G-5H", "G-7D"], refusal, now=1000) is None
-    refusal["detail"] = {"provider_limit": {"reason": "quota_exhausted", "reset_time": "50m1s"}}
     assert record_refusal(db, "ag", ["G-5H", "G-7D"], refusal, now=1000) == "quota:ag:G-5H"
+    text_only = {**refusal, "detail": {"error": refusal["detail"]["error"]}}
+    assert record_refusal(db, "ag", ["G-7D"], text_only, now=1000) is None
     with closing(sqlite3.connect(db)) as conn:
         source, payload = conn.execute("SELECT source, payload_json FROM observations WHERE resource_pool_ref='quota:ag:G-5H'").fetchone()
     assert source == REFUSAL_SOURCE and json.loads(payload)["remaining_fraction"] == 0

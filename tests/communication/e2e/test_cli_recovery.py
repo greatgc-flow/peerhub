@@ -1770,12 +1770,16 @@ def test_provider_limit_finds_reset_on_any_line(message, reset):
                                        "reset_time": reset}
 
 
-def test_uncertain_limit_advice_preserves_stream_recovery(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("structured", [False, True], ids=["legacy", "structured"])
+def test_uncertain_limit_advice_preserves_stream_recovery(tmp_path, capsys, monkeypatch, structured):
     from peerhub.cli.app import main
-    monkeypatch.setattr("peerhub.extensions.ask.ask", lambda *a, **kw: {
+    result = {
         "status": "uncertain", "certainty": "STARTED", "stream_id": "limited",
         "detail": {"error": "cc exited 1: You've hit your 5-hour limit\nResets 3pm"},
-        "error": {"code": "ask_uncertain", "message": "provider error"}})
+        "error": {"code": "ask_uncertain", "message": "provider error"}}
+    if structured:
+        result["provider_limit"] = {"reason": "usage_limit", "reset_time": "3pm"}
+    monkeypatch.setattr("peerhub.extensions.ask.ask", lambda *a, **kw: result)
     assert main(["--db", str(tmp_path / "db"), "ask", "cc", "OK"]) == 1
     err = capsys.readouterr().err
     assert "3pm" in err and "may remain quota-blocked" in err

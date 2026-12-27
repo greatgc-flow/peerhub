@@ -1833,16 +1833,42 @@ def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool 
     match = (stderr_quota(error.encode("utf-8", "replace")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
     if match is None:
         return None
-    limit = _quota_refusal(match, san)
+    limit = _provider_limit(match, san)
     return {"code": "incomplete", "refusal_reason": match.reason, "reset_time": limit["reset_time"],
             "message": _ag_quota_error(match, term["status"], res.returncode, san),
-            "conversation_id": term["conversation_id"]}
+            "conversation_id": term["conversation_id"], "provider_limit": limit}
 
 
 def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
+    limit = _provider_limit(match, san)
+    return {"reason": match.reason, "reset_time": limit["reset_time"],
+            "message": _AG_LIMIT_SUMMARY[match.reason], "provider_limit": limit}
+
+
+def _provider_limit(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
-    return {"reason": match.reason, "reset_time": reset if trusted else None, "message": _AG_LIMIT_SUMMARY[match.reason]}
+    limit: dict[str, Any] = {"reason": match.reason, "reset_time": reset if trusted else None}
+    if "third-party" in match.line.lower():
+        limit["third_party"] = True
+    return limit
+
+
+def exit_limit_evidence(res: ProcessResult, san: Sanitizer, *, stream: bool,
+                        terminal: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Diagnose a failed process independently of proof that the turn can be settled."""
+    match = _exit_quota(res, stream=stream, terminal=terminal)
+    return {"provider_limit": _provider_limit(match, san) if match is not None else None}
+
+
+def _exit_quota(res: ProcessResult, *, stream: bool, terminal: dict[str, Any] | None = None) -> QuotaMatch | None:
+    if stream and not res.stdout_truncated:
+        term = terminal if terminal is not None else terminal_result(res.stdout)
+        if term["observation"] == "complete":
+            if term["status"] == "SUCCESS":
+                return None
+            return terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
+    return stderr_quota(res.stderr) if res.returncode else None
 
 
 def stderr_quota(stderr: bytes) -> QuotaMatch | None:
@@ -1909,10 +1935,14 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
     flat = " ".join(common.provider_excerpt(res.stderr, san).split())
     tail = f" (exit {rc}); stderr: {flat}"
 
-    def fail(message: str) -> RuntimeTargetError:
-        return RuntimeTargetError(message, termination_confirmed=res.termination_confirmed)
+    term = None if res.stdout_truncated else terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
+    match = _exit_quota(res, stream=True, terminal=term)
 
-    if res.stdout_truncated:
+    def fail(message: str) -> RuntimeTargetError:
+        return RuntimeTargetError(message, termination_confirmed=res.termination_confirmed,
+                                  evidence_detail={"provider_limit": _provider_limit(match, san) if match else None})
+
+    if term is None:
         raise fail("ag stream incomplete (stdout_truncated)" + tail)
     # A withheld prompt never reached agy. A nonzero exit before any init keeps the exit diagnosis below
     # (an absent terminal always fails); otherwise the unverified mode is the cause.
@@ -1931,7 +1961,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
         if error is None:
             error = f"ag {'writable' if writable else 'read-only'} init was not verified"
         raise fail(error.replace("reply withheld", "prompt not sent") + tail)
-    term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
     if term["observation"] == "invalid":
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
     if term["observation"] == "absent":
@@ -1941,7 +1970,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
         raise fail(f"ag stream incomplete ({term['reason']})" + tail)
     status = term["status"]
     if status != "SUCCESS":
-        match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
         if match is not None:
             raise fail(_ag_quota_error(match, status, rc, san))
         terminal = json.loads(term["terminal_line"])

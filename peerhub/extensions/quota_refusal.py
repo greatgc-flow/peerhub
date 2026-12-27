@@ -60,10 +60,12 @@ def refusal_text(result: dict[str, Any]) -> str | None:
     """Construct reset evidence from a diagnosed terminal limit or a structured refusal."""
     raw_detail: object = result.get("detail")
     detail = cast(dict[str, Any], raw_detail) if isinstance(raw_detail, dict) else {}
-    raw_limit = detail.get("provider_limit")
+    raw_limit = detail.get("provider_limit", result.get("provider_limit"))
     limit = cast(dict[str, Any], raw_limit) if isinstance(raw_limit, dict) else {}
     if limit.get("reason") in _QUOTA_REASONS:
-        return f"Resets in {limit['reset_time']}" if limit.get("reset_time") else None
+        if not isinstance(reset := limit.get("reset_time"), str):
+            return None
+        return f"Resets in {reset}" + (" (Third-party quota)" if limit.get("third_party") is True else "")
     # A settled refusal or incomplete result can carry the fields at either level.
     fields = {**detail, **result}
     if fields.get("reason") not in _QUOTA_REASONS and fields.get("refusal_reason") not in _QUOTA_REASONS:

@@ -27,6 +27,12 @@ def _cc_model_id(value: object) -> str | None:
     return value if isinstance(value, str) and _CC_MODEL_ID.fullmatch(value) else None
 
 
+def _cc_refusal(text: str) -> dict[str, Any] | None:
+    # The rate-limit code can wrap a transient server throttle. Classify the message it carries.
+    message = re.sub(r"^rate_limit_error\b:?\s*", "", text.strip(), flags=re.IGNORECASE)
+    return common.classify_refusal_text(message)
+
+
 class _ReplyMessages:
     """The messages of one reply, at most `max_bytes` in total.
 
@@ -140,6 +146,11 @@ class IncrementalEventParser:
     def _remember_limit(self, refusal: dict[str, Any] | None) -> None:
         if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
             self.terminal_limit = {key: refusal[key] for key in ("reason", "reset_time")}
+
+    def _forget_limit(self) -> None:
+        self.terminal_limit = None
+        if self.refusal_event is not None and self.refusal_event["reason"] in ("quota_exhausted", "usage_limit"):
+            self.refusal_event = None
 
     def terminal_limit_evidence(self) -> dict[str, Any] | None:
         if self._spec is not None and self._spec.structured_limit_errors:
@@ -441,12 +452,12 @@ class IncrementalEventParser:
             if event.get("tool_use_result"):
                 self.has_tool_calls = True
             if event_type in ("user", "error"):
-                self.terminal_limit = None
+                self._forget_limit()
             message = event.get("message")
             if event_type == "system" and event.get("subtype") == "init":
                 self._cc_init_model = _cc_model_id(event.get("model"))
             if event_type == "assistant" and isinstance(message, dict) and not event.get("error"):
-                self.terminal_limit = None
+                self._forget_limit()
                 model = _cc_model_id(cast("dict[str, Any]", message).get("model"))
                 if model is not None:
                     self._cc_assistant_model = model
@@ -469,10 +480,11 @@ class IncrementalEventParser:
                             txt = cast("dict[str, Any]", blk).get("text")
                             if isinstance(txt, str) and txt.strip():
                                 msg_texts.append(txt.strip())
-                self.terminal_error_summary = f"{err_code}: {' '.join(msg_texts)}" if msg_texts else err_code
-                self.terminal_limit = None
+                error_text = " ".join(msg_texts)
+                self.terminal_error_summary = f"{err_code}: {error_text}" if error_text else err_code
+                self._forget_limit()
                 if err_code in ("rate_limit", "rate_limit_error"):
-                    self._remember_limit(common.classify_refusal_text(f"rate_limit_error: {' '.join(msg_texts)}"))
+                    self._remember_limit(_cc_refusal(error_text))
             if event.get("type") == "stream_event":
                 partial = event.get("event")
                 if not isinstance(partial, dict):
@@ -498,7 +510,7 @@ class IncrementalEventParser:
                     self._answer_gap = True
                 self.has_success = event.get("is_error") is False and event.get("subtype", "success") == "success"
                 if self.has_success:
-                    self.terminal_limit = None
+                    self._forget_limit()
                     self.cc_candidate_session_id = common.session_id(event.get("session_id"))
             if event.get("type") in ("error", "result") and (event.get("is_error") is True or event.get("type") == "error"):
                 err_obj = cast("dict[str, Any]", event.get("error")) if isinstance(event.get("error"), dict) else {}
@@ -509,11 +521,13 @@ class IncrementalEventParser:
                 errors = event.get("errors")
                 if isinstance(errors, list):
                     candidates.extend(cast("list[Any]", errors))
+                if any(isinstance(candidate, str) and candidate.strip() for candidate in candidates):
+                    self._forget_limit()
                 for candidate in candidates:
                     if isinstance(candidate, str):
                         if candidate.strip():
                             self.terminal_error_summary = candidate.strip()
-                        r = common.classify_refusal_text(candidate)
+                        r = _cc_refusal(candidate)
                         self._remember_limit(r)
                         if r is not None and self.refusal_event is None:
                             self.refusal_event = r
@@ -548,7 +562,8 @@ class IncrementalEventParser:
                 self._cx_turn_started = True
                 self._cx_latest_activity_has_turn_completed = False
                 self.cx_turn_completed = None
-                self.terminal_limit = None
+                if item_type != "error":
+                    self._forget_limit()
             if ev_type not in ("thread.started", "turn.started", "turn.completed", "turn.failed", "error",
                                "item.started", "item.updated", "item.completed"):
                 self.refusal_evidence_incomplete = True
@@ -585,7 +600,7 @@ class IncrementalEventParser:
                     r = common.classify_refusal_text(msg if notice is None else notice)
                     if notice is None and msg.strip():
                         # A bare turn.failed preserves the preceding error from this turn.
-                        self.terminal_limit = None
+                        self._forget_limit()
                         self._remember_limit(r)
                     if r is not None and not self.has_tool_calls and not self.refusal_event:
                         self.refusal_event = r
@@ -596,7 +611,7 @@ class IncrementalEventParser:
                     if self._spec is not None and (denial := self._spec.tool_denial(cast(dict[str, Any], item))):
                         self.cx_denials.append(denial)
             elif ev_type == "turn.completed":
-                self.terminal_limit = None
+                self._forget_limit()
                 if self._cx_latest_activity_has_turn_completed:
                     self.turn_attribution_lost = True
                 self.has_success = not self._cx_thread_conflict

@@ -1114,9 +1114,13 @@ class CliRuntimeTarget:
 
         # #545: every uncertain or failed end after a background request names it (the request is the evidence)
         background = f" ({self._spec.background_cause})" if parser.background_task and self._spec.background_cause else ""
+
+        def ag_exit_limit() -> dict[str, Any] | None:
+            return ag.exit_limit_evidence(res, san, stream=stream) if is_ag else None
+
         if res.aborted:
             raise RuntimeTargetError(f"{self.runtime_kind} delivery aborted by termination request{background}",
-                                     termination_confirmed=res.termination_confirmed)
+                                     termination_confirmed=res.termination_confirmed, evidence_detail=ag_exit_limit())
         if res.timed_out or res.silence_timed_out:
             trigger = "total" if res.timed_out else "silence"
             limit = self._timeout_s if res.timed_out else self._silence_timeout_s
@@ -1129,19 +1133,19 @@ class CliRuntimeTarget:
             return
         if res.drain_timed_out or not res.stdout_eof or not res.stderr_eof:
             raise RuntimeTargetError(f"{self.runtime_kind} output drain timed out; outcome indeterminate{background}",
-                                     termination_confirmed=res.termination_confirmed)
+                                     termination_confirmed=res.termination_confirmed, evidence_detail=ag_exit_limit())
         if res.termination_confirmed is False:
             raise RuntimeTargetError(f"{self.runtime_kind} process termination is unconfirmed{background}",
-                                     termination_confirmed=False)
+                                     termination_confirmed=False, evidence_detail=ag_exit_limit())
         if res.parser_failed or parser.parser_failed:
             raise RuntimeTargetError(f"{self.runtime_kind} parser failed during output drain; outcome indeterminate{background}",
                                      termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
-                                     reason="worker_output_invalid")
+                                     reason="worker_output_invalid", evidence_detail=ag_exit_limit())
         if not stream and stdin_payload is not None and res.stdin_state != "complete":
             raise RuntimeTargetError(
                 f"{self.runtime_kind} stdin write incomplete ({res.stdin_state}, "
                 f"{res.stdin_bytes_written}/{len(stdin_payload)}){background}",
-                termination_confirmed=res.termination_confirmed)
+                termination_confirmed=res.termination_confirmed, evidence_detail=ag_exit_limit())
         raw_text = res.stdout.decode("utf-8", "replace")
         # #536: a launch the provider refused before any work; #503: a validated ag stream that hit
         # a quota before any tool step. Either is a refusal, not an uncertain run.
@@ -1189,13 +1193,17 @@ class CliRuntimeTarget:
                 "termination_confirmed": res.termination_confirmed,
                 "worker_exit": worker_exit,
             }
+            if refusal["reason"] in ("quota_exhausted", "usage_limit"):
+                refusal_payload["provider_limit"] = refusal.get("provider_limit") or {
+                    "reason": refusal["reason"], "reset_time": refusal.get("reset_time"),
+                }
             self._note("refusal_detected", pid=res.pid, returncode=res.returncode,
                        reason=refusal["reason"], reset_time=refusal.get("reset_time"),
                        termination_confirmed=res.termination_confirmed)
             yield ("refusal", refusal_payload)
             return
 
-        limit_evidence = parser.terminal_limit_evidence()
+        limit_evidence = ag_exit_limit() if is_ag and not stream else parser.terminal_limit_evidence()
         if limit_evidence and (limit := limit_evidence["provider_limit"]):
             reset = limit["reset_time"]
             if reset and reset != common.provider_text(reset, san, common.TERMINAL_SUMMARY_CHARS):

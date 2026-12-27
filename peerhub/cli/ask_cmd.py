@@ -1413,9 +1413,9 @@ def run_ask(args: argparse.Namespace) -> int:
             reset_note = f"; reset: {reset_time}" if reset_time else ""
             detail = f"Task outcome: NOT_EXECUTED (provider refusal: {reason_label}{reset_note}; no tool execution observed)"
         pl = result.get("provider_limit")
-        if pl:
+        if pl and result.get("status") == "uncertain":
             detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
-                      + "; check the workspace for partial edits and follow uncertain-stream recovery")
+                      + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
     elif advice and incomplete:
         print(f"next: {action_hint}", file=sys.stderr)

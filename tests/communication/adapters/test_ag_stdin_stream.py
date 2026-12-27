@@ -871,6 +871,8 @@ def test_17a_absent_terminal_with_nonzero_exit_classifies_stderr(kit, bridge_h, 
     assert result.status == "uncertain"
     assert _error(result).startswith("ag exited 3: error: Individual quota reached.")
     assert _provider_limit(_error(result)) == QUOTA
+    assert result.detail["provider_limit"] == QUOTA
+    assert _record_ag_limit(bridge_h, result) == "quota:ag:G-7D"
 
 
 @pytest.mark.parametrize("exit_code,stderr", [(0, ""), (3, "Resets in 1h\n")])
@@ -904,6 +906,12 @@ def tree_exited(monkeypatch):
 
 def _acked(bridge_h, result) -> int:
     return sql(bridge_h, "SELECT acked FROM bridge_deliveries WHERE delivery_id=?", (result.delivery_id,))[0][0]
+
+
+def _record_ag_limit(bridge_h, result):
+    from dataclasses import asdict
+    from peerhub.extensions.quota_refusal import record_refusal
+    return record_refusal(bridge_h.db_path, "ag", ["G-5H", "G-7D", "3P-5H"], asdict(result), now=1000)
 
 
 @pytest.mark.parametrize("terminal_error", [False, True], ids=["stderr_only", "terminal_error"])
@@ -973,6 +981,12 @@ def test_17l_a_limit_after_tool_steps_without_full_proof_stays_uncertain(kit, br
     result = _cycle(bridge_h, kit.replay(_nd(events), exit_code=3, stderr=stderr, **kw))
     assert result.status == "uncertain"
     assert _acked(bridge_h, result) == 0
+    if case == "no_limit":
+        assert result.detail.get("provider_limit") is None
+        assert _record_ag_limit(bridge_h, result) is None
+    else:
+        assert result.detail["provider_limit"] == {"reason": "usage_limit", "reset_time": "2h53m9s", "third_party": True}
+        assert _record_ag_limit(bridge_h, result) == "quota:ag:3P-5H"
 
 
 def test_17m_a_limit_after_tool_steps_needs_the_whole_tree_to_have_exited():

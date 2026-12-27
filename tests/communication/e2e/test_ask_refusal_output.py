@@ -109,13 +109,15 @@ SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outsi
     ("cx", "failed"), ("cc", "typed"), ("cc", "assistant"),
     ("cx", "quoted-tool"), ("cc", "quoted-tool"),
     ("cx", "quoted-reply"), ("cc", "quoted-reply"),
+    ("cc", "typed-throttle"), ("cc", "assistant-throttle"),
 ])
 def test_limit_after_tools(tmp_path, monkeypatch, capsys, writable, kind, ending):
     workspace = tmp_path / "work"
     workspace.mkdir()
     db = tmp_path / "core.db"
     phrase = "You've hit your usage limit. Try again in 30m."
-    limited = not ending.startswith("quoted")
+    throttle = "Server is temporarily limiting requests (not your usage limit). Try again in 30s."
+    limited = ending in ("failed", "typed", "assistant")
     tool = ({"type": "item.completed", "item": {"id": "i1", "type": "command_execution",
                                                 "aggregated_output": phrase}}
             if kind == "cx" else
@@ -123,10 +125,15 @@ def test_limit_after_tools(tmp_path, monkeypatch, capsys, writable, kind, ending
                                                      "content": phrase}]}})
     last = {
         "failed": [{"type": "error", "message": phrase}, {"type": "turn.failed"}],
-        "typed": [{"type": "error", "error": {"type": "rate_limit_error", "message": "Try again in 30m."}}],
+        "typed": [{"type": "error", "error": {"type": "rate_limit_error", "message": phrase}}],
         "assistant": [{"type": "assistant", "error": "rate_limit",
                        "message": {"content": [{"type": "text", "text": phrase}]}},
                       {"type": "result", "is_error": True, "subtype": "error_during_execution"}],
+        "typed-throttle": [{"type": "error", "error": {"type": "rate_limit_error", "message": throttle}}],
+        "assistant-throttle": [{"type": "assistant", "error": "rate_limit",
+                                "message": {"content": [{"type": "text", "text": throttle}]}},
+                               {"type": "result", "is_error": True, "subtype": "error_during_execution",
+                                "errors": [f"rate_limit_error: {throttle}"]}],
         "quoted-tool": [],
         "quoted-reply": ([{"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": phrase}},
                           {"type": "turn.completed"}] if kind == "cx" else
@@ -172,6 +179,8 @@ def test_limit_after_tools(tmp_path, monkeypatch, capsys, writable, kind, ending
         assert ask_cmd.emit_receipt(argparse.Namespace(task_class=None, expect_paths=[]), result, rc) == 1
         row, = json.loads(capsys.readouterr().out)["rows"]
         assert (row["reason"], row["next_action"]) == ("usage_limit", "check_quota")
+    else:
+        assert result.get("provider_limit") is None
 
 
 @pytest.mark.parametrize(("status", "trigger_changes", "retry_changes", "expected", "state"), [

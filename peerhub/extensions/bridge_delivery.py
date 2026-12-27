@@ -301,7 +301,7 @@ class BridgeDelivery(BridgeSessions):
                 # API peers (#378): the incomplete reply is committed; finish its settlement, never invoke the provider again.
                 detail: dict[str, Any] = {key: stored[key] for key in
                                           ("reason", "message", "partial_response", "usage", "workspace_changes",
-                                           "refusal_reason", "reset_time", "resets_at") if key in stored}
+                                           "refusal_reason", "reset_time", "resets_at", "provider_limit") if key in stored}
                 self._settle_without_response(token, rec, infl["delivery_id"], detail, str(detail["reason"]))
                 return self._incomplete_result(rec, infl["delivery_id"], infl["session_generation"], detail)
             if infl["certainty"] in (STARTED, MAY_HAVE_STARTED):
@@ -791,6 +791,8 @@ class BridgeDelivery(BridgeSessions):
                 detail["termination_confirmed"] = term_conf
             if "worker_exit" in refusal_payload:
                 detail["worker_exit"] = refusal_payload["worker_exit"]
+            if "provider_limit" in refusal_payload:
+                detail["provider_limit"] = refusal_payload["provider_limit"]
             if runtime.runtime_kind in API_PEER_KINDS and "provider_telemetry" in refusal_payload:
                 detail["usage"] = validate_provider_usage(refusal_payload["provider_telemetry"], runtime.runtime_kind)
             checked = self._check_workspace_outcome(did, detail)
@@ -798,7 +800,7 @@ class BridgeDelivery(BridgeSessions):
                 self._note(token, did, "refusal_detected", STARTED, **detail)
                 self._fire("bridge.after_refusal_evidence")
                 return self._settle_refusal(token, rec, did, gen, detail)
-            for field in ("task_outcome", "refusal_reason", "message", "reset_time", "resets_at"):
+            for field in ("task_outcome", "refusal_reason", "message", "reset_time", "resets_at", "provider_limit"):
                 checked.pop(field, None)
             self._mark_lost(token, "tainted")
             have_terminal, terminal = True, checked
@@ -813,7 +815,7 @@ class BridgeDelivery(BridgeSessions):
                 detail["refusal_reason"] = incomplete["refusal_reason"]
                 if incomplete.get("reset_time") is not None:
                     detail["reset_time"] = detail["resets_at"] = incomplete["reset_time"]
-            for key in ("termination_confirmed", "worker_exit", "ag_bypass_check", "ag_sandbox_bypass"):
+            for key in ("termination_confirmed", "worker_exit", "ag_bypass_check", "ag_sandbox_bypass", "provider_limit"):
                 if key in incomplete:
                     detail[key] = incomplete[key]
             checked = self._check_workspace_outcome(did, detail)
