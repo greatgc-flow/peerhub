@@ -1,1 +1,2 @@
 - Keep ag read-only breaches in history across reruns, cache eviction and policy changes. Clear named breaches with a reason and a complete passing check.
+- Every launch probe refuses to overwrite a damaged or unreadable results file and stops before launching.

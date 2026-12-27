@@ -166,8 +166,10 @@ def read_launch_probe_results() -> dict[str, object]:
         except OSError:
             pass
         return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "unreadable"))
-    except OSError:
-        return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "unreadable"))
+    except OSError as error:
+        failure = LaunchProbeFileError(path, "unreadable")
+        failure.__cause__ = error
+        return UnavailableLaunchProbeResults(failure)
     except (ValueError, RecursionError):
         return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "invalid"))
     if not isinstance(value, dict):

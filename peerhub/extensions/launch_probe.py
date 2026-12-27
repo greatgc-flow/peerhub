@@ -1129,6 +1129,22 @@ class _BreachRecovery:
     reason: str
 
 
+def _retry_result_access[T](operation: Callable[[], T], attempts: int) -> T:
+    for _ in range(attempts - 1):
+        try:
+            return operation()
+        except (PermissionError, LaunchProbeFileError) as error:
+            if isinstance(error, LaunchProbeFileError) and not isinstance(error.__cause__, PermissionError):
+                raise
+            time.sleep(0.25)
+    return operation()
+
+
+def _read_result_file() -> tuple[dict[str, object], dict[str, dict[str, Any]]]:
+    results = read_launch_probe_results()
+    return results, ag.fold_read_only_breaches(results)
+
+
 def _record(peer: str, option: str, status: str, evidence: str, *, binary: str | None = None,
             content: tuple[str, int] | None = None, conditions: dict[str, object] | None = None,
             verify_start: bool = False, recovery: _BreachRecovery | None = None) -> _Recorded:
@@ -1143,8 +1159,8 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
                 raise _ResultLockTimeout
             if held != "acquired":
                 raise OSError("the result file lock is unavailable")
-            results = read_launch_probe_results()
-            active = ag.fold_read_only_breaches(results)
+            attempts = 5 if binary is not None and status == "FAIL" else 1
+            results, active = _retry_result_access(_read_result_file, attempts)
             row: dict[str, object] = {"status": status, "evidence": evidence,
                                       "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if binary is not None:  # #1171: one result per agy executable; other executables keep theirs
@@ -1181,16 +1197,7 @@ def _record(peer: str, option: str, status: str, evidence: str, *, binary: str |
                     out.write("\n")
                     out.flush()
                     os.fsync(out.fileno())
-                attempts = 5 if binary is not None and status == "FAIL" else 1
-                for attempt in range(attempts):
-                    try:
-                        scratch.replace(path)
-                    except PermissionError:
-                        if attempt == attempts - 1:
-                            raise
-                        time.sleep(0.25)
-                    else:
-                        break
+                _retry_result_access(lambda: scratch.replace(path), attempts)
                 committed = True
             finally:
                 with suppress(Exception):
@@ -1222,18 +1229,11 @@ def run_selected(labels: Iterable[str], workspace: Path | None, *, results: list
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_arguments(parser, require_only=False)
-    parser.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     args = parser.parse_args(argv)
     if (error := breach_argument_error(args.only, args.clear_breach or (), args.reason)) is not None:
-        if args.json:
-            print(json.dumps({"error": {"code": "invalid_arguments", "message": error}}))
         parser.error(error)
-    checks: list[ProbeResult] | None = [] if args.json else None
-    rc = run_selected(args.only or PROBES, args.ag_workspace, results=checks,
-                      clear_breaches=args.clear_breach or (), reason=args.reason)
-    if checks is not None:
-        print(json.dumps({"checks": checks}))
-    return rc
+    return run_selected(args.only or PROBES, args.ag_workspace,
+                        clear_breaches=args.clear_breach or (), reason=args.reason)
 
 
 class _ResultLockTimeout(TimeoutError):
@@ -1334,6 +1334,12 @@ def _run_probe(label: str, workspace: Path, *, results: list[ProbeResult] | None
 
             capture.save_breach = save_breach
             stack.callback(_READ_ONLY_CAPTURE.reset, _READ_ONLY_CAPTURE.set(capture))
+        else:
+            try:
+                _read_result_file()
+            except Exception as error:
+                failure = _save_error(error)
+                return finish("FAIL", failure, 2, text=f"FAIL {label}  {failure}")
 
         try:
             with tempfile.TemporaryDirectory(prefix="peerhub-option-",

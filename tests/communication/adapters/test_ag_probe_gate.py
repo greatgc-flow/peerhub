@@ -86,6 +86,7 @@ def test_breach_history_matches_raw_map_mirror_and_retained_fail(mirror):
 def test_breach_history_excludes_blocked_proof_and_survives_policy_bump(monkeypatch, failure_size):
     key = "v2:checked"
     failure = _row(F, "X", 1)
+    failure["evidence"] = "probe evidence."
     if failure_size is None:
         del failure["size"]
     results = _results({key: failure})
@@ -101,6 +102,7 @@ def test_breach_history_excludes_blocked_proof_and_survives_policy_bump(monkeypa
     assert len(ag.active_read_only_breaches(results)) == 2
     for name in ("checked", "copy", "other", "raw"):
         assert ag.read_only_check([name], {}, results).status == "refused"
+    assert "probe evidence. The breach is active." in ag.read_only_check(["checked"], {}, results).reason
     results["ag"][ag.READ_ONLY_PROBE]["binaries"]["v2:other"] = _row(P, "Y", 1, 14)
     assert ag.read_only_check(["other"], {}, results).status == "passed"
 

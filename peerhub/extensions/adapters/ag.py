@@ -976,7 +976,7 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
         record = active[ids[0]]
         subject = "these agy bytes" if _probe_content(record) is not None else "this file"
         evidence = record["evidence"] or "a blocking result"
-        reason = f"A check of {subject} recorded: {evidence}. The breach is active."
+        reason = f"A check of {subject} recorded: {evidence.rstrip('.')}. The breach is active."
         refusal = f"Read-only ag requires a saved tool-denial PASS. See peerhub diag. {reason} agy: {base[0]}. {command}"
         return common.ReadOnlyCheck("refused", reason, refusal, command)
 

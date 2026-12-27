@@ -215,7 +215,7 @@ def test_probe_json_warns_about_a_breach_that_was_not_saved(tmp_path, monkeypatc
     assert "Do not use read-only ag with " in row["evidence"] and "BREACH NOT SAVED:" in printed.err
 
 
-@pytest.mark.parametrize("label", ["ag.read_only_tools", "cc.restricted"])
+@pytest.mark.parametrize("label", ["ag.read_only_tools", "cc.restricted", "cx.ephemeral"])
 @pytest.mark.parametrize("damage", ["json", "records", "clears", "unreadable"])
 def test_probe_does_not_overwrite_damaged_or_unreadable_cache(tmp_path, monkeypatch, capsys, label, damage):
     from peerhub.cli import main
@@ -224,7 +224,13 @@ def test_probe_does_not_overwrite_damaged_or_unreadable_cache(tmp_path, monkeypa
     executable.write_bytes(b"fake agy")
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
     monkeypatch.setattr(probe, "resolve_binary", lambda _: [str(executable)])
-    monkeypatch.setitem(probe.PROBES, label, lambda _: "fake observed restrictions")
+    launches = []
+
+    def launch(workspace):
+        launches.append(workspace)
+        return "fake observed restrictions"
+
+    monkeypatch.setitem(probe.PROBES, label, launch)
     path = profiles.launch_probe_path()
     payload = (b"[]" if damage == "json" else b'{"ag":{"read_only_breaches":{"records":{"bad":{}},"clears":{}}}}'
                if damage == "records" else b'{"ag":{"read_only_breaches":{"records":{},"clears":{"bad":{}}}}}'
@@ -245,6 +251,11 @@ def test_probe_does_not_overwrite_damaged_or_unreadable_cache(tmp_path, monkeypa
         assert row["saved"] is False and str(path) in row["evidence"]
         assert ("move it aside" in row["evidence"].lower()) is (damage != "unreadable")
         assert ("retry or repair access" in row["evidence"].lower()) is (damage == "unreadable")
+        assert not launches
+        if label != "ag.read_only_tools":
+            error = profiles.LaunchProbeFileError(path, "unreadable" if damage == "unreadable" else "invalid")
+            assert output.err == f"FAIL {label}  {error}\n"
+            assert row["evidence"] == str(error)
     assert path.read_bytes() == payload
     if damage == "unreadable":
         assert main(["probe", "--live", "--only", label, "--ag-workspace", str(tmp_path), "--json"]) == 0

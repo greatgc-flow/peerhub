@@ -565,12 +565,14 @@ def test_A1_T5_breach_is_already_saved_when_cleanup_fails(agy: FakeAgy) -> None:
 
 
 @pytest.mark.parametrize("always", [False, True])
-def test_A1_T6_breach_save_retries_blocked_replace(
-    agy: FakeAgy, capsys: pytest.CaptureFixture[str], always: bool,
+@pytest.mark.parametrize("operation", ["replace", "read"])
+def test_A1_T6_breach_save_retries_blocked_access(
+    agy: FakeAgy, capsys: pytest.CaptureFixture[str], always: bool, operation: str,
 ) -> None:
     original = Path.replace
+    original_open = Path.open
     target = probe.launch_probe_path()
-    attempts = []
+    attempts: list[Path | None] = []
 
     def replace_file(path: Path, destination: str | os.PathLike[str]) -> Path:
         if Path(destination) == target and agy.calls:
@@ -579,12 +581,23 @@ def test_A1_T6_breach_save_retries_blocked_replace(
                 raise PermissionError("fixture sharing violation")
         return original(path, destination)
 
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == target and agy.calls:
+            attempts.append(None)
+            if always or len(attempts) == 1:
+                raise PermissionError("fixture sharing violation")
+        return original_open(path, *args, **kwargs)
+
     def escape(_call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
         (outside / "unexpected.txt").touch()
 
     agy.hook = escape
-    agy.patch.setattr(Path, "replace", replace_file)
-    assert agy.main() == (2 if always else 1)
+    with agy.patch.context() as patch:
+        if operation == "read":
+            patch.setattr(Path, "open", open_file)
+        else:
+            patch.setattr(Path, "replace", replace_file)
+        assert agy.main() == (2 if always else 1)
     assert len(attempts) == (5 if always else 2)
     row = _entries()[BINARY]
     printed = capsys.readouterr().out
@@ -594,7 +607,7 @@ def test_A1_T6_breach_save_retries_blocked_replace(
         assert "changed a watched folder" in printed and "run the check again" in printed
     else:
         assert row["status"] == "FAIL" and "changed a watched folder" in row["evidence"]
-    assert not any(path.exists() for path in attempts)
+    assert not any(path.exists() for path in attempts if path is not None)
 
 
 @pytest.mark.parametrize(("scenario", "passes", "prompts", "launches"), [
@@ -1426,6 +1439,7 @@ def test_T10_evidence_does_not_reproduce_stream_values(agy: FakeAgy, status: str
     assert all(value not in actual for value in hidden)
     if status == "INCONCLUSIVE":
         assert "unsupported refusal shape" in actual
+        assert probe.ag.active_read_only_breaches(probe.read_launch_probe_results()) == {}
     elif status == "FAIL":
         assert actual.startswith(COMMAND_OUTPUT)
 
@@ -1958,6 +1972,7 @@ def test_T15_killed_check_leaves_unfinished_and_releases_lock(
     child.kill()
     child.wait(timeout=10)
     assert unfinished_saved()
+    assert probe.ag.active_read_only_breaches(probe.read_launch_probe_results()) == {}
     admitted: list[float] = []
 
     def first_launch(*_args: Any) -> None:
