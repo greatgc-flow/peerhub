@@ -8,6 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.24] - 2026-12-27
+
+- Report repeated Windows Codex sandbox startup failures even when the worker exits successfully. Verified read-only asks preserve a partial reply. Writable asks hold the stream and report cause-specific recovery advice.
+- Explain when a shell may have dropped an empty CLI option value. Refuse blank `ask --stream` values with a usage error; omit `--stream` to select its default. Worker-exit recovery keeps its structured hint and adds same-store running-check and separate-work guidance to human stderr. (#1426)
+- Report the Codex Windows `mxc` and `prefer_mxc` modes in `peerhub diag permissions`. Warn about fallback that may weaken network isolation and about MXC disabled in the configuration.
+
 ## [0.47.23] - 2026-12-27
 
 - Keep ag read-only breaches in history across reruns, cache eviction and policy changes. Clear named breaches with a reason and a complete passing check.

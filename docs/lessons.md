@@ -108,7 +108,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Repeated Windows Codex sandbox startup failures (`cx-sandbox-start`)
 
-- Updated: unreleased
+- Updated: 0.47.24
 - Keywords: codex, windows, sandbox, 1909, 1326, orchestrator helper, worker exit
 - Symptom: Codex 0.180.0 can finish a turn and exit 0 after repeated sandbox startup failures.
 - Fix: Check cx_sandbox_start_failed and follow error.next before sending another ask. For Win32 1909, wait for the configured lockout interval or 10 minutes if unknown. Check for another elevated Codex home and inspect the workspace before resubmitting writable work. A held stream requires a new stream ID. A verified read-only ask leaves its stream available and keeps its partial reply in full JSON. The 1909, 1326 and setup helper lines were confirmed in session records and the 0.180.0 source, not in a live stream. See [docs/adapters/cx.md#repeated-windows-sandbox-startup-failures](adapters/cx.md#repeated-windows-sandbox-startup-failures).
