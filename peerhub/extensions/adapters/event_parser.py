@@ -28,9 +28,11 @@ def _cc_model_id(value: object) -> str | None:
 
 
 def _cc_refusal(text: str) -> dict[str, Any] | None:
-    # The rate-limit code can wrap a transient server throttle. Classify the message it carries.
-    message = re.sub(r"^rate_limit_error\b:?\s*", "", text.strip(), flags=re.IGNORECASE)
-    return common.classify_refusal_text(message)
+    # A typed rate-limit error can carry a transient server throttle instead of a usage limit.
+    message = re.sub(r"^(?:(?:api\s+)?error:\s*|rate_limit_error\b:?\s*)+", "", text.strip(), flags=re.IGNORECASE)
+    if message.lower().startswith("server is temporarily limiting requests (not your usage limit)"):
+        return None
+    return common.classify_refusal_text(message) or common.classify_refusal_text(text)
 
 
 class _ReplyMessages:

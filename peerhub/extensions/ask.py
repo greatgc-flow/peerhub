@@ -208,7 +208,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # The private terminal payload may contain vendor/runner identity. Only the
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
-                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
+                  "reset_time", "resets_at", "message", "provider_limit", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
                   "env_scrubbed", "partial_response", "usage",
                   "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model",

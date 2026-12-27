@@ -5,9 +5,14 @@ import re
 
 from peerhub.core.store import is_storage_busy
 
-__all__ = ["is_storage_busy", "select_guidance_code"]
+__all__ = ["is_storage_busy", "read_only_verdict", "select_guidance_code"]
 
 _WITHHELD_REASONS = ("workspace_changed", "workspace_check_unavailable")
+_READ_ONLY_VERDICTS = (*_WITHHELD_REASONS, "ag_sandbox_bypass", "ag_subagent_unverified")
+
+
+def read_only_verdict(status: str | None, reason: str | None) -> str | None:
+    return reason if reason in _READ_ONLY_VERDICTS else status if status in _READ_ONLY_VERDICTS else None
 
 
 def _is_baseline_refusal_text(text: object) -> bool:
@@ -101,8 +106,8 @@ def select_guidance_code(
             return "invalid_arguments"
         return "ask_unexpected_failure"
 
-    if status in _WITHHELD_REASONS or reason in _WITHHELD_REASONS:
-        return "ask_reply_withheld"
+    if verdict := read_only_verdict(status, reason):
+        return "ask_reply_withheld" if verdict in _WITHHELD_REASONS else verdict
     if status in ("delivered", "recovered_terminal"):
         return ""
     if status == "abandoned" or (status == "cancelled" and reason == "operator_closed"):
@@ -128,8 +133,6 @@ def select_guidance_code(
     if status == "blocked_uncertain" or processed_status in ("uncertain", "blocked_uncertain"):
         return "ask_blocked_uncertain"
     if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended; the error says why, nothing is uncertain
-        return status
-    if status in ("ag_sandbox_bypass", "ag_subagent_unverified"):  # #1147, #1206: a read-only ag reply withheld
         return status
     if status == "uncertain" or (certainty in ("STARTED", "MAY_HAVE_STARTED") and status != "not_executed"):
         return "ask_uncertain"

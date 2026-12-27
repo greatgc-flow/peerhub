@@ -1705,10 +1705,12 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     if (denial_sanitizer is not None and facts["status"] == "SUCCESS"
             and not response.strip() and "command" in denied):
         denial = _command_denial(events, denial_sanitizer, writable=writable)
+    has_tool_step = any(event.get("event") == "step_update"
+                        and (_mapping(event.get("step_update")) or {}).get("step_type") == "tool" for event in events)
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
             "response": response if facts["status"] == "SUCCESS" else None, "validation": validation,
-            "denied_actions": denied, "tool_step_denials": tool_denials,
+            "denied_actions": denied, "tool_step_denials": tool_denials, "has_tool_step": has_tool_step,
             "ag_command_denial": denial, "tool_permission": tool_permission(events),
             "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None,
             "last_call_context_window": answer.get("model_context_window") if answer is not None else None}
@@ -1721,7 +1723,16 @@ class QuotaMatch(NamedTuple):
     line: str
 
 
-def terminal_quota(terminal_line: str) -> QuotaMatch | None:
+def _quota_line(line: str) -> QuotaMatch | None:
+    refusal = common.classify_refusal_text(line)
+    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
+        return None
+    reset = common.reset_match(line)
+    return QuotaMatch(refusal["reason"], reset.group(1).strip() if reset else None,
+                      reset.group(0) if reset else None, line)
+
+
+def terminal_quota(terminal_line: str, *, first_line_only: bool = False) -> QuotaMatch | None:
     """First quota or usage-limit line in the direct error string of a validated terminal event.
 
     Full lines are classified before anything is shortened; the reset and its phrase come from the same match.
@@ -1731,10 +1742,10 @@ def terminal_quota(terminal_line: str) -> QuotaMatch | None:
     if result["status"] == "SUCCESS" or not isinstance(error, str):
         return None
     for line in error.splitlines():
-        refusal = common.classify_refusal_text(line)
-        if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
-            m = common.reset_match(line)
-            return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
+        if line.strip():
+            match = _quota_line(line)
+            if match is not None or first_line_only:
+                return match
     return None
 
 
@@ -1828,9 +1839,7 @@ def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool 
     indices = [step["step_index"] for step in parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]]
     if any(b != a + 1 for a, b in zip(indices, indices[1:])):
         return None
-    error = json.loads(term["terminal_line"])["result"].get("error")
-    # the first-nonblank-line rule of `stderr_quota`, applied to the terminal's error string and then to stderr
-    match = (stderr_quota(error.encode("utf-8", "replace")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
+    match = terminal_quota(term["terminal_line"], first_line_only=True) or stderr_quota(res.stderr)
     if match is None:
         return None
     limit = _provider_limit(match, san)
@@ -1867,8 +1876,8 @@ def _exit_quota(res: ProcessResult, *, stream: bool, terminal: dict[str, Any] | 
         if term["observation"] == "complete":
             if term["status"] == "SUCCESS":
                 return None
-            return terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
-    return stderr_quota(res.stderr) if res.returncode else None
+            return terminal_quota(term["terminal_line"], first_line_only=term["has_tool_step"]) or stderr_quota(res.stderr)
+    return stderr_quota(res.stderr)
 
 
 def stderr_quota(stderr: bytes) -> QuotaMatch | None:
@@ -1877,11 +1886,7 @@ def stderr_quota(stderr: bytes) -> QuotaMatch | None:
     agy repeats a quota error on stderr and may leave the terminal event without a message; like the invalid-model
     refusal, only the first line counts (a prompt or a tool output never reaches the start of agy's own stderr)."""
     first = next((line.strip() for line in decode_stderr(stderr).split("\n") if line.strip()), "")
-    refusal = common.classify_refusal_text(first) if first else None
-    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
-        return None
-    m = common.reset_match(first)
-    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, first)
+    return _quota_line(first) if first else None
 
 
 # #536: agy rejects an unknown `--model` while it validates its arguments, before it opens a conversation: exit 1,

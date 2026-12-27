@@ -959,7 +959,10 @@ def test_17k_a_limit_after_tool_steps_records_the_provider_refusal_for_the_profi
 
 @pytest.mark.parametrize("case", ["unfinished_tool", "unknown_step", "truncated", "no_limit", "gap", "limit_on_a_later_line",
                                   "session_mismatch"])
-def test_17l_a_limit_after_tool_steps_without_full_proof_stays_uncertain(kit, bridge_h, tree_exited, case):
+def test_17l_a_limit_after_tool_steps_without_full_proof_stays_uncertain(kit, bridge_h, tree_exited, monkeypatch, case):
+    # The replay uses no additional writable directory.
+    launch_options = cli_runtime.enabled_launch_options
+    monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda peer, root: launch_options(peer, root) - {"add_dir"})
     events = [json.loads(line) for line in QUOTA_STOP.splitlines()]
     kw: dict = {}
     stderr = STDERR_3P_5H
@@ -981,12 +984,20 @@ def test_17l_a_limit_after_tool_steps_without_full_proof_stays_uncertain(kit, br
     result = _cycle(bridge_h, kit.replay(_nd(events), exit_code=3, stderr=stderr, **kw))
     assert result.status == "uncertain"
     assert _acked(bridge_h, result) == 0
-    if case == "no_limit":
+    if case in ("no_limit", "limit_on_a_later_line"):
         assert result.detail.get("provider_limit") is None
         assert _record_ag_limit(bridge_h, result) is None
     else:
         assert result.detail["provider_limit"] == {"reason": "usage_limit", "reset_time": "2h53m9s", "third_party": True}
         assert _record_ag_limit(bridge_h, result) == "quota:ag:3P-5H"
+
+
+def test_a_quoted_limit_in_the_terminal_error_after_tools_is_ignored():
+    events = [json.loads(line) for line in QUOTA_STOP.splitlines()]
+    events[-1]["result"]["error"] = "tool failed\n" + LIMIT_3P_5H
+    result = process.ProcessResult(pid=1, returncode=3, stdout=_nd(events).encode(), stderr=b"error: tool failed",
+                                   timed_out=False, output_exceeded=False, duration_s=0)
+    assert ag.exit_limit_evidence(result, ag.Sanitizer(), stream=True) == {"provider_limit": None}
 
 
 def test_17m_a_limit_after_tool_steps_needs_the_whole_tree_to_have_exited():

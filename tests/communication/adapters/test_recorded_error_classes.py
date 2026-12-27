@@ -365,7 +365,7 @@ def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path
     assert (result.status, result.certainty) == ("uncertain", "STARTED")
     assert detail.get("reason") == (None if stream else "worker_exit_error")
     assert detail["worker_exit"]["exit_code"] == exit_code
-    has_limit = name in ("argv_empty_stdout_proves_nothing", "a_conversation_began")
+    has_limit = name != "limit_not_on_the_first_line"
     limit = {"reason": "quota_exhausted", "reset_time": "3h28m24s"} if has_limit else None
     assert detail["provider_limit"] == limit
     pool = record_refusal(tmp_path / "pools.db", "ag", ["G-5H", "3P-5H"], asdict(result))
@@ -383,6 +383,38 @@ def test_an_ag_limit_after_a_tool_step_settles_a_read_only_ask_as_incomplete(tmp
     assert (result.status, result.certainty) == ("incomplete", "STARTED")
     assert (detail["reason"], detail["refusal_reason"], detail["reset_time"]) == ("incomplete", "quota_exhausted", "20h9m47s")
     assert detail["partial_response"] is None
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unchanged", "changed"])
+def test_ask_restores_the_limit_only_if_the_read_only_check_accepts_the_incomplete_turn(tmp_path, monkeypatch, edited):
+    wait = process.BoundedProcess.wait
+    monkeypatch.setattr(process.BoundedProcess, "wait", lambda self, **kw: replace(wait(self, **kw), tree_exited=True))
+    kit = Kit(tmp_path)
+    git_worktree(kit.ws)
+    if edited:
+        monkeypatch.setenv("FAKE_WRITE", str(kit.ws / "edited.txt"))
+    target = kit.replay(QUOTA_STOP, exit_code=3, stderr=STDERR_3P_5H, stream=True, writable=False)
+    db = tmp_path / "ask.db"
+    for _ in range(2):
+        result = ask(db, "ag", "question", workspace=kit.ws, runtime=target, request_id="r1")
+        assert result["response"] is None
+        if edited:
+            assert (result["status"], result["reason"]) == ("workspace_changed", "workspace_changed")
+            assert "provider_limit" not in result
+        else:
+            assert (result["status"], result["certainty"]) == ("incomplete", "STARTED")
+            assert result["provider_limit"] == {"reason": "usage_limit", "reset_time": "2h53m9s", "third_party": True}
+    assert kit.launches == 1
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Number of request tokens has exceeded your per-minute rate limit", ("not_executed", "usage_limit")),
+    ("Server is temporarily limiting requests (not your usage limit). Try again in 30s.", ("uncertain", "worker_exit_error")),
+], ids=["unlisted-wording", "server-throttle"])
+def test_cc_typed_rate_limit_before_work_excludes_only_the_server_throttle(tmp_path, message, expected):
+    stdout = _jsonl({"type": "error", "error": {"type": "rate_limit_error", "message": message}})
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "cc", "cc", stdout))
+    assert (result.status, detail.get("reason")) == expected
 
 
 # ---- the shared classifier ----------------------------------------------------------------------------------------

@@ -175,10 +175,15 @@ def test_limit_after_tools(tmp_path, monkeypatch, capsys, writable, kind, ending
     if limited:
         assert (rc, result["status"], result["certainty"], acked) == (1, "uncertain", "STARTED", 0)
         assert result["provider_limit"] == {"reason": "usage_limit", "reset_time": "30m"}
-        assert result["next_action"] == "check_quota"
         assert ask_cmd.emit_receipt(argparse.Namespace(task_class=None, expect_paths=[]), result, rc) == 1
         row, = json.loads(capsys.readouterr().out)["rows"]
-        assert (row["reason"], row["next_action"]) == ("usage_limit", "check_quota")
+        if writable:
+            assert result["next_action"] == "check_quota"
+            assert (row["reason"], row["next_action"]) == ("usage_limit", "check_quota")
+        else:
+            assert result["reason"] in ("workspace_changed", "workspace_check_unavailable")
+            assert row["reason"] == result["reason"]
+            assert result.get("next_action") != "check_quota" and row.get("next_action") != "check_quota"
     else:
         assert result.get("provider_limit") is None
 
@@ -471,6 +476,30 @@ def test_refusal_output(monkeypatch, capsys, mode, cause, label):
             assert payload["guidance"]["code"] == guidance_code
     assert f"next: {hint}" in captured.err
     assert "diag health" not in captured.err
+
+
+@pytest.mark.parametrize("reason", ["workspace_changed", "workspace_check_unavailable", "ag_sandbox_bypass"])
+@pytest.mark.parametrize("mode", ["--json", "--receipt-only"])
+def test_read_only_verdict_takes_precedence_over_a_provider_limit(monkeypatch, capsys, reason, mode):
+    limit = {"reason": "usage_limit", "reset_time": "30m"}
+    verdict = {"status": "uncertain", "certainty": "STARTED", "reason": reason, "response": None,
+               "provider_limit": limit, "error": {"code": reason, "message": "Reply withheld."}}
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: verdict.copy())
+
+    assert main([*ARGV, mode]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    if mode == "--receipt-only":
+        payload, = payload["rows"]
+        hint = payload["next"]
+    else:
+        assert payload["provider_limit"] == limit
+        hint = payload["error"]["next"]
+    assert payload["reason"] == reason
+    assert payload.get("next_action") != "check_quota"
+    if reason == "ag_sandbox_bypass":
+        assert hint.startswith("Rerun the question on a new stream after checking what the named commands")
+    else:
+        assert hint.startswith(WITHHELD_NEXT)
 
 
 @pytest.mark.parametrize("mode", ["--final-only", "--receipt-only"])

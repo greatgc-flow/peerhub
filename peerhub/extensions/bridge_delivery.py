@@ -824,6 +824,7 @@ class BridgeDelivery(BridgeSessions):
                 return self._incomplete_result(rec, did, gen, detail)
             # #1226: tools ran, and the read-only check found a change, a sandbox bypass, a subagent or no proof. Like a
             # refusal the check overrules, the check's verdict becomes the terminal error, never a settled `incomplete`.
+            checked.pop("provider_limit", None)
             self._mark_lost(token, "tainted")
             have_terminal, terminal, workspace_checked = True, checked, True
         if have_terminal:

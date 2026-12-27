@@ -1129,7 +1129,7 @@ def run_ask(args: argparse.Namespace) -> int:
         return 0
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub._reply_completeness import unresolved_reply_lifecycle
-    from peerhub.extensions.recovery_classification import select_guidance_code
+    from peerhub.extensions.recovery_classification import read_only_verdict, select_guidance_code
     from peerhub.extensions.runtime_contract import REPLY_OMISSION, reply_verification
     if result.get("status") in ("delivered", "recovered_terminal") and (reason := unresolved_reply_lifecycle(result)):
         result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
@@ -1248,7 +1248,8 @@ def run_ask(args: argparse.Namespace) -> int:
             if facts["class"] == "response_output_failed" and settled_response is not None
             else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
             else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
-    if result.get("provider_limit"):
+    limit = None if read_only_verdict(result.get("status"), result.get("reason")) else result.get("provider_limit")
+    if limit:
         result["next_action"] = "check_quota"
         hint = f"Check provider quota before new work. {hint or ''}".rstrip()
     error_code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
@@ -1412,9 +1413,8 @@ def run_ask(args: argparse.Namespace) -> int:
             reset_time = result.get("reset_time") or result.get("resets_at")
             reset_note = f"; reset: {reset_time}" if reset_time else ""
             detail = f"Task outcome: NOT_EXECUTED (provider refusal: {reason_label}{reset_note}; no tool execution observed)"
-        pl = result.get("provider_limit")
-        if pl and result.get("status") == "uncertain":
-            detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
+        if limit and result.get("status") == "uncertain":
+            detail = (f"{detail}; provider reported {limit['reason']}" + (f" (reset: {limit['reset_time']})" if limit.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
     elif advice and incomplete:
