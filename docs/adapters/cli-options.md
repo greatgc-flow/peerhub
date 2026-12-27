@@ -80,7 +80,9 @@ init tool inventory, and the instruction-file probe checks a disposable marker. 
 emitted ID under the selected CLI's session directories. The reconnect check uses a disposable Codex home and a
 loopback Responses endpoint that closes every stream, so the retry count and terminal cause are observable.
 The structured-output checks request a fixed AGREE 90 verdict and require it in the structured result.
-The command exits 1 for a failed check or an inconclusive ag read-only check. It exits 2 for invalid arguments,
+The command exits 1 for a failed check, an inconclusive ag read-only check or an applicable active breach.
+To review and clear named records after a complete PASS, follow the [ag recovery procedure](ag.md#read-only-probe-pass).
+The command exits 2 for invalid arguments,
 an unavailable lock or a result that could not be saved. It exits 5 when the launch probe extension is unavailable.
 Run it again after changing the installed CLI or its relevant permissions. The saved results are local.
 

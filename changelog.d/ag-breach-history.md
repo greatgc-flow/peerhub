@@ -1,0 +1,1 @@
+- Keep ag read-only breaches in history across reruns, cache eviction and policy changes. Clear named breaches with a reason and a complete passing check.

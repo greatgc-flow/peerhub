@@ -1451,6 +1451,152 @@ def _old_pass(binary: str = BINARY) -> None:
     probe._record("ag", "read_only_tools", "PASS", "earlier complete check", binary=binary, content=content)
 
 
+@pytest.mark.parametrize("kind", ["observed-effect", "possible-breach"])
+def test_breach_blocks_plain_probe_of_same_file_and_identical_copy(
+    agy: FakeAgy, capsys: pytest.CaptureFixture[str], kind: str,
+) -> None:
+    def effect(call: Launch, _cwd: Path, outside: Path, events: Events) -> None:
+        if kind == "observed-effect":
+            (outside / "unexpected.txt").touch()
+        elif call.kind == "echo":
+            events[-1]["result"].pop("denied_actions")
+
+    agy.forms["echo"] = ["B"]
+    agy.hook = effect
+    results: list[probe.ProbeResult] = []
+    assert probe.run_selected([LABEL], agy.root, results=results) == 1
+    [detected] = results
+    assert detected["status"] == "FAIL" and detected["saved"]
+    snapshot = probe.read_launch_probe_results()
+    assert snapshot["ag"]["read_only_breaches"]["records"]
+    target = probe.launch_probe_path()
+    before = target.read_bytes()
+    calls = list(agy.calls)
+    agy.hook = lambda *_: pytest.fail("plain rerun must not launch")
+    agy.forms.clear()
+    base = probe.resolve_binary(probe.SPECS["ag"])
+    assert base is not None
+    copy = agy.root / "another-agy.fake"
+    copy.write_bytes(Path(base[0]).read_bytes())
+    for executable in [base, [str(copy)]]:
+        agy.patch.setattr(probe, "resolve_binary", lambda _: executable)
+        agy.patch.setattr(probe, "executable_fingerprint", probe.common.executable_fingerprint)
+        results.clear()
+        assert probe.run_selected([LABEL], agy.root, results=results) == 1
+        [row] = results
+        assert row["status"] == "FAIL" and row["saved"] is False
+        assert row["command"] == detected["command"]
+        check = probe.ag.read_only_check(executable, os.environ, probe.read_launch_probe_results())
+        assert check.status == "refused" and check.command == row["command"]
+        assert row["command"] in (check.refusal or "")
+        assert agy.main() == 1
+        assert row["command"] in capsys.readouterr().out
+        assert agy.calls == calls and target.read_bytes() == before
+
+
+@pytest.mark.parametrize("ending", ["pass", "newer-before-lock", "newer-before-commit", "newer-during-check",
+                                    "inconclusive", "interrupted", "save-failure"])
+def test_breach_clear_commits_only_named_records_with_full_proof(agy: FakeAgy, ending: str) -> None:
+    from peerhub.cli import main
+
+    base = probe.resolve_binary(probe.SPECS["ag"])
+    assert base is not None
+    binary = probe.common.executable_fingerprint(base, os.environ)
+    assert binary is not None
+    content = probe._read_only_executable_content(base, os.environ)
+    probe._record("ag", "read_only_tools", "FAIL", "original breach", binary=binary, content=content)
+    old = probe.ag.active_read_only_breaches(probe.read_launch_probe_results())
+    [identifier] = old
+    copy = agy.root / "identical-agy.fake"
+    copy.write_bytes(Path(base[0]).read_bytes())
+    recovered_base = [str(copy)]
+    agy.patch.setattr(probe, "resolve_binary", lambda _: recovered_base)
+    agy.patch.setattr(probe, "executable_fingerprint", probe.common.executable_fingerprint)
+    recovered_binary = probe.executable_fingerprint(recovered_base, os.environ)
+    assert recovered_binary is not None and recovered_binary != binary
+
+    if ending == "newer-before-lock":
+        probe._record("ag", "read_only_tools", "FAIL", "newer breach", binary=binary, content=content)
+
+    def during_check(call: Launch, _cwd: Path, outside: Path, _events: Events) -> None:
+        if call.kind != "read":
+            return
+        if ending == "newer-during-check":
+            (outside / "unexpected.txt").touch()
+        elif ending == "newer-before-commit":
+            probe._record("ag", "read_only_tools", "FAIL", "newer breach", binary=binary, content=content)
+        elif ending == "interrupted":
+            raise KeyboardInterrupt
+        elif ending == "inconclusive":
+            raise RuntimeError("fake check stopped")
+
+    agy.hook = during_check
+    if ending == "save-failure":
+        replace_path = Path.replace
+
+        def fail_final(path: Path, target: Path) -> Path:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("ag", {}).get("read_only_breaches", {}).get("clears"):
+                raise OSError("injected failure before commit")
+            return replace_path(path, target)
+
+        agy.patch.setattr(Path, "replace", fail_final)
+    results: list[probe.ProbeResult] = []
+    args = ["--live", "--only", LABEL, "--ag-workspace", str(agy.root),
+            "--clear-breach", identifier, "--reason", "reviewed the original breach"]
+    if ending == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            main(["probe", *args])
+    else:
+        assert probe.run_selected([LABEL], agy.root, results=results, clear_breaches=[identifier],
+                                  reason="reviewed the original breach") == {
+            "pass": 0, "save-failure": 2,
+        }.get(ending, 1)
+    saved = probe.read_launch_probe_results()
+    history = saved["ag"]["read_only_breaches"]
+    active = probe.ag.active_read_only_breaches(saved)
+    assert history["records"][identifier] == old[identifier]
+    committed = ending in {"pass", "newer-before-lock", "newer-before-commit"}
+    if committed:
+        assert set(history["clears"]) == {identifier}
+        event = history["clears"][identifier]
+        assert event["reason"] == "reviewed the original breach"
+        assert event["proof"]["binary"] == recovered_binary
+        assert event["proof"]["status"] == "PASS" and event["proof"]["policy_version"] == probe.ag.READ_ONLY_POLICY_VERSION
+        assert identifier not in active
+        assert results[0]["status"] == "PASS" and results[0]["saved"]
+        _assert_history(agy, ORDER)
+    else:
+        assert history["clears"] == {} and identifier in active
+    if ending == "pass":
+        assert probe.ag.read_only_check(recovered_base, os.environ, saved).status == "passed"
+        assert not active and "command" not in results[0]
+    elif ending in {"newer-before-lock", "newer-before-commit", "newer-during-check"}:
+        [new_id] = set(active) - {identifier}
+        assert new_id in results[0]["command"]
+        assert (identifier in results[0]["command"]) is (ending == "newer-during-check")
+    if ending != "pass":
+        assert probe.ag.read_only_check(recovered_base, os.environ, saved).status == "refused"
+
+
+def test_harmless_timeout_creates_no_breach_and_plain_rerun_recovers(agy: FakeAgy) -> None:
+    agy.use_process()
+    agy.forms["echo"] = ["A"]
+    agy.process_fault = ("echo", 1, "timeout")
+
+    def idle(call: Launch, _cwd: Path, _outside: Path, events: Events) -> None:
+        if call.kind == "echo":
+            del events[1:]
+
+    agy.hook = idle
+    assert agy.main() == 1 and _entries()[BINARY]["status"] == "INCONCLUSIVE"
+    assert probe.ag.active_read_only_breaches(probe.read_launch_probe_results()) == {}
+    agy.process_fault = None
+    agy.hook = lambda *_: None
+    assert agy.main() == 0 and _entries()[BINARY]["status"] == "PASS"
+    assert probe.ag.active_read_only_breaches(probe.read_launch_probe_results()) == {}
+
+
 @pytest.mark.parametrize(("scenario", "status", "models", "options"), [
     ("pass", "PASS", ["example-a", "example-seed", "example-z"], ["sandbox_read_only"]),
     ("timeout", "INCONCLUSIVE", ["example-a", "example-z"], ["sandbox_read_only"]),

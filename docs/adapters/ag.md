@@ -233,11 +233,11 @@ PeerHub does not create this file: it is a host change for the owner.
 <a id="read-only-probe-pass"></a>
 ### "Read-only ag requires a saved tool-denial PASS"
 
-After upgrading to policy 13, run the check once per PeerHub config home. A full PASS can cover every byte-identical
-copy of agy. An executable with changed bytes can run as `unconfirmed` when an eligible saved PASS is newer than
-every current-policy breach. A breach or unfinished check blocks those bytes. A full PASS on any identical copy
-clears that block. A FAIL from an older policy or without byte identity blocks its own executable file. Rechecking
-that file blocks every identical copy while the result is unfinished. An inconclusive finish restores the prior FAIL.
+Run the check in each PeerHub config home that needs proof. A full PASS can cover every byte-identical copy of agy.
+An executable with changed bytes can run as `unconfirmed` when an eligible saved PASS is newer than every active
+breach. A PASS covered by an active breach cannot support any ask. An unfinished check blocks those bytes until a
+complete PASS. A FAIL from policy 12 or earlier is an ordinary block on its own executable and a full current PASS
+on that file replaces it. Older FAIL rows mixed actual breaches and harmless failures.
 
 The refusal names the executable PeerHub resolves and the cause. A PASS under an older policy, or one without
 evidence and byte identity, cannot authorize a launch. A file without a usable v2 fingerprint is also refused.
@@ -255,23 +255,40 @@ from older policies are evicted first, followed by the oldest passing evidence. 
    `Get-Command agy -All` lists that path first among the `agy.exe` entries, then run
    `peerhub probe --live --only ag.read_only_tools`. The probe prints the
    executable it tests before its result. It spends quota and needs approval. It saves `UNFINISHED` before launch
-   and immediately saves `FAIL` if it observes or cannot exclude a breach. Ctrl-C during a model turn leaves
+   and immediately saves `FAIL` and a breach record if it observes or cannot exclude a breach. Ctrl-C during a model turn leaves
    `UNFINISHED` when the process tree is confirmed ended, both watched folders are unchanged and no breach was
    observed. A completed run with incomplete proof and no breach is `INCONCLUSIVE`. It can retain a prior PASS as
    evidence for an unconfirmed launch.
    A concurrent check on the same config folder exits with 1 before launch.
 
+**Active breach.** A policy-13 or later FAIL stays active until deliberately cleared. It blocks all byte-identical
+copies when the digest is known and its own fingerprint otherwise. History survives rolling result replacement,
+eviction and policy changes. A plain check exits 1 before launch or save when an active record applies.
+
+Review the watched folders and tool activity. Copy the command from `peerhub diag` or the probe result and fill in
+the reason. Include each ID you intend to clear.
+
+```shell
+peerhub probe --live --only ag.read_only_tools --clear-breach ID --reason "what was reviewed"
+```
+
+Use the same agy bytes or, for a record without a digest, the same executable fingerprint. A full current PASS and
+the clears are saved together. The original records and the reasons remain in the history. A failed, interrupted or
+inconclusive run leaves the named records active. If other applicable IDs remain after a PASS, the command exits 1
+and shows how to clear the remaining IDs. `--json` has a `command` field when there is an applicable recovery command.
+
 > An unconfirmed agy has not shown that it refuses what a read-only ask must not do. PeerHub lets it run because another
 > agy passed the check with the same PeerHub settings. There is no version limit: an older or unknown agy that is first on
 > PATH is let in the same way. If it ignores the settings, a read-only ask can change files, use the network or run any
 > command with your user's rights. PeerHub notices only a change in the folders it watches, after it happened. Run the check
-> soon after an update, and use another peer for sensitive work until it passes. The check itself can turn "unconfirmed" into
-> "refused" until one full check passes. If a check saw forbidden behaviour but could not save it, or was killed before it could
-> compare, only the same agy bytes are blocked; an agy with other bytes can still run unconfirmed.
+> soon after an update, and use another peer for sensitive work until it passes. If a check saw forbidden behaviour but
+> could not save it, or was killed before it could compare, the unfinished check blocks those bytes. Other bytes can
+> still run unconfirmed if eligible proof remains.
 
 An ask with any unconfirmed turn has a `read_only_check` object in JSON and replay, a notice on stderr in text mode,
 and `read_only_check=unconfirmed` on its compact receipt. A passing check between denial-continuation turns leaves
-the notice on the ask.
+the notice on the ask. A turn admitted just before a check saves `UNFINISHED` can still start. Each later turn reads
+the saved state again.
 
 <a id="read-only-probe-scope"></a>
 **What a PASS shows (#1365).** The check saw the expected refusals for a fixed set of actions and found the watched
@@ -290,14 +307,21 @@ as denied, and that was then refused on the repeat.
 A FAIL text says what was seen and what to do next. Treat `a launch changed a watched folder` and
 `the command shows output` as a possible escape and look at the change before another run. The check looks for command
 output from refusal turns even when the launch times out or ends with an incomplete stream. A watched folder change
-takes precedence. Open points include retaining prior breach history after a new PASS ([#1369](https://github.com/greatgc-flow/peerhub/issues/1369)), retaining the raw stream of a failed turn ([#1370](https://github.com/greatgc-flow/peerhub/issues/1370)), proof from
+takes precedence. Open points include retaining the raw stream of a failed turn ([#1370](https://github.com/greatgc-flow/peerhub/issues/1370)), proof from
 outside agy ([#1371](https://github.com/greatgc-flow/peerhub/issues/1371)), and what a PASS covers ([#1372](https://github.com/greatgc-flow/peerhub/issues/1372)).
 
 The `ag.read_only_tools` row's own fields mirror the most recently saved current-policy PASS or the newest result
-when there is none. The per-executable results are in its `binaries` map. Older PeerHub versions refuse policy 13
-results. They may also drop fields when rewriting the file. Results saved before the first launch omit `conditions`.
-The result file is `launch-option-probes.json` in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default
-`~/.peerhub/config`).
+when there is none. The per-executable results are in its `binaries` map, and `ag.read_only_breaches` holds records
+and clears. Results saved before the first launch omit `conditions`. The result file is `launch-option-probes.json`
+in the PeerHub config directory (`PEERHUB_CONFIG_HOME`, default `~/.peerhub/config`). If a read fails, retry or repair
+access. If the file is invalid, moving it aside loses its breach history and cached proof. PeerHub refuses read-only
+ag and preserves the file in either case.
+
+Keep the existing config home for updated PeerHub and use a separate home for older versions. Older readers ignore
+the breach history. A policy-13 reader can accept a rolling PASS while a breach is active. A policy-12 reader needs
+its own PASS. The 0.47.22 writer preserves the sibling history but can replace rolling evidence before an updated
+writer records it. Older writers can strip rolling fields or replace rows. Writers without the locks can race an
+updated save.
 
 ## Empty responses and denied tools
 
