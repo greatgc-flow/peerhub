@@ -2,14 +2,14 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md. Keep this file at most 30 lines (`test_now_handoff_contract`).
 
-Updated: 2026-12-27
+Updated: 2026-12-28
 
 ## State
 
-- Released [v0.47.23](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.23) on 2026-12-27 via release-prep #1429 (PyPI run 52075274823): ag read-only check breaches stay until cleared by ID (#1369), usage limits after tool execution are named (#1422), and the status line keeps model, effort and context at any width (#1428). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
-- Venvs: each host moves to 0.47.23 when it has no running ask or open monitor. Event-shape probe for 0.47.23 on 2026-12-27: cc 2.1.358 PASS, codex 0.180.0 PASS, ag 1.6.4 PASS.
+- Released [v0.47.24](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.24) on 2026-12-28 via release-prep #1435 (PyPI run 52135886535): repeated Windows Codex sandbox startup failures are reported as `cx_sandbox_start_failed` (#1433), `diag permissions` knows the `mxc` modes (#1431), a blank `ask --stream` is refused (#1426). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
+- Venvs: each host moves to 0.47.24 when it has no running ask or open monitor. Event-shape probe for 0.47.24 on 2026-12-28: cc 2.1.358 PASS, codex 0.180.0 PASS, ag 1.6.4 PASS.
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). Probe event shapes before adopting a new version: [upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
-- On main for the next release: #1426.
+- On main for the next release: nothing yet.
 - Open limits: a big folder is still refused (#1366). Killing only the ask does not stop a writable turn (#1362).
 - Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released).
 
