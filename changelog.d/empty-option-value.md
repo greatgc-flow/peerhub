@@ -1,1 +1,0 @@
-- Explain when a shell may have dropped an empty CLI option value. Refuse blank `ask --stream` values with a usage error; omit `--stream` to select its default. Worker-exit recovery keeps its structured hint and adds same-store running-check and separate-work guidance to human stderr. (#1426)
