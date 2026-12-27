@@ -1,0 +1,1 @@
+- Report the Codex Windows `mxc` and `prefer_mxc` modes in `peerhub diag permissions`. Warn about fallback that may weaken network isolation and about MXC disabled in the configuration.

@@ -148,25 +148,70 @@ def test_every_fix_clears_its_finding_and_readers_stay_under_trusted_roots(tmp_p
     assert re.fullmatch(pytest_rule, "python -m pytest -q") and not re.fullmatch(pytest_rule, "python -m pytest; echo x")
 
 
-@pytest.mark.parametrize(("config", "mode", "status"), [
-    ('[windows]\nsandbox = "elevated"\n', "elevated", "OK"),
-    ('[windows]\nsandbox = "unelevated"\n', "unelevated", "WARN"),
-    ("[sandbox_workspace_write]\nnetwork_access = false\n", "unknown", "UNKNOWN"),
-    ('[windows]\nsandbox = "PRIVATE-MARKER"\n', "unknown", "UNKNOWN"),
-    (None, "unknown", "UNKNOWN"),
-    ("not toml [", "unknown", "UNKNOWN"),
+_UNELEVATED = ("[windows] sandbox = unelevated does not isolate the network (a command could open an outside TCP "
+               "connection with network_access = false); set it to elevated. Elevated still reaches 127.0.0.1")
+_UNKNOWN = ("[windows] sandbox does not name a recognized mode, so what Codex isolates is unknown; "
+            "set it to elevated. Elevated still reaches 127.0.0.1")
+_MXC_NOTE = ("The Windows MXC container uses no elevated sandbox logon accounts and fails if unavailable. "
+             "One workspace-write probe with network_access = false refused an outside write and a public "
+             "TCP 443 connection. Codex documents loopback access.")
+_FALLBACK = ("[windows] sandbox = prefer_mxc can fall back when MXC is unavailable. "
+             "The fallback may allow outside TCP connections even with network_access = false.")
+_DISABLED = "[windows] allow_mxc = false disables MXC. With these settings, the MXC sandbox cannot start."
+_SET_ELEVATED = {"set": "[windows] sandbox", "to": "elevated"}
+_AVOID_FALLBACK = {"check": "[windows] sandbox", "action": "Choose mxc (fails if unavailable, with no fallback) or elevated."}
+_ENABLE_MXC = {"check": "[windows] allow_mxc", "action": "Remove allow_mxc = false or choose elevated."}
+
+
+@pytest.mark.parametrize(("config", "mode", "status", "findings", "fixes"), [
+    ('[windows]\nsandbox = "elevated"\n', "elevated", "OK", [], []),
+    ('[windows]\nsandbox = "unelevated"\n', "unelevated", "WARN", [_UNELEVATED], [_SET_ELEVATED]),
+    ('[windows]\nsandbox = "mxc"\n', "mxc", "OK", [], []),
+    ('[windows]\nsandbox = "mxc"\nallow_mxc = false\n', "mxc", "WARN", [_DISABLED], [_ENABLE_MXC]),
+    ('[windows]\nsandbox = "prefer_mxc"\n', "prefer_mxc", "WARN", [_FALLBACK], [_AVOID_FALLBACK]),
+    ('[windows]\nsandbox = "prefer_mxc"\nallow_mxc = false\n', "prefer_mxc", "WARN",
+     [_FALLBACK, _DISABLED], [_AVOID_FALLBACK, _ENABLE_MXC]),
+    ("[sandbox_workspace_write]\nnetwork_access = false\n", "unknown", "UNKNOWN", [_UNKNOWN], [_SET_ELEVATED]),
+    ('[windows]\nsandbox = "PRIVATE-MARKER"\n', "unknown", "UNKNOWN", [_UNKNOWN], [_SET_ELEVATED]),
+    (None, "unknown", "UNKNOWN", [_UNKNOWN], [_SET_ELEVATED]),
+    ("not toml [", "unknown", "UNKNOWN", ["config.toml is unreadable"], []),
 ])
 def test_windows_names_the_sandbox_mode_of_the_cx_home(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None, mode: str, status: str) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        config: str | None, mode: str, status: str, findings: list[str], fixes: list[dict[str, str]]) -> None:
+    from peerhub.cli.app import main
+
     monkeypatch.setattr(sys, "platform", "win32")
-    (tmp_path / "home/.codex").mkdir(parents=True)  # Codex is set up here, with or without config.toml
-    report = _report(tmp_path, cx=config)
+    home, ws = tmp_path / "home", tmp_path / "ws"
+    codex_home = home / ".codex"
+    codex_home.mkdir(parents=True)
+    ws.mkdir()
+    if config is not None:
+        _write(codex_home / "config.toml", config)
+    _write(home / ".gemini/antigravity-cli/settings.json", {"trustedWorkspaces": [str(ws)]})
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.chdir(ws)
+
+    exit_code = 0 if status == "OK" else 4
+    assert main(["diag", "permissions", "--json"]) == exit_code
+    raw_json = capsys.readouterr().out
+    report = json.loads(raw_json)
     cx = _peer(report, "cx")
-    home = str(tmp_path / "home" / ".codex")
     note = "only this home is read; an account-bound ask uses its own"
-    assert cx["status"] == status and cx["windows_sandbox"] == {"home": home, "mode": mode, "note": note}
-    assert f"[windows] sandbox: {mode} ({home}; {note})" in format_permissions(report)
-    assert "PRIVATE-MARKER" not in json.dumps(report)
+    if mode == "mxc":
+        note += f". {_MXC_NOTE}"
+    assert (report["schema_version"], report["status"], cx["status"]) == ("1.0", status, status)
+    assert cx["windows_sandbox"] == {"home": str(codex_home), "mode": mode, "note": note}
+    assert cx["findings"] == findings
+    assert cx["fixes"] == fixes
+
+    assert main(["diag", "permissions"]) == exit_code
+    output = capsys.readouterr().out
+    assert f"[windows] sandbox: {mode} ({codex_home}; {note})" in output
+    for finding in findings:
+        assert finding in output
+    assert "PRIVATE-MARKER" not in raw_json and "PRIVATE-MARKER" not in output
 
 
 @pytest.mark.parametrize("config", ['[windows]\nsandbox = "unelevated"\n', None])
@@ -183,14 +228,24 @@ def test_windows_finding_gives_the_setting_and_what_stays_true(
     assert _peer(_report(tmp_path), "cx")["findings"] == []
 
 
+@pytest.mark.parametrize(("mode", "settings", "sandbox_findings", "sandbox_fixes"), [
+    ("unknown", "", [_UNKNOWN], [_SET_ELEVATED]),
+    ("mxc", '[windows]\nsandbox = "mxc"\n', [], []),
+    ("prefer_mxc", '[windows]\nsandbox = "prefer_mxc"\nallow_mxc = false\n',
+     [_FALLBACK, _DISABLED], [_AVOID_FALLBACK, _ENABLE_MXC]),
+])
 def test_windows_keeps_the_writable_network_finding_and_reads_codex_home(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, settings: str,
+        sandbox_findings: list[str], sandbox_fixes: list[dict[str, str]]) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
     other = tmp_path / "account"
-    _write(other / "config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n")
+    _write(other / "config.toml", "[sandbox_workspace_write]\nnetwork_access = true\n" + settings)
     cx = _peer(permissions_report(env={"CODEX_HOME": str(other)}, home=tmp_path, workspace=tmp_path), "cx")
-    assert cx["status"] == "WARN" and len(cx["findings"]) == 2 and len(cx["fixes"]) == 2
-    assert (cx["windows_sandbox"]["home"], cx["windows_sandbox"]["mode"]) == (str(other), "unknown")
+    assert cx["status"] == "WARN"
+    assert cx["findings"] == ["writable lanes have network ([sandbox_workspace_write] network_access = true)",
+                              *sandbox_findings]
+    assert cx["fixes"] == [{"set": "[sandbox_workspace_write] network_access", "to": "false"}, *sandbox_fixes]
+    assert (cx["windows_sandbox"]["home"], cx["windows_sandbox"]["mode"]) == (str(other), mode)
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])

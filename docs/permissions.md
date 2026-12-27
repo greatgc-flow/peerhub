@@ -63,7 +63,7 @@ Enforcement and known gaps by peer (details in the sections below):
 | Peer | How the table is enforced | Gaps against the table |
 |---|---|---|
 | `cc` | A PreToolUse gate that checks path operands on disk, deny backstops in a per-ask `--settings` file, plus native Read, Grep and Glob | Policy, not an OS sandbox. |
-| `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network access disabled by default (on Windows this isolation depends on `[windows] sandbox`: `unelevated` does not provide it; [measured limits](#cx-codex)); no command gate | Default configuration: no usable network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
+| `cx` | The Codex sandbox (`-s read-only` or `-s workspace-write`), shell network access disabled by default (on Windows this isolation depends on `[windows] sandbox`: `unelevated` does not provide it, and a `prefer_mxc` fallback may not; [measured limits](#cx-codex)); no command gate | Default configuration: no usable network for `gh` read; read-only: no temp directory for pytest. Any command runs inside the sandbox, including `python -c` and workspace modules. See [cx](#cx-codex). |
 | `ag` | `command(regex:...)` allow rules in a per-ask `--settings` file, plan mode when read-only | Policy, not an OS sandbox. Plan mode is only the mode pin (its `/plan` prompt is not applied with slash commands disabled); a read-only ask is bound by the `write_file(*)` deny, the pinned `request-review` and the command allow rules (agy 1.5.32, 2026-12-16). agy has no permission action for web search or for its delegating tools, so a read-only turn runs a per-ask custom agent configured with `read_file`, `run_command` and `command_status`, plus `search_web` with `--web` (no subagent tools). In four read-only web asks on agy 1.6.3, the model omitted the page reader from its own tool list ([Open issue #1347](https://github.com/greatgc-flow/peerhub/issues/1347)); a writable ask keeps agy's default agent, so `search_web` runs there without `--web`. With `--sandbox` (observed), `gh` read fails in both modes; the conformance probe leaves that cell unmeasured. Under `--sandbox` the model can rerun a granted command outside the sandbox without approval, and agy 1.5.31 and 1.5.32 offer no setting that blocks it, so for granted commands the allow rules, not `--sandbox`, are the boundary ([#1147](https://github.com/greatgc-flow/peerhub/issues/1147)). PeerHub detects such a run after the ask from agy's conversation record (agy 1.5.32, 1.6.0, 1.6.1 and 1.6.3 only; otherwise `unverified`): a read-only reply is withheld, a writable one is flagged, and a turn that ran a subagent is never `verified` ([detection](#ag-sandbox-bypass-gap)). See [ag](#ag-command-grants). |
 
 The script row and the writable scratch directory are
@@ -79,7 +79,7 @@ Windows normally removes it after the ask, once its job object is empty.
 | Peer | Read-only ask (default) | `--writable` ask | `--web` on a read-only ask | Enforced by |
 |---|---|---|---|---|
 | `cc` | headless `-p` with the command grant below | same command grant plus `--permission-mode acceptEdits` | adds `WebSearch` and `WebFetch` to `--allowedTools` | Claude Code permission rules |
-| `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled in Codex's settings (on Windows, `unelevated` does not enforce it; [measured limits](#cx-codex)); always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
+| `cx` | `-s read-only` (resume uses `-c sandbox_mode='read-only'`), with shell network access disabled in Codex's settings (on Windows, `unelevated` does not enforce it, and a `prefer_mxc` fallback may not; [measured limits](#cx-codex)); always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-s workspace-write` (resume uses `-c sandbox_mode='workspace-write'`) with `sandbox_workspace_write.network_access=false` by default; always `--ignore-rules`, `-c approval_policy='never'` and `-c web_search='disabled'` | `-c web_search='live'` on fresh and resumed turns | the Codex sandbox and provider-side search |
 | `ag` | `--mode plan` with a pinned `request-review` tool policy, the per-ask search, Git display, `gh` read and `python -I -B -m pytest` grant below, and a required live probe PASS | `--mode accept-edits` with the same grant plus `python -I -B -m pyright` | `--settings` allows `read_url(*)`; agy has no permission action for `search_web`, and the read-only ask's agent is configured with `search_web` and no page reader; only a writable ag ask can search without `--web` | agy's mode and permission rules |
 | `ca`, `oa`, `ga` | text only | unavailable | refused | the API |
 
@@ -397,12 +397,34 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
   Other ports, UDP, DNS, other local addresses, macOS and Linux were not tested. So prefer `elevated` when a cx lane
   must not reach the internet (tested only as above), treat `unelevated` as not isolated, and in both modes expect that
   a command can reach a server on `127.0.0.1`.
-  On Windows, `peerhub diag permissions` names the mode in the cx home it reads (`CODEX_HOME`, else `~/.codex`):
-  `unelevated` is a finding, and an unset or other value is reported as `unknown`, because what Codex then uses has not
-  been established. The fix for both is `[windows] sandbox = "elevated"`. It reads only that home's `config.toml`, not
-  project layers or `-c` overrides; an account-bound ask uses its account's own home, which is not checked (see
-  [accounts](accounts.md)). Without a Codex home folder there is nothing to check and no finding.
-  `--exclusive-writable-root` asks run in `unelevated` whatever the file says.
+
+  MXC is a Windows container sandbox independent of the elevated sandbox logon accounts. Selecting `mxc` fails
+  if MXC is unavailable. Selecting `prefer_mxc` permits a fallback that may allow outside TCP connections even
+  with `network_access = false`. An administrator can disable MXC with `[windows] allow_mxc = false`.
+  [Codex 0.180.0 source](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs)
+  and [configuration schema](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/config.schema.json)
+
+  One MXC `workspace-write` probe with `network_access = false` allowed a workspace write and refused an outside
+  write and a public TCP 443 connection. Codex documents loopback access. The loopback probe received no response
+  within five seconds. Treat loopback as potentially reachable and limit the isolation claims to the tested operations.
+
+  On Windows, `peerhub diag permissions` names the mode in the cx home it reads (`CODEX_HOME`, else `~/.codex`).
+
+  | `[windows] sandbox` | Diagnostic |
+  |---|---|
+  | `elevated` | `OK`. This remains the baseline. |
+  | `unelevated` | `WARN` about outside TCP connections. The fix is `elevated`. |
+  | `mxc` | `OK` with a note about MXC. With `allow_mxc = false`, `WARN` that MXC cannot start. |
+  | `prefer_mxc` | `WARN` about fallback. With `allow_mxc = false`, also warns that MXC cannot start. |
+  | Unset or unrecognized | `UNKNOWN` with a fix of `elevated`. |
+  | Unreadable configuration | `UNKNOWN` with an unreadable-file finding. |
+
+  The check still warns when writable lanes have `network_access = true`. It reads only that home's `config.toml`.
+  Project layers and `-c` overrides are outside this check. An account-bound ask uses its own home.
+  Without a Codex home folder there is no finding. [Accounts](accounts.md)
+
+  Ordinary fresh and resumed asks leave Windows backend selection to Codex. Both fresh and resumed
+  `--exclusive-writable-root` asks ignore user config and force `unelevated`.
   The table's `cx` cells describe that default: launch option `cx.disable_workspace_network` on and execpolicy
   rules ignored. A writable ask with the option off inherits the Codex network setting, and
   `PEERHUB_CX_KEEP_RULES=1` lets a matching rule run a command outside the sandbox.

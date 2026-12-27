@@ -1,8 +1,8 @@
 """Static check of each peer CLI's own tool permissions (#518).
 
 It reads the settings files the CLIs read and flags the risks docs/permissions.md describes: agy command rules that
-can chain a second command or read any path, a writable Codex sandbox with network, a Windows Codex sandbox mode other
-than `elevated`, and broad Claude allow rules that write or publish. It never runs a provider and never edits a file.
+can chain a second command or read any path, Codex sandbox settings that can weaken network isolation or prevent MXC
+from starting, and broad Claude allow rules that write or publish. It never runs a provider and never edits a file.
 """
 from __future__ import annotations
 
@@ -115,18 +115,31 @@ def _windows_mode(config: Mapping[str, Any]) -> str | None:
     if sys.platform != "win32":
         return None
     value: object = _table(config, "windows").get("sandbox")
-    return str(value) if value in ("elevated", "unelevated") else "unknown"
+    return str(value) if value in ("elevated", "unelevated", "mxc", "prefer_mxc") else "unknown"
 
 
-def _windows_sandbox(mode: str) -> tuple[list[str], list[dict[str, str]]]:
+def _windows_sandbox(mode: str, *, mxc_disabled: bool) -> tuple[list[str], list[dict[str, str]]]:
     """Findings and fixes for `[windows] sandbox` (#1311); docs/permissions.md records what was measured."""
     if mode == "elevated":
         return [], []
+    if mode in ("mxc", "prefer_mxc"):
+        findings: list[str] = []
+        fixes: list[dict[str, str]] = []
+        if mode == "prefer_mxc":
+            findings.append("[windows] sandbox = prefer_mxc can fall back when MXC is unavailable. "
+                            "The fallback may allow outside TCP connections even with network_access = false.")
+            fixes.append({"check": "[windows] sandbox",
+                          "action": "Choose mxc (fails if unavailable, with no fallback) or elevated."})
+        if mxc_disabled:
+            findings.append("[windows] allow_mxc = false disables MXC. With these settings, the MXC sandbox cannot start.")
+            fixes.append({"check": "[windows] allow_mxc",
+                          "action": "Remove allow_mxc = false or choose elevated."})
+        return findings, fixes
     if mode == "unelevated":
         finding = ("[windows] sandbox = unelevated does not isolate the network (a command could open an outside TCP "
                    "connection with network_access = false); set it to elevated. Elevated still reaches 127.0.0.1")
     else:
-        finding = ("[windows] sandbox is not set to elevated or unelevated, so what Codex isolates is unknown; "
+        finding = ("[windows] sandbox does not name a recognized mode, so what Codex isolates is unknown; "
                    "set it to elevated. Elevated still reaches 127.0.0.1")
     return [finding], [{"set": "[windows] sandbox", "to": "elevated"}]
 
@@ -152,14 +165,22 @@ def _cx(env: Mapping[str, str], home: Path) -> dict[str, Any]:
     if unreadable:
         findings = ["config.toml is unreadable"]
     elif mode is not None:
-        sandbox_findings, sandbox_fixes = _windows_sandbox(mode)
+        sandbox_findings, sandbox_fixes = _windows_sandbox(
+            mode, mxc_disabled=_table(config, "windows").get("allow_mxc") is False)
         findings += sandbox_findings
         fixes += sandbox_fixes
-    status = "WARN" if network or mode == "unelevated" else "UNKNOWN" if unreadable or mode == "unknown" else "OK"
+    if unreadable or (mode == "unknown" and not network):
+        status = "UNKNOWN"
+    else:
+        status = "WARN" if findings else "OK"
     peer: dict[str, Any] = {"peer": "cx", "status": status, "files": files, "findings": findings, "fixes": fixes}
     if mode is not None:
-        peer["windows_sandbox"] = {"home": str(codex_home), "mode": mode,
-                                   "note": "only this home is read; an account-bound ask uses its own"}
+        note = "only this home is read; an account-bound ask uses its own"
+        if mode == "mxc":
+            note += (". The Windows MXC container uses no elevated sandbox logon accounts and fails if unavailable. "
+                     "One workspace-write probe with network_access = false refused an outside write and a public "
+                     "TCP 443 connection. Codex documents loopback access.")
+        peer["windows_sandbox"] = {"home": str(codex_home), "mode": mode, "note": note}
     return peer
 
 
