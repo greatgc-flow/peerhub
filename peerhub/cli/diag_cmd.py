@@ -504,6 +504,8 @@ def _read_only_checks() -> dict[str, dict[str, Any]]:
             fact: dict[str, Any] = {"status": check.status, "reason": clean_text(check.reason)}
             if check.command is not None:
                 fact["command"] = check.command
+            if check.file is not None:
+                fact["file"] = clean_text(str(check.file))
             if base:
                 fact["path"] = clean_text(base[0])
             checks[peer] = fact
@@ -518,11 +520,12 @@ def _read_only_check_alerts() -> list[dict[str, Any]]:
             continue
         state = "read-only asks run unconfirmed" if status == "unconfirmed" else "read-only asks refused"
         command = check.get("command")
-        path = check.get("path")
+        file = check.get("file")
+        path = file or check.get("path")
         prefix = f"ALERT {peer}: {state}: "
-        suffix = f" -> {command}" if command else ""
-        limit = 200 - len(prefix) - len(suffix) - bool(path)
-        reason = textwrap.shorten(check["reason"], width=max(4, limit), placeholder="...")
+        limit = 200 - len(prefix) - bool(path)
+        detail = check["reason"].replace(file, "", 1) if file else check["reason"]
+        reason = textwrap.shorten(detail, width=limit, placeholder="...")
         alert = {"code": f"read_only_{status}", "subject": peer, "kind": f"{state}: " + (f"{path} " if path else "") + reason,
                  "severity": "high" if status == "refused" else "warn", "action": command}
         if path:

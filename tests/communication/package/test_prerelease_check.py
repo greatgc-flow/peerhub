@@ -25,6 +25,17 @@ CHECK_OUTPUT = (
 )
 
 
+def test_launch_probes_omit_breach_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(profiles, "read_launch_probe_results", lambda: {
+        "ag": {
+            "read_only_breaches": {"records": {}, "clears": {}},
+            "read_only_tools": {"status": "PASS", "checked_at": "today", "evidence": "verified"},
+        },
+    })
+
+    assert prerelease_check.launch_probes() == [("ag.read_only_tools", "PASS", "today", "verified")]
+
+
 @pytest.mark.parametrize("outcomes, expected", [
     ((True, False), "match"),
     ((True, True), "timed_out"),

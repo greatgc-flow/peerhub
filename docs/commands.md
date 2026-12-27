@@ -26,7 +26,10 @@ If the ag probe's temporary home or denial-test directory is under a searched ro
 Set `--ag-workspace` to the trusted parent for disposable ag workspaces. It defaults to the current directory.
 With `--json`, stdout contains one object with a `checks` array. Each distinct selected check has a row with
 `name`, `status` (`PASS`, `FAIL`, or `INCONCLUSIVE`), `evidence`, and `saved` (whether that result was persisted).
-An inconclusive ag read-only result can leave an earlier breach in place, in which case `saved` is false.
+With only `ag.read_only_tools` selected, repeat `--clear-breach ID` for each active record to clear and supply
+`--reason`. A complete PASS saves the clears. A plain check stops before launch when a breach applies.
+The JSON row includes `command` when the probe can provide a clear command. A saved PASS exits 1 when an
+applicable breach remains. See the [ag recovery procedure](adapters/ag.md#read-only-probe-pass).
 Read progress and diagnostic messages from stderr. A check can pass while a save error makes the command exit 2.
 See [launch option verification](adapters/cli-options.md#lead-verification) for the checks and exit codes.
 

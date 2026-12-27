@@ -5,7 +5,7 @@ import argparse
 import json
 from typing import TYPE_CHECKING
 
-from peerhub._probe_args import add_arguments
+from peerhub._probe_args import add_arguments, breach_argument_error
 from peerhub.cli.support import error_line
 
 if TYPE_CHECKING:
@@ -18,6 +18,11 @@ def register_probe_parser(subparsers: Subparsers) -> None:
 
 
 def run_probe(args: argparse.Namespace) -> int:
+    if (message := breach_argument_error(args.only, args.clear_breach or (), args.reason)) is not None:
+        if args.json:
+            print(json.dumps({"error": {"code": "invalid_arguments", "message": message}}))
+        error_line("invalid_arguments", message, "peerhub probe --help")
+        return 2
     try:
         from peerhub.extensions import launch_probe
     except ImportError:
@@ -32,7 +37,9 @@ def run_probe(args: argparse.Namespace) -> int:
         return 5
     if args.json:
         checks: list[launch_probe.ProbeResult] = []
-        rc = launch_probe.run_selected(args.only, args.ag_workspace, results=checks)
+        rc = launch_probe.run_selected(args.only, args.ag_workspace, results=checks,
+                                       clear_breaches=args.clear_breach or (), reason=args.reason)
         print(json.dumps({"checks": checks}))
         return rc
-    return launch_probe.run_selected(args.only, args.ag_workspace)
+    return launch_probe.run_selected(args.only, args.ag_workspace,
+                                     clear_breaches=args.clear_breach or (), reason=args.reason)

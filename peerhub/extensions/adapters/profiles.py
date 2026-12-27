@@ -14,7 +14,7 @@ from datetime import date
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 from peerhub._model_config import (
@@ -26,6 +26,7 @@ from peerhub._model_config import (
 )
 from peerhub.core.peer_kinds import API_PEER_KINDS, BUILTIN_PEER_KINDS, MODEL_SLUG_EFFORTS, QUOTA_CAPABLE_PEERS
 from peerhub.core.scalars import finite_number, is_finite_number
+from peerhub.extensions.runtime_contract import unique_json_object
 
 
 DISPATCH_KEY = "dispatch.exclude_peers"
@@ -130,14 +131,50 @@ def launch_probe_path() -> Path:
     return config_home() / "launch-option-probes.json"
 
 
+class LaunchProbeFileError(ValueError):
+    def __init__(self, path: Path, problem: Literal["unreadable", "invalid"]) -> None:
+        self.path = path
+        action = ("Retry or repair access." if problem == "unreadable"
+                  else "Move it aside to start over. This loses its breach history and cached proof.")
+        super().__init__(f"Launch probe file {path} is {problem}. {action}")
+
+
+class UnavailableLaunchProbeResults(dict[str, object]):
+    """No usable evidence, with the read failure available to gates and writers."""
+
+    def __init__(self, error: LaunchProbeFileError) -> None:
+        super().__init__()
+        self.error = error
+
+
+def _invalid_probe_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
 def read_launch_probe_results() -> dict[str, object]:
-    """Malformed or unavailable results give no verification evidence."""
+    """Read the cache, distinguishing absence from a file that must be preserved."""
+    path = launch_probe_path()
     try:
-        with launch_probe_path().open(encoding="utf-8") as handle:
-            value: object = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+        with path.open(encoding="utf-8") as handle:
+            value: object = json.load(handle, object_pairs_hook=unique_json_object, parse_constant=_invalid_probe_constant)
+    except FileNotFoundError:
+        # A dangling link is still an existing cache entry and must be preserved.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            pass
+        return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "unreadable"))
+    except OSError as error:
+        failure = LaunchProbeFileError(path, "unreadable")
+        failure.__cause__ = error
+        return UnavailableLaunchProbeResults(failure)
+    except (ValueError, RecursionError):
+        return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "invalid"))
+    if not isinstance(value, dict):
+        return UnavailableLaunchProbeResults(LaunchProbeFileError(path, "invalid"))
+    return cast(dict[str, object], value)
 
 
 def enabled_launch_options(kind: str, workspace: str | Path | None) -> frozenset[str]:

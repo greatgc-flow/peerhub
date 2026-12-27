@@ -24,6 +24,7 @@ from peerhub.core.temp_names import AG
 from peerhub.extensions.adapters import ag_bypass, ag_self_update, common
 from peerhub.extensions.adapters.grant_classifier import GIT_DATE, GIT_PRETTY
 from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, decode_stderr
+from peerhub.extensions.adapters.profiles import LaunchProbeFileError, UnavailableLaunchProbeResults, launch_probe_path
 from peerhub.extensions.adapters.python_grant import shadowed_checks
 from peerhub.extensions.adapters.sanitize import Sanitizer
 from peerhub.extensions.runtime_contract import PrespawnError, RuntimeTargetError, unique_json_object
@@ -541,6 +542,9 @@ READ_ONLY_PROBE_COMMAND = "peerhub probe --live --only ag.read_only_tools"
 _PROBE_FIELDS = ("status", "evidence", "checked_at", "policy_version", "conditions", "content", "size", "last_pass")
 _PROBE_CONTENT = re.compile(r"[0-9a-f]{64}")
 _PROBE_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+_BREACH_HISTORY = "read_only_breaches"
+_BREACH_MIN_POLICY = 13
+_BREACH_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{64}(?:-[1-9][0-9]*)?)")
 
 
 def _check_probe_keep(keep: int) -> int:
@@ -630,8 +634,222 @@ def read_only_probe_entries(row: Mapping[str, object]) -> dict[str, dict[str, An
     return entries
 
 
+def _probe_size(entry: Mapping[str, object]) -> int | None:
+    size = entry.get("size")
+    return size if type(size) is int and size >= 0 else None
+
+
+def _breach_record(binary: str, row: Mapping[str, object]) -> dict[str, Any]:
+    checked = row.get("checked_at")
+    evidence = row.get("evidence")
+    record = {"binary": binary, "policy_version": _policy_version(row.get("policy_version")),
+              "checked_at": checked if _probe_time(checked) is not None else None,
+              "evidence": evidence if isinstance(evidence, str) else ""}
+    if (content := _probe_content(row)) is not None:
+        record["content"] = content
+    if (size := _probe_size(row)) is not None:
+        record["size"] = size
+    return record
+
+
+def _raw_breaches(row: Mapping[str, object]) -> list[dict[str, Any]]:
+    copies = list((_mapping(row.get(READ_ONLY_PROBE_BINARIES)) or {}).items())
+    if isinstance(binary := row.get("binary"), str):
+        copies.append((binary, row))
+    records: list[dict[str, Any]] = []
+    for binary, value in copies:
+        if not binary or (entry := _mapping(value)) is None:
+            continue
+        for candidate in (entry, _mapping(entry.get("previous_fail")) or {}):
+            if candidate.get("status") == "FAIL" and (_policy_version(candidate.get("policy_version")) or 0) >= _BREACH_MIN_POLICY:
+                records.append(_breach_record(binary, candidate))
+    return records
+
+
+def _breach_key(record: Mapping[str, Any]) -> tuple[str, str | None, str]:
+    return record["binary"], record["checked_at"], record["evidence"]
+
+
+def _same_breach(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    content, other = _probe_content(left), _probe_content(right)
+    return _breach_key(left) == _breach_key(right) and (content is None or other is None or content == other)
+
+
+def _breach_applies(record: Mapping[str, object], binary: str, content: str | None) -> bool:
+    digest = _probe_content(record)
+    return digest == content if digest is not None else record.get("binary") == binary
+
+
+def _valid_breach_record(record: Mapping[str, object]) -> bool:
+    when = record.get("checked_at")
+    return (bool(record.get("binary")) and isinstance(record["binary"], str)
+            and (_policy_version(record.get("policy_version")) or 0) >= _BREACH_MIN_POLICY
+            and "checked_at" in record and (when is None or _probe_time(when) is not None)
+            and isinstance(record.get("evidence"), str)
+            and ("content" not in record or _probe_content(record) is not None)
+            and ("size" not in record or _probe_size(record) is not None))
+
+
+def _valid_clear(record: Mapping[str, object], event: Mapping[str, object]) -> bool:
+    proof = _mapping(event.get("proof")) or {}
+    reason, binary = event.get("reason"), proof.get("binary")
+    return (isinstance(reason, str) and bool(reason.strip()) and _probe_time(event.get("cleared_at")) is not None
+            and isinstance(binary, str) and bool(binary)
+            and proof.get("status") == "PASS" and _probe_time(proof.get("checked_at")) is not None
+            and _valid_breach_record(proof) and bool(cast(str, proof.get("evidence")).strip())
+            and _probe_content(proof) is not None and _breach_applies(record, binary, _probe_content(proof)))
+
+
+def _breach_history(results: Mapping[str, object]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Read the history and incorporate active raw copies without changing the snapshot."""
+    if isinstance(results, UnavailableLaunchProbeResults):
+        raise results.error
+    saved = _mapping(results.get("ag")) or {}
+    raw_history = saved.get(_BREACH_HISTORY, {"records": {}, "clears": {}})
+    history = _mapping(raw_history) or {}
+    original, clears = _mapping(history.get("records")), _mapping(history.get("clears"))
+    if original is None or clears is None:
+        raise LaunchProbeFileError(launch_probe_path(), "invalid")
+    records: dict[str, dict[str, Any]] = {}
+    for identifier, value in original.items():
+        record = _mapping(value)
+        if not _BREACH_ID.fullmatch(identifier) or record is None or not _valid_breach_record(record):
+            raise LaunchProbeFileError(launch_probe_path(), "invalid")
+        records[identifier] = dict(record)
+    for identifier, value in clears.items():
+        event = _mapping(value)
+        if identifier not in records or event is None or not _valid_clear(records[identifier], event):
+            raise LaunchProbeFileError(launch_probe_path(), "invalid")
+
+    by_key: dict[tuple[str, str | None, str], list[str]] = {}
+    for identifier, record in records.items():
+        if identifier not in clears:
+            by_key.setdefault(_breach_key(record), []).append(identifier)
+    raw = _raw_breaches(_mapping(saved.get(READ_ONLY_PROBE)) or {})
+    for record in sorted(raw, key=lambda item: "content" not in item):
+        matches = by_key.setdefault(_breach_key(record), [])
+        content = _probe_content(record)
+        match = next((key for key in matches if _probe_content(records[key]) == content), None)
+        if match is None:
+            match = next((key for key in matches if _same_breach(record, records[key])), None)
+        if match is not None:
+            existing = records[match]
+            if content is not None and "content" not in existing:
+                existing["content"] = content
+                existing.pop("size", None)
+            if "size" in record and "size" not in existing and _probe_content(existing) == content:
+                existing["size"] = record["size"]
+            continue
+        stem = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        identifier = stem
+        suffix = 1
+        while identifier in records:
+            identifier = f"{stem}-{suffix}"
+            suffix += 1
+        records[identifier] = record
+        matches.append(identifier)
+    return records, dict(clears)
+
+
+def active_read_only_breaches(results: Mapping[str, object]) -> dict[str, dict[str, Any]]:
+    records, clears = _breach_history(results)
+    return {identifier: record for identifier, record in records.items() if identifier not in clears}
+
+
+def fold_read_only_breaches(results: dict[str, object]) -> dict[str, dict[str, Any]]:
+    """Keep every raw breach before any label updates the cache under the result lock."""
+    records, clears = _breach_history(results)
+    if records:
+        saved = _mapping(results.get("ag")) or {}
+        results["ag"] = {**saved, _BREACH_HISTORY: {"records": records, "clears": clears}}
+    return {identifier: record for identifier, record in records.items() if identifier not in clears}
+
+
+def record_read_only_breach(results: dict[str, object], active: dict[str, dict[str, Any]],
+                            binary: str, row: Mapping[str, object]) -> None:
+    """Add a fresh detection to a snapshot whose raw breaches have already been folded."""
+    saved = _mapping(results.get("ag")) or {}
+    history = _mapping(saved.get(_BREACH_HISTORY)) or {"records": {}, "clears": {}}
+    records = _mapping(history["records"])
+    if records is None:
+        raise LaunchProbeFileError(launch_probe_path(), "invalid")
+    identifier = secrets.token_hex(16)
+    while identifier in records:
+        identifier = secrets.token_hex(16)
+    record = _breach_record(binary, row)
+    records[identifier] = active[identifier] = record
+    results["ag"] = {**saved, _BREACH_HISTORY: history}
+
+
+def read_only_breach_recovery(active: Mapping[str, Mapping[str, object]], binary: str,
+                              content: str | None) -> tuple[tuple[str, ...], str | None]:
+    identifiers = tuple(sorted(key for key, record in active.items() if _breach_applies(record, binary, content)))
+    if not identifiers:
+        return identifiers, None
+    flags = " ".join(f"--clear-breach {key}" for key in identifiers)
+    return identifiers, f'{READ_ONLY_PROBE_COMMAND} {flags} --reason ""'
+
+
+class BreachRecoveryError(ValueError):
+    pass
+
+
+def validate_read_only_recovery(active: Mapping[str, Mapping[str, object]], binary: str, content: str | None,
+                                identifiers: Sequence[str], reason: str) -> None:
+    if not reason.strip():
+        raise BreachRecoveryError("--clear-breach requires a nonblank --reason")
+    applicable, _ = read_only_breach_recovery(active, binary, content)
+    for identifier in identifiers:
+        if identifier not in active:
+            raise BreachRecoveryError(f"unknown or inactive breach ID {identifier!r}")
+        if identifier not in applicable:
+            raise BreachRecoveryError(f"breach ID {identifier!r} does not apply to this agy executable")
+
+
+def clear_read_only_breaches(results: dict[str, object], active: dict[str, dict[str, Any]], binary: str,
+                             proof: Mapping[str, object], identifiers: Sequence[str], reason: str) -> None:
+    """Apply the clear to the same snapshot that is about to receive the rolling PASS."""
+    validate_read_only_recovery(active, binary, _probe_content(proof), identifiers, reason)
+    if not _probe_pass(proof) or _probe_time(proof.get("checked_at")) is None:
+        raise BreachRecoveryError("clearing a breach requires a complete current-policy PASS")
+
+    saved = cast(dict[str, Any], results["ag"])
+    clears = saved[_BREACH_HISTORY]["clears"]
+    named = [active.pop(identifier) for identifier in identifiers]
+    event = {"reason": reason, "cleared_at": proof["checked_at"], "proof": {**proof, "binary": binary}}
+    for identifier in identifiers:
+        clears[identifier] = event
+
+    def cleared_row(key: str, candidate: Mapping[str, object]) -> bool:
+        if candidate.get("status") != "FAIL" or (_policy_version(candidate.get("policy_version")) or 0) < _BREACH_MIN_POLICY:
+            return False
+        record = _breach_record(key, candidate)
+        # A raw copy shared by two matching detections still belongs to the unnamed one.
+        return (any(_same_breach(record, cleared) for cleared in named)
+                and not any(_same_breach(record, remaining) for remaining in active.values()))
+
+    def prune(key: str, entry: Mapping[str, object]) -> dict[str, object] | None:
+        if cleared_row(key, entry):
+            return None
+        cleaned = dict(entry)
+        prior = _mapping(entry.get("previous_fail"))
+        if prior is not None and cleared_row(key, prior):
+            del cleaned["previous_fail"]
+        return cleaned
+
+    row = _mapping(saved.get(READ_ONLY_PROBE)) or {}
+    bins = _mapping(row.get(READ_ONLY_PROBE_BINARIES)) or {}
+    kept: dict[str, object] = {}
+    for key, value in bins.items():
+        if (entry := _mapping(value)) is not None and (cleaned := prune(key, entry)) is not None:
+            kept[key] = cleaned
+    mirror = row.get("binary")
+    top = prune(mirror, row) if isinstance(mirror, str) else dict(row)
+    saved[READ_ONLY_PROBE] = {**(top or {}), READ_ONLY_PROBE_BINARIES: kept}
+
+
 def merge_read_only_probe(row: Mapping[str, object] | None, binary: str, result: Mapping[str, object]) -> dict[str, Any]:
-    """Save one executable's result, keeping earlier proof or breach evidence until superseded."""
+    """Merge the rolling rows. Fold their breaches before saving the result file."""
     entries = read_only_probe_entries(row or {})
     previous = entries.pop(binary, {})
     saved = {field: result[field] for field in _PROBE_FIELDS if field in result and field != "last_pass"}
@@ -729,6 +947,11 @@ def _blocked_probe(base: list[str] | None, entry: Mapping[str, object], *, own_f
 def read_only_check(base: list[str] | None, env: Mapping[str, str],
                     results: Mapping[str, object]) -> common.ReadOnlyCheck:
     """Evaluate saved results without launching a probe or writing to the config home."""
+    try:
+        active = active_read_only_breaches(results)
+    except LaunchProbeFileError as error:
+        return common.ReadOnlyCheck("refused", str(error), f"Read-only ag requires a saved tool-denial PASS. {error}",
+                                    file=error.path)
     if not base or (executable := common.executable_identity(base, env)) is None:
         return _refused_probe(base, "PeerHub cannot fingerprint this agy executable.")
 
@@ -738,7 +961,9 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
     current = [entry for key, entry in entries.items() if not common.legacy_fingerprint(key) and _current_probe(entry)]
     content = _probe_content(own) if own is not None and _current_probe(own) else None
     size = executable.size
-    if content is None and any(type(entry.get("size")) is int and entry["size"] == size for entry in current):
+    breach_requires_hash = any(_probe_content(record) is not None and _probe_size(record) in (None, size)
+                               for record in active.values())
+    if breach_requires_hash or (content is None and any(_probe_size(entry) == size for entry in current)):
         try:
             content = common.executable_content(executable)
         except (OSError, ValueError):
@@ -746,19 +971,29 @@ def read_only_check(base: list[str] | None, env: Mapping[str, str],
         if common.executable_identity(base, env) != executable:
             return _refused_probe(base, "The agy executable changed while its bytes were being verified.")
 
+    ids, command = read_only_breach_recovery(active, executable.fingerprint, content)
+    if ids:
+        record = active[ids[0]]
+        subject = "these agy bytes" if _probe_content(record) is not None else "this file"
+        evidence = record["evidence"] or "a blocking result"
+        reason = f"A check of {subject} recorded: {evidence.rstrip('.')}. The breach is active."
+        refusal = f"Read-only ag requires a saved tool-denial PASS. See peerhub diag. {reason} agy: {base[0]}. {command}"
+        return common.ReadOnlyCheck("refused", reason, refusal, command)
+
     if own is not None and (own.get("status") == "FAIL" or (_current_probe(own) and _blocking_probe(own))):
         return _blocked_probe(base, own, own_file=True)
     blocked = [entry for entry in current if _blocking_probe(entry)]
     if content is not None:
         if match := next((entry for entry in blocked if _probe_content(entry) == content), None):
             return _blocked_probe(base, match)
-        if any(_probe_pass(entry) and _probe_content(entry) == content for entry in current):
-            return common.ReadOnlyCheck("passed", "A saved tool-denial PASS covers these agy bytes.")
-
     blocked_bytes = {_probe_content(entry) for entry in blocked}
-    newest = max((when for entry in current if _probe_content(entry) not in blocked_bytes
-                  and (when := _passing_time(entry)) is not None), default=None)
-    failures = [entry for entry in blocked if entry.get("status") == "FAIL"]
+    eligible = [entry for key, entry in entries.items() if not common.legacy_fingerprint(key) and _current_probe(entry)
+                and _probe_content(entry) not in blocked_bytes
+                and not any(_breach_applies(record, key, _probe_content(entry)) for record in active.values())]
+    if content is not None and any(_probe_pass(entry) and _probe_content(entry) == content for entry in eligible):
+        return common.ReadOnlyCheck("passed", "A saved tool-denial PASS covers these agy bytes.")
+    newest = max((when for entry in eligible if (when := _passing_time(entry)) is not None), default=None)
+    failures = [*active.values(), *(entry for entry in blocked if entry.get("status") == "FAIL")]
     # A current-policy FAIL without content still limits fallback for other bytes during a recheck.
     failures.extend(prior for entry in blocked
                     if (prior := entry.get("previous_fail")) is not None and _current_probe(prior))

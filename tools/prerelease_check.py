@@ -170,7 +170,7 @@ def launch_probes() -> list[tuple[str, str, str, str]]:
     for peer, options in sorted(read_launch_probe_results().items()):
         if isinstance(options, dict):
             for option, entry in sorted(options.items()):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-                if isinstance(entry, dict):
+                if isinstance(entry, dict) and "status" in entry:
                     rows.append((f"{peer}.{option}", str(entry.get("status")), str(entry.get("checked_at")),  # pyright: ignore[reportUnknownMemberType]
                                  str(entry.get("evidence"))))  # pyright: ignore[reportUnknownMemberType]
     return rows

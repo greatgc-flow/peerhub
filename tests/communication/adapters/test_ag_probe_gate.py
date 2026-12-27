@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from peerhub.cli import diag_cmd
 from peerhub.cli.app import main
-from peerhub.extensions import batch, diag_permissions
+from peerhub.core.text import one_line_cause
+from peerhub.extensions import batch, diag_permissions, launch_probe
 from peerhub.extensions.adapters import ag, cli_runtime, common, profiles, registry
 from peerhub.extensions.adapters.ag_transport import AgTransport
 from peerhub.extensions.adapters.process import FirstLineGate
@@ -55,6 +58,90 @@ def _results(entries):
 
 P, F, I, U = "PASS", "FAIL", "INCONCLUSIVE", "UNFINISHED"
 
+
+@pytest.mark.parametrize("mirror", ["duplicate", "missing-digest", "different-evidence", "different-digest", "retained"])
+def test_breach_history_matches_raw_map_mirror_and_retained_fail(mirror):
+    key = "v2:checked"
+    failure = _row(F, "X", 1)
+    other = dict(failure)
+    if mirror == "missing-digest":
+        del other["content"]
+    elif mirror == "different-evidence":
+        other["evidence"] = "another breach"
+    elif mirror == "different-digest":
+        other = _row(F, "Y", 1)
+    elif mirror == "retained":
+        other = _row(U, "Y", 2) | {"previous_fail": _row(F, "Y", 1)}
+    results = {"ag": {ag.READ_ONLY_PROBE: {"binary": key, **failure, "binaries": {key: other}}}}
+    active = ag.active_read_only_breaches(results)
+    assert len(active) == (1 if mirror in {"duplicate", "missing-digest"} else 2)
+    assert failure["content"] in {record["content"] for record in active.values()}
+    assert active == ag.active_read_only_breaches(results)
+    ag.fold_read_only_breaches(results)
+    results["ag"][ag.READ_ONLY_PROBE] = ag.merge_read_only_probe(None, key, _row(P, "X", 2))
+    assert active == ag.active_read_only_breaches(results)
+
+
+@pytest.mark.parametrize("failure_size", [None, 4])
+def test_breach_history_excludes_blocked_proof_and_survives_policy_bump(monkeypatch, failure_size):
+    key = "v2:checked"
+    failure = _row(F, "X", 1)
+    failure["evidence"] = "probe evidence."
+    if failure_size is None:
+        del failure["size"]
+    results = _results({key: failure})
+    ag.fold_read_only_breaches(results)
+    results["ag"][ag.READ_ONLY_PROBE]["binaries"] = {
+        key: _row(P, "X", 3, 14), "v2:raw": _row(F, "Z", 2),
+    }
+    monkeypatch.setattr(ag, "READ_ONLY_POLICY_VERSION", 14)
+    monkeypatch.setattr(common, "executable_identity", lambda base, _env:
+                        SimpleNamespace(fingerprint=f"v2:{base[0]}", size=4))
+    monkeypatch.setattr(common, "executable_content", lambda identity: _row(
+        P, {"v2:checked": "X", "v2:copy": "X", "v2:other": "Y", "v2:raw": "Z"}[identity.fingerprint], 1)["content"])
+    assert len(ag.active_read_only_breaches(results)) == 2
+    for name in ("checked", "copy", "other", "raw"):
+        assert ag.read_only_check([name], {}, results).status == "refused"
+    assert "probe evidence. The breach is active." in ag.read_only_check(["checked"], {}, results).reason
+    results["ag"][ag.READ_ONLY_PROBE]["binaries"]["v2:other"] = _row(P, "Y", 1, 14)
+    assert ag.read_only_check(["other"], {}, results).status == "passed"
+
+
+def test_breach_history_survives_rolling_eviction(tmp_path, monkeypatch):
+    base, key = _file(tmp_path, "oldest", "X")
+    other_base, other_key = _file(tmp_path, "new", "Y")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path))
+    entries = {key: _row(F, "X", 0)}
+    entries.update({f"v2:entry-{i}": _row(F, None, i + 1) for i in range(ag.READ_ONLY_PROBE_KEEP - 1)})
+    profiles.launch_probe_path().write_text(json.dumps(_results(entries)), encoding="utf-8")
+    launch_probe._record("ag", ag.READ_ONLY_PROBE, P, "observed denials", binary=other_key,
+                         content=(_row(P, "Y", 59)["content"], 4))
+    results = profiles.read_launch_probe_results()
+    rolling = ag.read_only_probe_entries(results["ag"][ag.READ_ONLY_PROBE])
+    assert len(rolling) == ag.READ_ONLY_PROBE_KEEP and key not in rolling
+    assert any(record["binary"] == key for record in ag.active_read_only_breaches(results).values())
+    assert ag.read_only_check(base, {}, results).status == "refused"
+    assert ag.read_only_check(other_base, {}, results).status == "passed"
+
+
+@pytest.mark.parametrize("payload", ["{", "[]", '{"ag":{"read_only_breaches":null}}', None])
+def test_breach_history_bad_file_is_distinct_from_absent_file(monkeypatch, payload):
+    path = Path("launch-option-probes.json")
+    monkeypatch.setattr(profiles, "launch_probe_path", lambda: path)
+
+    def read(*_args, **_kwargs):
+        if payload is None:
+            raise PermissionError
+        return io.StringIO(payload)
+
+    monkeypatch.setattr(Path, "open", read)
+    results = profiles.read_launch_probe_results()
+    with pytest.raises(ValueError, match="launch-option-probes.json") as error:
+        ag.fold_read_only_breaches(results)
+    assert ("move it aside" in str(error.value).lower()) is (payload is not None)
+    check = ag.read_only_check(None, {}, results)
+    assert check.status == "refused" and str(error.value) in check.reason
+
 # Each case in the design model. The optional completion uses the real writer merge.
 @pytest.mark.parametrize(("rows", "name", "content", "expected", "completion"), [
     pytest.param({"a": (P, "X", 1)}, "a", "X", "passed 3", None, id="own-pass"),
@@ -83,8 +170,8 @@ P, F, I, U = "PASS", "FAIL", "INCONCLUSIVE", "UNFINISHED"
     pytest.param({"a": (P, "X", 3), "b": (F, None, 2)}, "b", "X", "refused 2", None, id="own-fail-without-content"),
     pytest.param({"a": (P, "X", 3), "b": (F, None, 2)}, "c", "Y", "unconfirmed 4", None, id="contentless-fail-newer-pass"),
     pytest.param({"a": (P, "X", 1), "b": (F, None, 2)}, "c", "Y", "refused 5", None, id="contentless-fail-older-pass"),
-    pytest.param({"a": (F, "X", 1)}, "a", "X", "passed 3", ("b", P, "X", 2), id="copy-pass-clears-original"),
-    pytest.param({"a": (F, "X", 1)}, "b", "X", "passed 3", ("b", P, "X", 2), id="copy-pass-clears-copy"),
+    pytest.param({"a": (F, "X", 1)}, "a", "X", "refused 2", ("b", P, "X", 2), id="copy-pass-keeps-original-breach"),
+    pytest.param({"a": (F, "X", 1)}, "b", "X", "refused 2", ("b", P, "X", 2), id="copy-pass-keeps-copy-breach"),
     pytest.param({"a": (U, "X", 1)}, "a", "X", "passed 3", ("b", P, "X", 2), id="copy-pass-clears-unfinished"),
     pytest.param({"a": (F, "X", 1)}, "a", "X", "refused 2", ("b", P, "Y", 2), id="other-pass-keeps-breach"),
     pytest.param({"a": (I, None, 2)}, "a", "X", "refused 5", None, id="last-pass-lost"),
@@ -98,14 +185,16 @@ def test_A2_T1_T7_state_table(tmp_path, monkeypatch, capsys, check_diag, rows, n
         files[name] = _file(tmp_path, name, content)
     entries = {files[alias][1]: _row(*args) for alias, args in rows.items()}
     saved = {ag.READ_ONLY_PROBE_BINARIES: entries}
+    snapshot = {"ag": {ag.READ_ONLY_PROBE: saved}}
     if completion is not None:
         alias, *args = completion
         completed_file = files.get(alias) or _file(tmp_path, alias, args[1])
-        saved = ag.merge_read_only_probe(saved, completed_file[1], _row(*args))
+        ag.fold_read_only_breaches(snapshot)
+        snapshot["ag"][ag.READ_ONLY_PROBE] = ag.merge_read_only_probe(saved, completed_file[1], _row(*args))
     monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
     path = profiles.launch_probe_path()
     path.parent.mkdir(parents=True)
-    before = json.dumps({"ag": {ag.READ_ONLY_PROBE: saved}}).encode()
+    before = json.dumps(snapshot).encode()
     path.write_bytes(before)
     monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("the gate launched a process"))
     base = files[name][0] if name is not None else [str(tmp_path / "missing.exe")]
@@ -147,6 +236,61 @@ def check_diag(tmp_path, monkeypatch):
     return ["--db", str(db), "diag"]
 
 
+def test_breach_diag_keeps_all_five_clear_ids_and_compact_cause_points_to_diag(tmp_path, monkeypatch, capsys, check_diag):
+    base, key = _file(tmp_path, "checked", "X")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(registry, "resolve_binary", lambda _spec: base)
+    for _ in range(5):
+        launch_probe._record("ag", ag.READ_ONLY_PROBE, F, "same observed effect", binary=key,
+                             content=(_row(F, "X", 1)["content"], 4))
+    snapshot = profiles.read_launch_probe_results()
+    active = ag.active_read_only_breaches(snapshot)
+    assert len(active) == 5
+    check = ag.read_only_check(base, {}, snapshot)
+    command = check.command
+    assert command is not None and all(f"--clear-breach {identifier}" in command for identifier in active)
+    assert command in (check.refusal or "")
+    cause = one_line_cause(check.refusal or "")
+    assert "peerhub diag" in cause and len(cause) <= 200
+    assert main([*check_diag, "--json"]) == 0
+    [alert] = json.loads(capsys.readouterr().out)["read_only_checks"]
+    assert alert["action"] == command and "breach" in alert["kind"]
+    assert main(check_diag) == 0
+    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("ALERT ag:")]
+    assert line.endswith(command) and "breach" in line
+    assert len(line.removesuffix(f" -> {command}").replace(base[0], "")) <= 200
+
+
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_breach_diag_names_bad_file_and_gives_correct_remedy(tmp_path, monkeypatch, capsys, check_diag, unreadable):
+    base, _ = _file(tmp_path, "checked", "X")
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(registry, "resolve_binary", lambda _spec: base)
+    path = profiles.launch_probe_path()
+    path.parent.mkdir()
+    path.write_text("{}" if unreadable else '{"ag":{"read_only_breaches":{"records":[],"clears":[]}}}', encoding="utf-8")
+    original = Path.open
+
+    def open_file(file, *args, **kwargs):
+        if file == path and unreadable:
+            raise PermissionError
+        return original(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    for flags in ([], ["--json"]):
+        assert main([*check_diag, *flags]) == 0
+        output = capsys.readouterr().out
+        if flags:
+            [alert] = json.loads(output)["read_only_checks"]
+            text = alert["kind"]
+        else:
+            [text] = [line for line in output.splitlines() if line.startswith("ALERT ag:")]
+        assert str(path) in text
+        assert ("move it aside" in text.lower()) is (not unreadable)
+        assert ("loses its breach history and cached proof" in text.lower()) is (not unreadable)
+        assert ("retry or repair access" in text.lower()) is unreadable
+
+
 @pytest.mark.parametrize("status", ["passed", "unconfirmed", "refused"])
 def test_A3_T1_diag_views(tmp_path, monkeypatch, capsys, check_diag, status):
     base, key = _file(tmp_path, "checked", "X")
@@ -180,7 +324,7 @@ def test_A3_T1_diag_views(tmp_path, monkeypatch, capsys, check_diag, status):
     if status != "passed":
         assert main(check_diag) == 0
         lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("ALERT ag:")]
-        assert len(lines) == 1 and status in lines[0] and len(lines[0].replace(base[0], "")) <= 200
+        assert len(lines) == 1 and status in lines[0] and len(lines[0].split(" -> ", 1)[0].replace(base[0], "")) <= 200
 
 
 def test_A3_T1_failed_lookup_is_a_diag_alert(monkeypatch, capsys, check_diag):
@@ -325,6 +469,39 @@ def test_A5_T10_ask_notice_across_denial_continuation(kit, tmp_path, monkeypatch
     assert kit.launches == 2
 
 
+@READ_ONLY_HOST
+def test_ask_admitted_before_unfinished_check_can_start_but_next_turn_is_refused(kit, tmp_path, monkeypatch, capsys):
+    from peerhub.extensions import ask as ask_module
+
+    _read_only_ws(kit)
+    command = [PY, FAKE]
+    executable = common.executable_identity(command, os.environ)
+    assert executable is not None
+    content = (common.executable_content(executable), executable.size)
+    monkeypatch.setenv("PEERHUB_CONFIG_HOME", str(tmp_path / "config"))
+    launch_probe._record("ag", ag.READ_ONLY_PROBE, P, "observed denials", binary=executable.fingerprint, content=content)
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda kind, workspace, **kw: cli_runtime.CliRuntimeTarget(
+        kind, workspace, command=command, env_extra=kit.env(), **kw))
+    monkeypatch.setattr(cli_runtime.CliRuntimeTarget, "_ag_transport_decision",
+                        lambda *_a, **_kw: AgTransport("stream", "help", None))
+    start = cli_runtime.BoundedProcess.start
+    started = []
+
+    def start_after_unfinished(process, **kwargs):
+        started.append(True)
+        launch_probe._record("ag", ag.READ_ONLY_PROBE, U, "check started, not finished",
+                             binary=executable.fingerprint, content=content)
+        return start(process, **kwargs)
+
+    monkeypatch.setattr(cli_runtime.BoundedProcess, "start", start_after_unfinished)
+    argv = ["--db", str(tmp_path / "store.db"), "ask", "ag", "Reply briefly", "-w", str(kit.ws), "--json"]
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "delivered" and kit.launches == 1
+    assert main(argv) != 0
+    assert "did not finish" in capsys.readouterr().out
+    assert started == [True] and kit.launches == 1
+
+
 @pytest.mark.parametrize("kind", ["cc", "cx"])
 def test_A3_T10_control_other_peers_have_no_notice(tmp_path, kind):
     assert "read_only_check" not in cli_runtime.CliRuntimeTarget(kind, tmp_path).execution_metadata()
@@ -444,6 +621,11 @@ def test_A5_T8_control_copy_pass_keeps_file_specific_fail(tmp_path, policy):
     assert entries[key] == old_fail
     assert ag.read_only_check(base, {}, _results(entries)).status == "refused"
     assert ag.read_only_check(copy, {}, _results(entries)).status == "passed"
+    if policy == 12:
+        snapshot = {"ag": {ag.READ_ONLY_PROBE: saved}}
+        assert ag.fold_read_only_breaches(snapshot) == {}
+        snapshot["ag"][ag.READ_ONLY_PROBE] = ag.merge_read_only_probe(saved, key, _row(P, "X", 4))
+        assert ag.read_only_check(base, {}, snapshot).status == "passed"
 
 
 @pytest.mark.parametrize("own_file", [True, False], ids=["own-file", "control-identical-copy"])

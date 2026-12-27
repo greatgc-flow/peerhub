@@ -926,7 +926,7 @@ def _probe_option_effects(e):
     db = e.tmp / "unused.db"
     calls = []
 
-    def check(label, workspace):
+    def check(label, workspace, **_kwargs):
         calls.append((label, workspace))
         return 0
 
@@ -947,13 +947,37 @@ def _probe_option_effects(e):
 EFFECT.update(dict.fromkeys(("probe --live", "probe --only", "probe --ag-workspace"), _probe_option_effects))
 
 
+def _probe_clear_effect(e):
+    from peerhub.extensions import launch_probe
+
+    db = e.tmp / "unused.db"
+    requests = []
+
+    def check(label, workspace, *, results, recovery):
+        requests.append((label, workspace, recovery))
+        assert results is None
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(launch_probe, "_run_probe", check)
+        options = ["probe", "--live", "--only", "ag.read_only_tools", "--ag-workspace", str(e.tmp)]
+        code, _, err = e.run(db, *options, "--clear-breach", "record", "--reason", "")
+        assert code == 2 and "nonblank --reason" in err and requests == []
+        assert e.run(db, *options, "--clear-breach", "record", "--reason", "reviewed")[0] == 0
+    assert requests == [("ag.read_only_tools", e.tmp, launch_probe._BreachRecovery(("record",), "reviewed"))]
+    assert not db.exists()
+
+
+EFFECT.update(dict.fromkeys(("probe --clear-breach", "probe --reason"), _probe_clear_effect))
+
+
 def _probe_json_effect(e):
     from peerhub.extensions import launch_probe
 
     db = e.tmp / "unused.db"
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(launch_probe.PROBES, "cc.restricted", lambda _: "observed restrictions")
-        patch.setattr(launch_probe, "_record", lambda *args, **kwargs: True)
+        patch.setattr(launch_probe, "_record", lambda *args, **kwargs: launch_probe._Recorded(True))
         assert e.j(db, "probe", "--live", "--only", "cc.restricted") == {
             "checks": [{"name": "cc.restricted", "status": "PASS", "evidence": "observed restrictions", "saved": True}],
         }

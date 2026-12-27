@@ -279,6 +279,7 @@ class ReadOnlyCheck:
     reason: str
     refusal: str | None = None
     command: str | None = None
+    file: Path | None = None
 
 
 @dataclass(frozen=True)
