@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -360,7 +361,7 @@ def test_ascii_mode_emits_only_ascii_bytes() -> None:
 
 @pytest.mark.parametrize(("columns", "expected"), [
     (80, (
-        "Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G\n"
+        "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G\n"
         "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00\n"
         "! A-7D ███▍░░|░ 42% +40.00"
     )),
@@ -391,7 +392,7 @@ def test_wraps_whole_groups_before_dropping_pools() -> None:
         assert len(lines) == max_lines
         assert all(("E-5H" in line) == ("E-7D" in line) for line in lines)
         if max_lines == 1:
-            assert lines[-1].endswith("+3")
+            assert lines[-1].endswith("+1")
         else:
             assert all(name in " ".join(lines) for name in ("A-7D", "B-7D", "D-7D", "E-7D", "E-5H"))
 
@@ -415,11 +416,11 @@ def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
     )
 
 
-def test_line1_maxima_fit_80_columns() -> None:
+def test_line1_keeps_the_first_three_and_drops_from_the_right_at_80_columns() -> None:
     data = _line1_data("M" * 32, "effort-extra", 100, 1_000_000, 999, 999.4, 999.4)
     assert render_statusline(data, budget=200, unicode=False).startswith("M" * 23 + "~/effor~  ")
     assert render_statusline(data, budget=76, unicode=False) == (
-        "MMMMMMMMMMMMMMM~  ctx 100%!  RUN 999  CPU 100%  RAM 999G  GPU0 100% 999/999G"
+        "MMMMMMMMMMMMMMMMMMMMMMM~/effor~  ctx ##### 100%! 1M/1M  RUN 999  CPU 100%"
     )
 
 
@@ -428,10 +429,11 @@ def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
     expected = render_statusline(data, budget=200)
     assert "cc 0" in expected and "GPU1" in expected
     steps = [
+        ("  GPU1 100% 1/1T", ""), ("RAM 1T free", "RAM 1T"), (" cc 0", ""), (" cx 999 ag 999", ""),
+        (" (mine 999)", ""), ("  GPU0 100% 1/1T", ""), ("  RAM 1T", ""), ("  CPU 100%", ""), ("  RUN 999", ""),
         (monitor_leads_view.context_cell(100, None, True, meter=True), "ctx 100%!"),
-        (" cc 0", ""), (" 1M/1M", ""), (" cx 999 ag 999", ""),
-        ("  GPU1 100% 1/1T", ""), ("RAM 1T free", "RAM 1T"),
-        ("/effort", ""), ("M" * 24, "M" * 15 + "…"), (" (mine 999)", ""),
+        (" 1M/1M", ""), ("M" * 24, "M" * 15 + "…"),
+        *(("M" * size + "…", "M" * (size - 1) + "…") for size in range(15, 1, -1)),
     ]
     for old, new in steps:
         assert old in expected
@@ -439,32 +441,94 @@ def test_line1_tightens_only_when_previous_form_does_not_fit() -> None:
         assert render_statusline(data, budget=width) == expected
         expected = expected.replace(old, new)
         assert render_statusline(data, budget=width - 1) == expected
+    assert expected == "M…/effort  ctx 100%!"
 
 
-def test_line1_keeps_gpu_when_huge_host_values_force_drops() -> None:
+def test_line1_below_the_shortest_form_cuts_at_the_right_with_a_mark() -> None:
+    data = _line1_data("Model", "high", 100, 1_000_000, 1, 1.0, 1.0)
+    shortest = "M…/high  ctx 100%!"
+    assert render_statusline(data, budget=cell_width(shortest)) == shortest
+    for width in range(1, cell_width(shortest)):
+        for color in (False, True):
+            line = _strip(render_statusline(data, budget=width, color=color))
+            assert line == shortest[:width - 1] + "…"
+
+
+@pytest.mark.parametrize("first", ["界", "界\u0301", "e\u0301"])
+def test_line1_keeps_the_first_model_character_before_the_right_cut(first: str) -> None:
+    data = StatuslineData(session=SessionInput(model=first + "界", effort="high", used_pct=42.0))
+    shortest = f"{first}…/high  ctx 42%"
+    assert render_statusline(data, budget=cell_width(shortest)) == shortest
+    line = render_statusline(data, budget=cell_width(shortest) - 1)
+    assert line == shortest[:-2] + "…"
+    if first == "界":
+        assert render_statusline(data, budget=16) == "界…/high  ctx 4…"
+
+
+def test_line1_drops_gpu_before_the_fields_to_its_left() -> None:
     data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 1e40, 999.9)
-    line = render_statusline(data, budget=60)
-    assert "GPU0 100% 1/1T" in line and "RUN 999" in line
-    assert "CPU" not in line and "RAM" not in line
+    line = render_statusline(data, budget=76)
+    assert "RUN 999" in line and "CPU 100%" in line
+    assert "RAM" not in line and "GPU" not in line
 
 
-def test_line1_width_and_section_drop_order() -> None:
+def test_line1_kept_fields_are_a_prefix_of_the_importance_order_at_every_width() -> None:
     rng = random.Random(1925)
-    section_order = ("CPU ", "RAM ", "RUN ", "GPU0 ", "ctx ")
+    order = ("/effor", "ctx ", "RUN ", "CPU ", "RAM ", "GPU0 ")
     for index in range(32):
         scale = 1 if index < 24 else 10**(index - 22)
-        data = _line1_data("界" * rng.randint(1, 28), "effort-long", rng.randint(0, 100) * scale,
-                           rng.randint(1, 1_000_000) * scale, rng.randint(0, 999) * scale,
-                           rng.uniform(0, 999.9) * scale, rng.uniform(0, 999.9) * scale,
-                           zero_peer=bool(index % 2), gpus=1 + index % 3)
+        data = _line1_data(("界" if index % 2 else "M") * rng.randint(1, 28), "effort-long",
+                           rng.randint(0, 100) * scale, rng.randint(1, 1_000_000) * scale,
+                           rng.randint(0, 999) * scale, rng.uniform(0, 999.9) * scale,
+                           rng.uniform(0, 999.9) * scale, zero_peer=bool(index % 3), gpus=1 + index % 3)
         full = render_statusline(data, budget=1000)
-        for width in range(1, max(200, cell_width(full) + 1) + 1):
+        floor = None
+        for width in range(1, cell_width(full) + 2):
             line = _strip(render_statusline(data, budget=width, color=True))
             assert cell_width(line) <= width
-            present = [section in line for section in section_order]
-            assert present == sorted(present), (width, line)
-            if scale == 1 and width >= 76:
-                assert all(present), (width, line)
+            present = [field in line for field in order]
+            assert present == sorted(present, reverse=True), (width, line)
+            if floor is None and present[0] and present[1] and "%" in line:
+                floor = width
+            if floor is not None:
+                assert present[0] and present[1], (width, line)
+        assert floor is not None and floor <= 40
+
+
+def test_healthy_pools_are_removed_before_attention_pools_at_every_width() -> None:
+    for marked in ((), (0,), (3, 4), (0, 2, 4), (0, 1, 2, 3, 4)):
+        pools = [_pool("p", f"Q{i}-7D", pool_ref=f"quota:p{i}:Q{i}-7D", family=f"f{i}",
+                       reserve="low" if i in marked else "ok") for i in range(5)]
+        _assert_removal_order(StatuslineData(pools=pools), {f"Q{i}-7D" for i in marked})
+
+
+def test_a_healthy_top_pool_is_removed_before_its_marked_5h_pool() -> None:
+    data = StatuslineData(pools=[_pool("p", "Q0-7D"), _pool("p", "Q1-5H", reserve="low")])
+    _assert_removal_order(data, {"Q1-5H"})
+    assert render_statusline(data, budget=16, max_lines=1).splitlines()[1] == "! Q1-5H 50%!  +1"
+
+
+def _assert_removal_order(data: StatuslineData, marked: set[str]) -> None:
+    order = _pool_names(render_statusline(data, budget=1000))
+    assert len(order) == len(data.pools)
+    for max_lines in (1, 2, 3):
+        for width in range(1, 201):
+            lines = render_statusline(data, budget=width, max_lines=max_lines, color=True).splitlines()[1:]
+            assert all(cell_width(_strip(line)) <= width for line in lines)
+            kept = _pool_names(_strip(" ".join(lines)))
+            warned = [name for name in order if name in marked]
+            healthy = [name for name in order if name not in marked]
+            kept_healthy = [name for name in kept if name not in marked]
+            kept_warned = [name for name in kept if name in marked]
+            assert kept == [name for name in order if name in kept]
+            assert kept_healthy == healthy[:len(kept_healthy)], (width, lines)
+            assert kept_warned == warned[:len(kept_warned)], (width, lines)
+            if kept_healthy:
+                assert kept_warned == warned, (width, max_lines, lines)
+
+
+def _pool_names(text: str) -> list[str]:
+    return re.findall(r"Q\d-(?:7D|5H)", text)
 
 
 def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() -> None:

@@ -58,13 +58,11 @@ class _Line1State:
     mine: bool = True
     only_first_gpu: bool = False
     ram_free_label: bool = True
-    effort: bool = True
     model_limit: int = 24
     cpu: bool = True
     ram: bool = True
     run: bool = True
     gpu: bool = True
-    context: bool = True
 
 
 @dataclass
@@ -73,8 +71,7 @@ class _PoolState:
     unmarked_pace: bool = True
     marked_bars: bool = True
     marked_pace: bool = True
-    dropped_unmarked: int = 0
-    dropped_marked: int = 0
+    dropped: int = 0
 
 
 def use_color(
@@ -190,26 +187,28 @@ def _join(fields: Sequence[Cell]) -> Cell:
 def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, color: bool) -> list[Cell]:
     fields: list[Cell] = []
     session = data.session
-    model = fit_text(_safe_text(session.model, unicode), state.model_limit, unicode)
-    effort = fit_text(_safe_text(session.effort, unicode), 6, unicode) if state.effort else ""
+    name = _safe_text(session.model, unicode)
+    # The first visible character survives every limit: its own width plus the mark's cell.
+    floor = next((width for char in name if (width := cell_width(char))), 0) + 1
+    model = fit_text(name, max(state.model_limit, floor), unicode)
+    effort = fit_text(_safe_text(session.effort, unicode), 6, unicode)
     label = "/".join(filter(None, (model, effort)))
     if label:
         fields.append((label, label))
 
-    if state.context:
-        context = ""
-        painted = ""
-        if session.used_pct is not None:
-            context = context_cell(session.used_pct, None, unicode, meter=state.meter)
-            painted = paint_context_cell(context, session.used_pct) if color else context
-        elif session.input_tokens is not None:
-            context = painted = context_cell(None, session.input_tokens, unicode)
-        if state.tokens and session.input_tokens is not None and session.context_window_size is not None:
-            counts = f"{format_compact(session.input_tokens)}/{format_compact(session.context_window_size)}"
-            context = f"{context if session.used_pct is not None else 'ctx'} {counts}"
-            painted = f"{painted if session.used_pct is not None else 'ctx'} {counts}"
-        if context:
-            fields.append((context, painted))
+    context = ""
+    painted = ""
+    if session.used_pct is not None:
+        context = context_cell(session.used_pct, None, unicode, meter=state.meter)
+        painted = paint_context_cell(context, session.used_pct) if color else context
+    elif session.input_tokens is not None:
+        context = painted = context_cell(None, session.input_tokens, unicode)
+    if state.tokens and session.input_tokens is not None and session.context_window_size is not None:
+        counts = f"{format_compact(session.input_tokens)}/{format_compact(session.context_window_size)}"
+        context = f"{context if session.used_pct is not None else 'ctx'} {counts}"
+        painted = f"{painted if session.used_pct is not None else 'ctx'} {counts}"
+    if context:
+        fields.append((context, painted))
 
     if state.run and data.activity:
         total, peers = running_counts(data.activity)
@@ -239,21 +238,21 @@ def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, co
     return fields
 
 
+# Fields are drawn in order of importance; model/effort and context are never removed. While line 1 is too
+# wide: shorten the fields right of context, remove them from the right, then shorten context and model name.
 _LINE1_STEPS: tuple[tuple[str, bool | int], ...] = (
-    ("meter", False),
-    ("zero_peers", False),
-    ("tokens", False),
-    ("peer_counts", False),
     ("only_first_gpu", True),
     ("ram_free_label", False),
-    ("effort", False),
-    ("model_limit", 16),
+    ("zero_peers", False),
+    ("peer_counts", False),
     ("mine", False),
-    ("cpu", False),
-    ("ram", False),
-    ("run", False),
     ("gpu", False),
-    ("context", False),
+    ("ram", False),
+    ("cpu", False),
+    ("run", False),
+    ("meter", False),
+    ("tokens", False),
+    *(("model_limit", cells) for cells in range(16, 1, -1)),
 )
 
 
@@ -265,7 +264,7 @@ def _fit_line1(data: StatuslineData, budget: int, *, unicode: bool, color: bool)
             return rendered
         setattr(state, attr, value)
         plain, rendered = _join(_line1_fields(data, state, unicode=unicode, color=color))
-    return fit_text(rendered, budget, unicode)
+    return fit_text(rendered, budget, unicode, painted=True)
 
 
 def _pack(groups: Sequence[Cell], budget: int, max_lines: int) -> list[str] | None:
@@ -296,12 +295,12 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
         (row, depth, name, pool_needs_attention(row)) for (row, depth), name in zip(ordered, names, strict=True)
     ]
     groups = pool_family_ranges(ordered)
-    unmarked = [i for i, entry in enumerate(entries) if not entry[3]]
-    marked = [i for i, entry in enumerate(entries) if entry[3]]
     state = _PoolState()
+    # Healthy pools from the end, then attention pools from the end: a warning outlasts every healthy pool.
+    removal = sorted(range(len(entries)), key=lambda index: (entries[index][3], -index))
 
     def pack() -> list[str] | None:
-        dropped = set(unmarked[len(unmarked) - state.dropped_unmarked:]) | set(marked[:state.dropped_marked])
+        dropped = set(removal[:state.dropped])
         rendered: list[Cell] = []
         for start, stop in groups:
             fields: list[Cell] = []
@@ -316,18 +315,18 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
                 ))
             if fields:
                 rendered.append(_join(fields))
-        if dropped:
-            count = f"+{len(dropped)}"
+        if state.dropped:
+            count = f"+{state.dropped}"
             rendered.append((count, count))
         return _pack(rendered, budget, max_lines)
 
+    # Shorten every entry first; then remove pools.
     steps = [
         ("bar_cells", SHORT_BAR_CELLS),
         ("unmarked_pace", False),
-        *(("dropped_unmarked", count) for count in range(1, len(unmarked) + 1)),
         ("marked_bars", False),
         ("marked_pace", False),
-        *(("dropped_marked", count) for count in range(1, len(marked) + 1)),
+        *(("dropped", count) for count in range(1, len(entries) + 1)),
     ]
     result = pack()
     for attr, value in steps:

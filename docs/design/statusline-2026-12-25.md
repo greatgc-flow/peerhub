@@ -1,4 +1,4 @@
-# `peerhub statusline`: the monitor's facts as a Claude Code status line (2026-12-25, rewritten 12-26)
+# `peerhub statusline`: the monitor's facts as a Claude Code status line (2026-12-25, rewritten 12-26, fitting order 12-27)
 
 This note replaces the earlier designs, including every snapshot and refresher variant.
 
@@ -54,44 +54,48 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 
 - A **group** is a top-level pool and the pools listed under it (a 5-hour window with its weekly pool). A line
   breaks only between groups. Lines are filled in the monitor's order.
+- **Importance** on line 1 is position, from the top left: model and effort, context, running asks, CPU, RAM, GPU.
+  What is kept is always a prefix of that order (owner's rule, 12-27). Pools are drawn in the monitor's order, which
+  is not an order of importance: there, attention decides what is removed first.
 - Wrapping comes first. Only when the groups do not fit the allowed lines: bars 8 to 5 cells; pace of unmarked
-  pools; unmarked pools from the end; bars of marked pools; their pace; marked pools from the start. Each step
-  repacks. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
+  pools; bars of marked pools; their pace; then healthy pools from the end, then attention pools from the end, one
+  at a time. Each step repacks. A removed top pool leaves the pools listed under it as the group. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
   when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
-  steps apply to it too (one very wide marked group therefore makes unmarked pools go before its bars do). When a
-  step drops a group's top pool, the pools still shown under it remain the group. A `COLUMNS` below 5 counts as
-  unusable.
+  steps apply to it too. A `COLUMNS` below 5 counts as unusable.
+- **A warning does not hide:** no attention pool is counted in `+N` while a healthy pool is still shown.
 - Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
   name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
-  widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!`), token counts
-  `1M/1M`, running asks up to 999 in total, for the session and for each of three peers, CPU 100%, RAM up to
-  999.9 GiB free, one GPU at 100% with up to 999.9/999.9 GiB. The longest compact memory cells use `999G`.
-  Fields are joined by two spaces.
+  widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!` with a meter of
+  5 cells), token counts `1M/1M`, running asks up to 999 in total, for the session and for each of three peers, CPU
+  100%, RAM up to 999.9 GiB free, one GPU at 100% with up to 999.9/999.9 GiB. The longest compact memory cells use
+  `999G`. Fields are joined by two spaces.
 
 | Step | Cells saved (at the maxima) | Widest line after it |
 |---|---|---|
 | full form | | 140 |
-| 1 context meter off (`ctx 100%!`) | 6 | 134 |
-| 2 peers with 0 running off | 0 (up to 15 when all three are 0) | 134 |
-| 3 token counts off (they follow the percent after one space) | 6 | 128 |
-| 4 per-peer counts off (`RUN 999 (mine 999)`) | 21 | 107 |
-| 5 GPUs after the first off | 20 for each further GPU | 107 |
-| 6 RAM label shortened to `RAM 999G` | 5 | 102 |
-| 7 effort off (Claude Code shows it itself) | 7 | 95 |
-| 8 model name limited to 16 cells | 8 | 87 |
-| 9 session count off (`RUN 999`) | 11 | **76** |
+| 1 GPUs after the first off | 20 for each further GPU | 140 |
+| 2 RAM label shortened to `RAM 999G` | 5 | 135 |
+| 3 peers with 0 running off | 0 (up to 15 when all three are 0) | 135 |
+| 4 per-peer counts off (`RUN 999 (mine 999)`) | 21 | 114 |
+| 5 session count off (`RUN 999`) | 11 | 103 |
+| 6 GPU off | 20 | 83 |
+| 7 RAM off | 10 | 73 |
+| 8 CPU off | 10 | 63 |
+| 9 `RUN` off | 9 | 54 |
+| 10 context meter off (`ctx 100%!`) | 6 | 48 |
+| 11 token counts off | 6 | 42 |
+| 12 model name limited to 16 cells, then one cell less each time, down to the first character and the mark | 8, then 1 each | 20 (21 when the first character is wide) |
 
-So at 80 columns (76 usable) **no section is dropped** for values up to the maxima. Only on a narrower terminal, or
-with values beyond them, sections go, one at a time and in this order: CPU, RAM, `RUN`, GPU with its VRAM, context;
-last, the model name is cut to the budget. GPU and VRAM go last of the host values because they are what the owner
-asked this line to show; CPU goes first because its value changes fastest and says least a moment later. A property
-test draws generated values up to the maxima (and some beyond) at every budget from 1 cell up: no line is wider than
-the budget, and among the sections that have data a section is dropped only after every section before it in this order.
+Steps 1 to 5 keep every field. Model, effort and context are never removed, so at 80 columns (76 usable) the
+maxima lose GPU and RAM and keep the context meter and token counts. Below the width of the shortest form (20 cells
+at the maxima, 21 when the first character of the model name is wide) the line is cut at the right end with the mark `…` (`~` in ASCII); no extra line is added, because
+the pool rows own the other lines. A property test draws generated values up to the maxima (and some beyond) at
+every budget from 1 cell up: no line is wider than the budget and the fields present are a prefix of the order.
 
 Sample with invented values, `COLUMNS=80`:
 
 ```text
-Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G
+Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G
 E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
 ! A-7D ███▍░░|░ 42% +40.00
 ```
@@ -156,8 +160,9 @@ test shows that a test reaching one fails.
    probe got the 0.5 s limit; a stalled store read and a stalled output end at the limit with exit 0.
 2. Width: known `COLUMNS` and unknown; `--glyphs ascii`; groups never split across lines; one, two and three allowed lines; `+N` only
    after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget.
-3. Line 1: at the maxima and 80 columns every section is present; the property test above; each step is applied only
-   when the line before it is too wide.
+3. Line 1: the property test above; each step is applied only when the line before it is too wide; below the
+   shortest form the cut ends with the mark. Pools: at every width no attention
+   pool is missing while a healthy one is shown, and within each class the ones shown are the first ones.
 4. Install: recorded absolute launcher, each quoting branch, `--max-lines`, ours at another path, a wrapped command
    treated as foreign, foreign, blank object
    round trip, changed-before-replace; status for a path that no longer exists.
