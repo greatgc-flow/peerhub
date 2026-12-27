@@ -12,10 +12,28 @@ than even burn. A fresh pool with low or exhausted reserve or a rest pace gets `
 Stale pools are dimmed and show their age. Once the window resets, its old LEFT and PACE are unavailable.
 
 `--max-lines N` sets the maximum number of quota rows (default 2, minimum 1). Related pools wrap as a group.
-The command reduces quota detail only after wrapping, and `+N` counts pools omitted to fit. The width is
+The command reduces quota detail only after wrapping. The width is
 `COLUMNS - 4`, or the detected terminal width minus four, with a 76-column fallback. Claude Code's custom
-padding can reduce the actual space. On a tight first row, detail shrinks before CPU, RAM, RUN, GPU and
-context are dropped in that order.
+padding can reduce the actual space.
+
+## Narrow terminals
+
+Fields are ordered by importance from the top left: model and effort, context, running asks, CPU, RAM, GPU.
+The same holds for pools: the first pool is the most important.
+
+Line 1 is shortened only as far as the width needs, in this order:
+
+1. The fields right of context lose detail: GPUs after the first, the word `free`, peers with 0 running,
+   per-peer counts, the session's own count.
+2. They are removed from the right: GPU, RAM, CPU, `RUN`.
+3. Context loses its meter, then its token counts.
+4. The model name shrinks cell by cell, down to one character and a mark (`M…/high  ctx 42%`).
+
+Model, effort and context are never removed. When even their shortest form is wider than the terminal, the
+line is cut at the right end and ends with `…` (`~` with ASCII glyphs), so context and then effort are cut off.
+
+On the pool rows, bars and PACE are shortened first. Then pools are removed from the end, attention or not,
+so the ones shown are always the first ones; `+N` counts the rest.
 
 CPU and RAM are sampled directly. The status line uses the [monitor's NVIDIA GPU reader](monitor.md#system).
 Its 0.5-second budget covers both the in-process NVML read and any `nvidia-smi` fallback. The draw leaves
@@ -31,7 +49,7 @@ Use `--glyphs auto|unicode|ascii` to control the glyphs.
 Invented values at `COLUMNS=80` and `COLUMNS=120`.
 
 ```text
-Fable 5.2  ctx 42%  RUN 7 (mine 2)  CPU 11%  RAM 11.1G  GPU0 22% 2.5/16G
+Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G
 E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
 ! A-7D ███▍░░|░ 42% +40.00
 ```
