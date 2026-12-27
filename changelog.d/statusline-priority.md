@@ -1,1 +1,1 @@
-- The status line keeps model, effort and context at any width: on a narrow terminal it removes GPU, RAM, CPU and RUN from the right before shortening them, and removes pools from the end so the ones shown are always the first.
+- The status line keeps model, effort and context at any width: on a narrow terminal it removes GPU, RAM, CPU and RUN from the right before shortening them, and removes healthy pools before attention (`!`) pools, each from the end.

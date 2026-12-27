@@ -18,8 +18,8 @@ padding can reduce the actual space.
 
 ## Narrow terminals
 
-Fields are ordered by importance from the top left: model and effort, context, running asks, CPU, RAM, GPU.
-The same holds for pools: the first pool is the most important.
+Line 1 fields are ordered by importance from the top left: model and effort, context, running asks, CPU, RAM, GPU.
+Pools are drawn in the monitor's order, which is not an order of importance; a warning (`!`) outranks it.
 
 Line 1 is shortened only as far as the width needs, in this order:
 
@@ -32,8 +32,8 @@ Line 1 is shortened only as far as the width needs, in this order:
 Model, effort and context are never removed. When even their shortest form is wider than the terminal, the
 line is cut at the right end and ends with `…` (`~` with ASCII glyphs), so context and then effort are cut off.
 
-On the pool rows, bars and PACE are shortened first. Then pools are removed from the end, attention or not,
-so the ones shown are always the first ones; `+N` counts the rest.
+On the pool rows, bars and PACE are shortened first. Then healthy pools are removed from the end, and only
+after all of them the `!` pools, from the end. The drawn order stays; `+N` counts the removed pools.
 
 CPU and RAM are sampled directly. The status line uses the [monitor's NVIDIA GPU reader](monitor.md#system).
 Its 0.5-second budget covers both the in-process NVML read and any `nvidia-smi` fallback. The draw leaves

@@ -484,23 +484,40 @@ def test_line1_kept_fields_are_a_prefix_of_the_importance_order_at_every_width()
         assert floor is not None and floor <= 40
 
 
-def test_pools_kept_are_the_first_ones_in_order_at_every_width() -> None:
+def test_healthy_pools_are_removed_before_attention_pools_at_every_width() -> None:
     for marked in ((), (0,), (3, 4), (0, 2, 4), (0, 1, 2, 3, 4)):
         pools = [_pool("p", f"Q{i}-7D", pool_ref=f"quota:p{i}:Q{i}-7D", family=f"f{i}",
                        reserve="low" if i in marked else "ok") for i in range(5)]
-        data = StatuslineData(pools=pools)
-        order = [name for name in _pool_names(render_statusline(data, budget=1000))]
-        assert len(order) == 5
-        for max_lines in (1, 2, 3):
-            for width in range(1, 201):
-                lines = render_statusline(data, budget=width, max_lines=max_lines, color=True).splitlines()[1:]
-                assert all(cell_width(_strip(line)) <= width for line in lines)
-                kept = _pool_names(_strip("\n".join(["", *lines])))
-                assert kept == order[:len(kept)], (marked, max_lines, width, lines)
+        _assert_removal_order(StatuslineData(pools=pools), {f"Q{i}-7D" for i in marked})
+
+
+def test_a_healthy_top_pool_is_removed_before_its_marked_5h_pool() -> None:
+    data = StatuslineData(pools=[_pool("p", "Q0-7D"), _pool("p", "Q1-5H", reserve="low")])
+    _assert_removal_order(data, {"Q1-5H"})
+    assert render_statusline(data, budget=16, max_lines=1).splitlines()[1] == "! Q1-5H 50%!  +1"
+
+
+def _assert_removal_order(data: StatuslineData, marked: set[str]) -> None:
+    order = _pool_names(render_statusline(data, budget=1000))
+    assert len(order) == len(data.pools)
+    for max_lines in (1, 2, 3):
+        for width in range(1, 201):
+            lines = render_statusline(data, budget=width, max_lines=max_lines, color=True).splitlines()[1:]
+            assert all(cell_width(_strip(line)) <= width for line in lines)
+            kept = _pool_names(_strip(" ".join(lines)))
+            warned = [name for name in order if name in marked]
+            healthy = [name for name in order if name not in marked]
+            kept_healthy = [name for name in kept if name not in marked]
+            kept_warned = [name for name in kept if name in marked]
+            assert kept == [name for name in order if name in kept]
+            assert kept_healthy == healthy[:len(kept_healthy)], (width, lines)
+            assert kept_warned == warned[:len(kept_warned)], (width, lines)
+            if kept_healthy:
+                assert kept_warned == warned, (width, max_lines, lines)
 
 
 def _pool_names(text: str) -> list[str]:
-    return re.findall(r"Q\d-7D", text)
+    return re.findall(r"Q\d-(?:7D|5H)", text)
 
 
 def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() -> None:
@@ -512,12 +529,12 @@ def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() ->
     assert len(render_statusline(data, budget=1, max_lines=2).splitlines()) == 1
 
 
-def test_children_are_dropped_before_their_root() -> None:
+def test_remaining_children_stay_together_after_the_root_is_dropped() -> None:
     data = StatuslineData(pools=[
-        _pool("a", "A-7D"),
+        _pool("a", "An-example-weekly-window-with-a-long-label-7D"),
+        _pool("a", "A-1H", reserve="low"),
         _pool("a", "A-2H", reserve="low"),
-        _pool("a", "An-example-window-with-a-long-label-1H", reserve="low"),
     ])
     lines = render_statusline(data, budget=37, max_lines=2).splitlines()
-    assert "A-7D" in lines[1] and "A-2H" in lines[1]
+    assert "A-1H" in lines[1] and "A-2H" in lines[1]
     assert lines[-1].endswith("+1")

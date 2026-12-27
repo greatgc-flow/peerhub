@@ -54,15 +54,15 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 
 - A **group** is a top-level pool and the pools listed under it (a 5-hour window with its weekly pool). A line
   breaks only between groups. Lines are filled in the monitor's order.
-- **Importance** is position, from the top left: model and effort, context, running asks, CPU, RAM, GPU on line 1;
-  the pools in the monitor's order below. What is kept is always a prefix of that order (owner's rule, 12-27).
+- **Importance** on line 1 is position, from the top left: model and effort, context, running asks, CPU, RAM, GPU.
+  What is kept is always a prefix of that order (owner's rule, 12-27). Pools are drawn in the monitor's order, which
+  is not an order of importance: there, attention decides what is removed first.
 - Wrapping comes first. Only when the groups do not fit the allowed lines: bars 8 to 5 cells; pace of unmarked
-  pools; bars of marked pools; their pace; then pools from the end, one at a time, attention or not. Each step
-  repacks. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
+  pools; bars of marked pools; their pace; then healthy pools from the end, then attention pools from the end, one
+  at a time. Each step repacks. A removed top pool leaves the pools listed under it as the group. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
   when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
   steps apply to it too. A `COLUMNS` below 5 counts as unusable.
-- **Trade-off:** an attention pool near the end is removed before a healthy pool before it. Position decides, so the
-  set on screen does not change with health; `+N` shows that pools are missing.
+- **A warning does not hide:** no attention pool is counted in `+N` while a healthy pool is still shown.
 - Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
   name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
   widest line that the **assumed maxima** can produce: model 24, effort 6, context 100% (`ctx 100%!` with a meter of
@@ -161,7 +161,8 @@ test shows that a test reaching one fails.
 2. Width: known `COLUMNS` and unknown; `--glyphs ascii`; groups never split across lines; one, two and three allowed lines; `+N` only
    after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget.
 3. Line 1: the property test above; each step is applied only when the line before it is too wide; below the
-   shortest form the cut ends with the mark. Pools: at every width the ones shown are the first ones.
+   shortest form the cut ends with the mark. Pools: at every width no attention
+   pool is missing while a healthy one is shown, and within each class the ones shown are the first ones.
 4. Install: recorded absolute launcher, each quoting branch, `--max-lines`, ours at another path, a wrapped command
    treated as foreign, foreign, blank object
    round trip, changed-before-replace; status for a path that no longer exists.

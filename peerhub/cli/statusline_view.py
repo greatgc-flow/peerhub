@@ -293,13 +293,18 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
     ]
     groups = pool_family_ranges(ordered)
     state = _PoolState()
+    # Healthy pools from the end, then attention pools from the end: a warning outlasts every healthy pool.
+    removal = sorted(range(len(entries)), key=lambda index: (entries[index][3], -index))
 
     def pack() -> list[str] | None:
-        kept = len(entries) - state.dropped
+        dropped = set(removal[:state.dropped])
         rendered: list[Cell] = []
         for start, stop in groups:
             fields: list[Cell] = []
-            for row, depth, name, marked_entry in entries[start:min(stop, kept)]:
+            for index in range(start, stop):
+                if index in dropped:
+                    continue
+                row, depth, name, marked_entry = entries[index]
                 fields.append(_render_pool_entry(
                     row, name, depth, show_bar=marked_entry and state.marked_bars, bar_cells=state.bar_cells,
                     show_pace=state.marked_pace if marked_entry else state.unmarked_pace,
@@ -312,7 +317,7 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
             rendered.append((count, count))
         return _pack(rendered, budget, max_lines)
 
-    # Shorten every entry first; then remove pools from the end, so the kept ones are the first ones.
+    # Shorten every entry first; then remove pools.
     steps = [
         ("bar_cells", SHORT_BAR_CELLS),
         ("unmarked_pace", False),
