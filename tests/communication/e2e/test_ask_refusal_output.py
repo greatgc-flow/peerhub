@@ -207,6 +207,11 @@ def test_blank_stream_json_uses_validation_envelope(tmp_path, monkeypatch, capsy
     assert not calls
 
 
+def _assert_no_worker_lines(err):
+    assert "Check whether the old ask is still running" not in err
+    assert "Use a new stream only" not in err
+
+
 @pytest.mark.parametrize("flags", [[], ["--verbose"]])
 def test_worker_exit_hint_adds_human_only_recovery_lines(monkeypatch, capsys, flags):
     result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
@@ -226,14 +231,18 @@ def test_worker_exit_hint_is_absent_from_json_and_receipt(monkeypatch, capsys):
                                      error={"code": "worker_exit_error", "message": "worker exited"})
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, "--json"]) == 1
-    payload = json.loads(capsys.readouterr().out)
+    output = capsys.readouterr()
+    _assert_no_worker_lines(output.err)
+    payload = json.loads(output.out)
     assert "Do not retry this stream." in payload["error"]["next"]
     assert "new stream only" not in payload["error"]["next"]
     result = _failed_writable_result(status="uncertain", reason="worker_exit_error",
                                      error={"code": "worker_exit_error", "message": "worker exited"})
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, "--receipt-only"]) == 1
-    receipt = json.loads(capsys.readouterr().out)["rows"][0]
+    output = capsys.readouterr()
+    _assert_no_worker_lines(output.err)
+    receipt = json.loads(output.out)["rows"][0]
     assert receipt["next"] == payload["error"]["next"][:200]
 
 
@@ -244,8 +253,7 @@ def test_worker_exit_hint_is_absent_from_other_output_modes(monkeypatch, capsys,
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, *flags]) == 1
     output = capsys.readouterr()
-    assert "Check whether the old ask is still running" not in output.err
-    assert "Use a new stream only" not in output.err
+    _assert_no_worker_lines(output.err)
 
 
 def test_worker_exit_hint_is_absent_with_response_out(tmp_path, monkeypatch, capsys):
@@ -254,8 +262,7 @@ def test_worker_exit_hint_is_absent_with_response_out(tmp_path, monkeypatch, cap
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, "--response-out", str(tmp_path / "reply.txt")]) == 1
     output = capsys.readouterr()
-    assert "Check whether the old ask is still running" not in output.err
-    assert "Use a new stream only" not in output.err
+    _assert_no_worker_lines(output.err)
 
 
 def test_held_claim_has_no_new_stream_invitation(monkeypatch, capsys):
@@ -263,7 +270,7 @@ def test_held_claim_has_no_new_stream_invitation(monkeypatch, capsys):
     monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
     assert main([*ARGV, "--verbose"]) == 1
     output = capsys.readouterr()
-    assert "Use a new stream only" not in output.err
+    _assert_no_worker_lines(output.err)
 
 
 def test_worker_exit_quota_override_precedes_human_hint(monkeypatch, capsys):
@@ -274,7 +281,7 @@ def test_worker_exit_quota_override_precedes_human_hint(monkeypatch, capsys):
     assert main([*ARGV, "--verbose"]) == 1
     output = capsys.readouterr()
     assert "Check provider quota before new work." in output.err
-    assert "Check whether the old ask is still running" not in output.err
+    _assert_no_worker_lines(output.err)
 
 
 SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outside the scan)"
