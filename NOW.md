@@ -6,10 +6,10 @@ Updated: 2026-12-27
 
 ## State
 
-- Released [v0.47.22](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.22) on 2026-12-27 via release-prep #1421 (PyPI run 52058035356): read-only ag asks survive routine agy updates and the installed package can run the check (#1403, #1404), a withheld reply names its cause (#1401), and a failed writable ask reports the edits it left (#1402). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
+- Released [v0.47.22](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.22) on 2026-12-27 via release-prep #1421 (PyPI run 52058035356): read-only ag asks survive routine agy updates and the installed package can run the check (#1403, #1404), a withheld reply names its cause (#1401, confirmed with one cx ask in the environment that failed), and a failed writable ask reports the edits it left (#1402). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
 - Venvs: each host moves to 0.47.22 when it has no running ask or open monitor. Observed versions: cc 2.1.358, codex 0.180.0, agy 1.6.4 ([live check](docs/model-profiles/live-check-2026-12-25.md)).
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). Probe event shapes before adopting a new version: [upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
-- On main for the next release: a recorded breach of the ag read-only check stays until it is cleared by ID (#1369), and a provider limit reached after tools ran is named as a limit (#1422). Open: one cx ask with 0.47.22 in the environment that failed, to confirm the cause of #1401.
+- On main for the next release: a recorded breach of the ag read-only check stays until it is cleared by ID (#1369), and a provider limit reached after tools ran is named as a limit (#1422).
 - Open limits: a big folder is still refused (#1366). Killing only the ask does not stop a writable turn (#1362).
 - Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released).
 
