@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.23] - 2026-12-27
+
+- Keep ag read-only breaches in history across reruns, cache eviction and policy changes. Clear named breaches with a reason and a complete passing check.
+- Every launch probe refuses to overwrite a damaged or unreadable results file and stops before launching.
+- Report structured usage limits after tool execution in Codex, Claude Code and Antigravity ask results and receipts. Antigravity records the limit even if the stream remains uncertain, and third-party evidence gates the profile's third-party pool. A transient Claude Code throttle leaves the pool open (#1422).
+- Keep read-only workspace verdicts and their recovery advice ahead of quota diagnosis. Preserve a settled Antigravity limit in ask results and replay, and use only the first nonblank terminal error line or first nonblank stderr line after tool execution (#1422).
+- Keep a complete workspace comparison when a host-check retry is blocked before its turn. Document when the JSON workspace change count can be null or absent (#1402).
+- On a narrow terminal the status line removes GPU, RAM, CPU and RUN from the right before it shortens context and the model name, and never removes model, effort or context; below their shortest form the line is cut at the right with a mark. Pool entries lose bars and pace before any pool is removed; healthy pools go before attention (`!`) pools, each from the end.
+
 ## [0.47.22] - 2026-12-26
 
 - Run `peerhub probe --live --only ag.read_only_tools` once after this PeerHub upgrade to save a policy-13 PASS. The check is included in the installed package.
