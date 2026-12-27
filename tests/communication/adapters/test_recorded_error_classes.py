@@ -8,20 +8,22 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from peerhub.cli.ask_cmd import _outcome_facts
 from peerhub.extensions import batch
-from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag, ag_transport, common
+from peerhub.extensions.adapters import CliRuntimeTarget, SPECS, ag, ag_transport, common, process
 from peerhub.extensions.adapters.common import classify_refusal_text
 from peerhub.extensions.adapters.process import decode_stderr
 from peerhub.extensions.ask import ask
-from peerhub.extensions.quota_refusal import reset_in_seconds
+from peerhub.extensions.quota_refusal import record_refusal, reset_in_seconds
 from peerhub.extensions.runtime_contract import RuntimeTargetError
-from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_TOOL, REAL_DETECT, Kit, Probes, _events, _nd,
-                                                                _quota_in_step_only, _with_status)
+from tests.communication.adapters.test_ag_stdin_stream import (CID, QUOTA_AFTER_TOOL, QUOTA_STOP, REAL_DETECT, Kit, Probes,
+                                                                STDERR_3P_5H, _events, _nd, _quota_in_step_only, _with_status)
 from tests.communication.test_provider_refusal import AG_QUOTA_EXIT_3_OUTPUT as Q_STDERR
 from tests.communication.bridge_helpers import bseed
 from tests.communication.harness.bridge import BridgeHarness
@@ -137,6 +139,85 @@ def test_a_refusal_text_after_a_tool_step_stays_uncertain(tmp_path, kind, stdout
     result, detail = _cycle(tmp_path, _cli(tmp_path / "p", kind, stdout))
     assert (result.status, result.certainty, detail["reason"]) == ("uncertain", "STARTED", "worker_exit_error")
     assert detail["worker_exit"]["exit_code"] == 1
+
+
+@pytest.mark.parametrize("kind", ["cx", "cc", "ag"])
+@pytest.mark.parametrize("ending", ["refused", "after_tools", "uncertain", "quoted", "throttle"])
+def test_provider_limit_class_evidence_and_pool(tmp_path, monkeypatch, kind, ending):
+    limited = ending in ("refused", "after_tools", "uncertain")
+    phrase = "You've hit your usage limit. Try again in 30m."
+    throttle = "Server is temporarily limiting requests (not your usage limit). Try again in 30s."
+    reset, reason = "30m", "usage_limit"
+    exit_code = 1
+    if kind == "cx":
+        events = [*CX_HEAD, *([] if ending == "refused" else [CX_TOOL])]
+        if limited:
+            events.append(_err(phrase))
+            if ending == "uncertain":
+                events.append({"type": "item.completed", "item": {"type": "error", "id": "i1"}})
+            events.append({"type": "turn.failed"})
+        elif ending == "quoted":
+            events = [*events, {"type": "item.completed", "item": {"type": "command_execution",
+                       "id": "i2", "aggregated_output": phrase}}, {"type": "turn.failed"}]
+        else:
+            events.append(_failed(throttle))
+        target = _cli(tmp_path / "p", kind, _jsonl(*events), exit_code=exit_code)
+    elif kind == "cc":
+        events = [] if ending == "refused" else [CC_TOOL]
+        if ending == "quoted":
+            stdout = _jsonl(*events, {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": phrase}]}})
+        else:
+            stdout = _cc(phrase if limited else throttle, *events)
+        target = _cli(tmp_path / "p", kind, stdout, exit_code=0 if ending == "uncertain" else exit_code)
+    else:
+        reset = "2h53m9s"
+        wait = process.BoundedProcess.wait
+        monkeypatch.setattr(process.BoundedProcess, "wait",
+                            lambda self, **kw: replace(wait(self, **kw), tree_exited=ending != "uncertain"))
+        if ending == "refused":
+            reason, reset, stdout, stderr = "quota_exhausted", "3h28m24s", "", QUOTA_EXIT3
+        elif limited:
+            stdout, stderr = QUOTA_STOP, STDERR_3P_5H
+        elif ending == "quoted":
+            stdout, stderr = _quota_in_step_only(), ""
+        else:
+            stdout, stderr = QUOTA_STOP, throttle
+        target = Kit(tmp_path).replay(stdout, exit_code=3, stderr=stderr, stream=True, writable=False)
+    result, detail = _cycle(tmp_path, target)
+    expected_status = ("not_executed" if ending == "refused" else
+                       "incomplete" if kind == "ag" and ending == "after_tools" else "uncertain")
+    assert result.status == expected_status
+    limit = {"reason": reason, "reset_time": reset} if limited else None
+    pool = {"cx": "X-5H", "cc": "C-5H", "ag": "G-5H"}[kind]
+    pools = [pool]
+    if kind == "ag":
+        pools.append("3P-5H")
+        if limited and ending != "refused":
+            pool = "3P-5H"
+            limit["third_party"] = True
+    assert detail.get("provider_limit") == limit
+    assert _outcome_facts({"status": result.status, **detail}, _error(detail))["class"] == ("quota" if limited else "failed")
+    assert record_refusal(tmp_path / "pools.db", kind, pools, asdict(result)) == (f"quota:{kind}:{pool}" if limited else None)
+
+
+@pytest.mark.parametrize("kind", ["cx", "cc"])
+@pytest.mark.parametrize("success", [True, False], ids=["good-end", "different-failure"])
+def test_later_outcome_clears_a_stale_provider_limit(tmp_path, kind, success):
+    phrase = "You've hit your usage limit. Try again in 30m."
+    if kind == "cx":
+        events = [*CX_HEAD, _err(phrase), *(CX_DONE if success else [_failed("Connection closed")])]
+    else:
+        events = [
+            {"type": "assistant", "error": "rate_limit", "message": {"content": [{"type": "text", "text": phrase}]}},
+            {"type": "result", "is_error": not success, "result": "OK" if success else "Connection closed"},
+        ]
+    # Even with a good terminal event, a nonzero process exit exercises the error receipt and quota gate.
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "p", kind, _jsonl(*events)))
+    assert result.status == "uncertain"
+    assert detail["provider_limit"] is None
+    assert _outcome_facts({"status": result.status, **detail}, _error(detail))["class"] == "failed"
+    assert record_refusal(tmp_path / "pools.db", kind, ["X-5H", "C-5H"], asdict(result)) is None
 
 
 # ---- transport breaks and content stops ---------------------------------------------------------------------------
@@ -284,6 +365,11 @@ def test_an_ag_limit_on_stderr_stays_uncertain_without_proof_of_no_work(tmp_path
     assert (result.status, result.certainty) == ("uncertain", "STARTED")
     assert detail.get("reason") == (None if stream else "worker_exit_error")
     assert detail["worker_exit"]["exit_code"] == exit_code
+    has_limit = name != "limit_not_on_the_first_line"
+    limit = {"reason": "quota_exhausted", "reset_time": "3h28m24s"} if has_limit else None
+    assert detail["provider_limit"] == limit
+    pool = record_refusal(tmp_path / "pools.db", "ag", ["G-5H", "3P-5H"], asdict(result))
+    assert pool == ("quota:ag:G-5H" if has_limit else None)
 
 
 def test_an_ag_limit_after_a_tool_step_settles_a_read_only_ask_as_incomplete(tmp_path, monkeypatch):
@@ -297,6 +383,38 @@ def test_an_ag_limit_after_a_tool_step_settles_a_read_only_ask_as_incomplete(tmp
     assert (result.status, result.certainty) == ("incomplete", "STARTED")
     assert (detail["reason"], detail["refusal_reason"], detail["reset_time"]) == ("incomplete", "quota_exhausted", "20h9m47s")
     assert detail["partial_response"] is None
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["unchanged", "changed"])
+def test_ask_restores_the_limit_only_if_the_read_only_check_accepts_the_incomplete_turn(tmp_path, monkeypatch, edited):
+    wait = process.BoundedProcess.wait
+    monkeypatch.setattr(process.BoundedProcess, "wait", lambda self, **kw: replace(wait(self, **kw), tree_exited=True))
+    kit = Kit(tmp_path)
+    git_worktree(kit.ws)
+    if edited:
+        monkeypatch.setenv("FAKE_WRITE", str(kit.ws / "edited.txt"))
+    target = kit.replay(QUOTA_STOP, exit_code=3, stderr=STDERR_3P_5H, stream=True, writable=False)
+    db = tmp_path / "ask.db"
+    for _ in range(2):
+        result = ask(db, "ag", "question", workspace=kit.ws, runtime=target, request_id="r1")
+        assert result["response"] is None
+        if edited:
+            assert (result["status"], result["reason"]) == ("workspace_changed", "workspace_changed")
+            assert "provider_limit" not in result
+        else:
+            assert (result["status"], result["certainty"]) == ("incomplete", "STARTED")
+            assert result["provider_limit"] == {"reason": "usage_limit", "reset_time": "2h53m9s", "third_party": True}
+    assert kit.launches == 1
+
+
+@pytest.mark.parametrize("message, expected", [
+    ("Number of request tokens has exceeded your per-minute rate limit", ("not_executed", "usage_limit")),
+    ("Server is temporarily limiting requests (not your usage limit). Try again in 30s.", ("uncertain", "worker_exit_error")),
+], ids=["unlisted-wording", "server-throttle"])
+def test_cc_typed_rate_limit_before_work_excludes_only_the_server_throttle(tmp_path, message, expected):
+    stdout = _jsonl({"type": "error", "error": {"type": "rate_limit_error", "message": message}})
+    result, detail = _cycle(tmp_path, _cli(tmp_path / "cc", "cc", stdout))
+    assert (result.status, detail.get("reason")) == expected
 
 
 # ---- the shared classifier ----------------------------------------------------------------------------------------

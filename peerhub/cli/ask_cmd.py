@@ -196,6 +196,12 @@ def _records(value: object) -> list[Any]:
     return list(cast(list[Any], value)) if isinstance(value, list) else []
 
 
+def _own_turn_ran(result: dict[str, Any]) -> bool:
+    return bool(result.get("record_id") and result["record_id"] == result.get("requested_record_id")
+                and result.get("certainty") != "NOT_STARTED"
+                and result.get("status") not in ("not_executed", "blocked_uncertain"))
+
+
 def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Callable[..., dict[str, Any]],
                       notice: Callable[[str], None]) -> dict[str, Any]:
     """#1213 T11: resume the same cx stream with a failed check's sanitized output, up to --host-check-retries times.
@@ -242,7 +248,7 @@ def _retry_host_check(args: argparse.Namespace, result: dict[str, Any], call: Ca
     check["attempts"] = attempts
     if retried:
         check["retried_requests"] = retried
-        if final.get("certainty") != "NOT_STARTED" and final.get("status") != "not_executed":
+        if _own_turn_ran(final):
             comparisons.append(_record(final.get("workspace_changes")) or {})
         final["workspace_changes"] = _merge_workspace_comparisons(comparisons)
     if stop is not None:
@@ -471,13 +477,14 @@ def _outcome_facts(result: dict[str, Any], message: str | None,
     if result.get("timeout_event"):
         return {"class": "timeout"}
     message = message or result.get("message") or result.get("refusal_reason")
-    limit = result.get("provider_limit") or _provider_limit(message)
+    limit = result["provider_limit"] if "provider_limit" in result else _provider_limit(message)
     reason = result.get("reason")
     if limit or reason in ("quota_exhausted", "usage_limit"):
         reset = result.get("reset_time") or (limit or {}).get("reset_time")
-        match = reset_match(message or "")
+        reset_text = "" if "provider_limit" in result and limit else message or ""
+        match = reset_match(reset_text)
         reset_label = reset or (match.group(1) if match else None)
-        seconds = reset_in_seconds(message or "") or (reset_in_seconds(f"resets in {reset}") if reset else None)
+        seconds = reset_in_seconds(reset_text) or (reset_in_seconds(f"resets in {reset}") if reset else None)
         return {"class": "quota", "reset_in": reset_label if seconds else None,
                 "resets_at": result.get("resets_at") or (reset_label if not seconds else None), "pool": result.get("quota_pool")}
     if "denied_partial" in (result.get("status"), result.get("processed_status")):
@@ -1122,7 +1129,7 @@ def run_ask(args: argparse.Namespace) -> int:
         return 0
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub._reply_completeness import unresolved_reply_lifecycle
-    from peerhub.extensions.recovery_classification import select_guidance_code
+    from peerhub.extensions.recovery_classification import read_only_verdict, select_guidance_code
     from peerhub.extensions.runtime_contract import REPLY_OMISSION, reply_verification
     if result.get("status") in ("delivered", "recovered_terminal") and (reason := unresolved_reply_lifecycle(result)):
         result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
@@ -1147,9 +1154,9 @@ def run_ask(args: argparse.Namespace) -> int:
             reason=result.get("reason"),
             detail_error=detail_error,
         )
-        limit = _provider_limit(detail_error) if result.get("status") == "uncertain" else None
-        if limit is not None:
-            result["provider_limit"] = limit
+        if "provider_limit" not in result and result.get("status") == "uncertain":
+            if limit := _provider_limit(detail_error):
+                result["provider_limit"] = limit
         if guidance_code:
             sid = result.get("stream_id") or getattr(args, "stream_id", None)
             ag_command_denied = "command" in ag_denied
@@ -1241,6 +1248,10 @@ def run_ask(args: argparse.Namespace) -> int:
             if facts["class"] == "response_output_failed" and settled_response is not None
             else "inspect the requested record with --json" if facts["class"] == "response_output_failed"
             else render_guidance_hint(guidance_entry) if guidance_entry is not None else None)
+    limit = None if read_only_verdict(result.get("status"), result.get("reason")) else result.get("provider_limit")
+    if limit:
+        result["next_action"] = "check_quota"
+        hint = f"Check provider quota before new work. {hint or ''}".rstrip()
     error_code = guidance_entry.code if guidance_entry is not None else str(result.get("status") or "delivery_failed")
     # Batch classifies worker JSON using error. Preserve its absence for replies that may have run.
     if rc and (result.get("error") is not None or result.get("certainty") == "NOT_STARTED"):
@@ -1256,11 +1267,8 @@ def run_ask(args: argparse.Namespace) -> int:
 
     workspace_state = None
     changes = _record(result.get("workspace_changes"))
-    own_turn_ran = (result.get("record_id") and result["record_id"] == result.get("requested_record_id")
-                    and result.get("certainty") != "NOT_STARTED"
-                    and result.get("status") not in ("not_executed", "blocked_uncertain"))
     retried = (_record(result.get("host_check")) or {}).get("retried_requests")
-    if (args.writable and "workspace_changes" in result and (own_turn_ran or retried)
+    if (args.writable and "workspace_changes" in result and (_own_turn_ran(result) or retried)
             and result.get("status") not in ("delivered", "recovered_terminal")):
         observed = changes if changes and changes.get("status") == "observed" else {}
         count = observed.get("count")
@@ -1405,9 +1413,8 @@ def run_ask(args: argparse.Namespace) -> int:
             reset_time = result.get("reset_time") or result.get("resets_at")
             reset_note = f"; reset: {reset_time}" if reset_time else ""
             detail = f"Task outcome: NOT_EXECUTED (provider refusal: {reason_label}{reset_note}; no tool execution observed)"
-        pl = result.get("provider_limit")
-        if pl:
-            detail = (f"{detail}; provider reported {pl['reason']}" + (f" (reset: {pl['reset_time']})" if pl.get("reset_time") else "")
+        if limit and result.get("status") == "uncertain":
+            detail = (f"{detail}; provider reported {limit['reason']}" + (f" (reset: {limit['reset_time']})" if limit.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
     elif advice and incomplete:

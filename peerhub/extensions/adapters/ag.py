@@ -1940,10 +1940,12 @@ def terminal_result(stdout: bytes, *, denial_sanitizer: Sanitizer | None = None,
     if (denial_sanitizer is not None and facts["status"] == "SUCCESS"
             and not response.strip() and "command" in denied):
         denial = _command_denial(events, denial_sanitizer, writable=writable)
+    has_tool_step = any(event.get("event") == "step_update"
+                        and (_mapping(event.get("step_update")) or {}).get("step_type") == "tool" for event in events)
     return {**observed, "observation": "complete", "status": facts["status"], "usage": facts.get("usage"),
             "conversation_id": result.get("conversation_id"), "terminal_line": terminal_line,
             "response": response if facts["status"] == "SUCCESS" else None, "validation": validation,
-            "denied_actions": denied, "tool_step_denials": tool_denials,
+            "denied_actions": denied, "tool_step_denials": tool_denials, "has_tool_step": has_tool_step,
             "ag_command_denial": denial, "tool_permission": tool_permission(events),
             "last_call_input": last_call_input(checked["steps"]) if checked["complete"] else None,
             "last_call_context_window": answer.get("model_context_window") if answer is not None else None}
@@ -1956,7 +1958,16 @@ class QuotaMatch(NamedTuple):
     line: str
 
 
-def terminal_quota(terminal_line: str) -> QuotaMatch | None:
+def _quota_line(line: str) -> QuotaMatch | None:
+    refusal = common.classify_refusal_text(line)
+    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
+        return None
+    reset = common.reset_match(line)
+    return QuotaMatch(refusal["reason"], reset.group(1).strip() if reset else None,
+                      reset.group(0) if reset else None, line)
+
+
+def terminal_quota(terminal_line: str, *, first_line_only: bool = False) -> QuotaMatch | None:
     """First quota or usage-limit line in the direct error string of a validated terminal event.
 
     Full lines are classified before anything is shortened; the reset and its phrase come from the same match.
@@ -1966,10 +1977,10 @@ def terminal_quota(terminal_line: str) -> QuotaMatch | None:
     if result["status"] == "SUCCESS" or not isinstance(error, str):
         return None
     for line in error.splitlines():
-        refusal = common.classify_refusal_text(line)
-        if refusal is not None and refusal["reason"] in ("quota_exhausted", "usage_limit"):
-            m = common.reset_match(line)
-            return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, line)
+        if line.strip():
+            match = _quota_line(line)
+            if match is not None or first_line_only:
+                return match
     return None
 
 
@@ -2063,21 +2074,45 @@ def quota_stop_after_work(res: ProcessResult, san: Sanitizer, *, writable: bool 
     indices = [step["step_index"] for step in parse_ag_stream_json(res.stdout.decode("utf-8"))["steps"]]
     if any(b != a + 1 for a, b in zip(indices, indices[1:])):
         return None
-    error = json.loads(term["terminal_line"])["result"].get("error")
-    # the first-nonblank-line rule of `stderr_quota`, applied to the terminal's error string and then to stderr
-    match = (stderr_quota(error.encode("utf-8", "replace")) if isinstance(error, str) else None) or stderr_quota(res.stderr)
+    match = terminal_quota(term["terminal_line"], first_line_only=True) or stderr_quota(res.stderr)
     if match is None:
         return None
-    limit = _quota_refusal(match, san)
+    limit = _provider_limit(match, san)
     return {"code": "incomplete", "refusal_reason": match.reason, "reset_time": limit["reset_time"],
             "message": _ag_quota_error(match, term["status"], res.returncode, san),
-            "conversation_id": term["conversation_id"]}
+            "conversation_id": term["conversation_id"], "provider_limit": limit}
 
 
 def _quota_refusal(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
+    limit = _provider_limit(match, san)
+    return {"reason": match.reason, "reset_time": limit["reset_time"],
+            "message": _AG_LIMIT_SUMMARY[match.reason], "provider_limit": limit}
+
+
+def _provider_limit(match: QuotaMatch, san: Sanitizer) -> dict[str, Any]:
     reset = san.clean(match.reset_time) if match.reset_time else None
     trusted = reset is not None and len(reset) <= REFUSAL_RESET_CHARS and _RESET_VALUE.fullmatch(reset) is not None
-    return {"reason": match.reason, "reset_time": reset if trusted else None, "message": _AG_LIMIT_SUMMARY[match.reason]}
+    limit: dict[str, Any] = {"reason": match.reason, "reset_time": reset if trusted else None}
+    if "third-party" in match.line.lower():
+        limit["third_party"] = True
+    return limit
+
+
+def exit_limit_evidence(res: ProcessResult, san: Sanitizer, *, stream: bool,
+                        terminal: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Diagnose a failed process independently of proof that the turn can be settled."""
+    match = _exit_quota(res, stream=stream, terminal=terminal)
+    return {"provider_limit": _provider_limit(match, san) if match is not None else None}
+
+
+def _exit_quota(res: ProcessResult, *, stream: bool, terminal: dict[str, Any] | None = None) -> QuotaMatch | None:
+    if stream and not res.stdout_truncated:
+        term = terminal if terminal is not None else terminal_result(res.stdout)
+        if term["observation"] == "complete":
+            if term["status"] == "SUCCESS":
+                return None
+            return terminal_quota(term["terminal_line"], first_line_only=term["has_tool_step"]) or stderr_quota(res.stderr)
+    return stderr_quota(res.stderr)
 
 
 def stderr_quota(stderr: bytes) -> QuotaMatch | None:
@@ -2086,11 +2121,7 @@ def stderr_quota(stderr: bytes) -> QuotaMatch | None:
     agy repeats a quota error on stderr and may leave the terminal event without a message; like the invalid-model
     refusal, only the first line counts (a prompt or a tool output never reaches the start of agy's own stderr)."""
     first = next((line.strip() for line in decode_stderr(stderr).split("\n") if line.strip()), "")
-    refusal = common.classify_refusal_text(first) if first else None
-    if refusal is None or refusal["reason"] not in ("quota_exhausted", "usage_limit"):
-        return None
-    m = common.reset_match(first)
-    return QuotaMatch(refusal["reason"], m.group(1).strip() if m else None, m.group(0) if m else None, first)
+    return _quota_line(first) if first else None
 
 
 # #536: agy rejects an unknown `--model` while it validates its arguments, before it opens a conversation: exit 1,
@@ -2144,10 +2175,14 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
     flat = " ".join(common.provider_excerpt(res.stderr, san).split())
     tail = f" (exit {rc}); stderr: {flat}"
 
-    def fail(message: str) -> RuntimeTargetError:
-        return RuntimeTargetError(message, termination_confirmed=res.termination_confirmed)
+    term = None if res.stdout_truncated else terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
+    match = _exit_quota(res, stream=True, terminal=term)
 
-    if res.stdout_truncated:
+    def fail(message: str) -> RuntimeTargetError:
+        return RuntimeTargetError(message, termination_confirmed=res.termination_confirmed,
+                                  evidence_detail={"provider_limit": _provider_limit(match, san) if match else None})
+
+    if term is None:
         raise fail("ag stream incomplete (stdout_truncated)" + tail)
     # A withheld prompt never reached agy. A nonzero exit before any init keeps the exit diagnosis below
     # (an absent terminal always fails); otherwise the unverified mode is the cause.
@@ -2166,7 +2201,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
         if error is None:
             error = f"ag {'writable' if writable else 'read-only'} init was not verified"
         raise fail(error.replace("reply withheld", "prompt not sent") + tail)
-    term = terminal_result(res.stdout, denial_sanitizer=san, writable=writable)
     if term["observation"] == "invalid":
         raise fail(f"ag stream invalid ({term['reason']})" + tail)
     if term["observation"] == "absent":
@@ -2176,7 +2210,6 @@ def stream_stdout(res: ProcessResult, san: Sanitizer, payload_len: int, *, writa
         raise fail(f"ag stream incomplete ({term['reason']})" + tail)
     status = term["status"]
     if status != "SUCCESS":
-        match = terminal_quota(term["terminal_line"]) or stderr_quota(res.stderr)
         if match is not None:
             raise fail(_ag_quota_error(match, status, rc, san))
         terminal = json.loads(term["terminal_line"])

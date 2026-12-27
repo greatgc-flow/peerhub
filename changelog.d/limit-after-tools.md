@@ -1,0 +1,3 @@
+- Report structured usage limits after tool execution in Codex, Claude Code and Antigravity ask results and receipts. Antigravity records the limit even if the stream remains uncertain, and third-party evidence gates the profile's third-party pool. A transient Claude Code throttle leaves the pool open (#1422).
+- Keep read-only workspace verdicts and their recovery advice ahead of quota diagnosis. Preserve a settled Antigravity limit in ask results and replay, and use only the first nonblank terminal error line or first nonblank stderr line after tool execution (#1422).
+- Keep a complete workspace comparison when a host-check retry is blocked before its turn. Document when the JSON workspace change count can be null or absent (#1402).

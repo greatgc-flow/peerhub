@@ -129,3 +129,18 @@ that begins with a limit phrase (`ask_cmd.py:382-393`). The gate also reads erro
 (`cli_runtime.py:1177-1184`) fixes both without new metadata. Cover cx error plus message-less
 `turn.failed`, cc typed/assistant errors and competing candidates, retries, quoted text and read-only
 guidance. Keep certainty and ACK decisions separate. Verify the correct pool is gated only on trusted evidence.
+
+### #1422 review reconciliations
+
+With main's text classifier and quota gate, both a leading terminal summary and a later quoted line produced the
+same usage-limit diagnosis and 30-minute reset in a local replay. The gate now uses structured adapter evidence for
+uncertain deliveries.
+
+- `test_a_quota_refusal_blocks_the_pool_until_its_reset` on main expects an unstructured error alone to close the pool. The gate now requires adapter evidence or a settled refusal with a reset.
+- After an ag tool step, a quota phrase on a later terminal line may be quoted tool output. The stream remains uncertain and the phrase cannot close the pool.
+- With no ag terminal, a limit on the first stderr line can close the pool even on exit zero. Settlement still needs proof that the turn ended or never ran.
+- Read-only verdicts retain their reason and recovery advice. An accepted `incomplete` ag turn retains its structured limit on both the initial ask and replay.
+
+The ag quota group passed 53 tests. The scoped pre-PR run passed Pyright and 19 tests, and the final retry
+passed seven tests including the skip and NOW gates. Retrying main's blocked cases against the Git-free package
+gave 75 passes, the expected text-only quota assertion failure, and two Windows SQLite teardown errors.

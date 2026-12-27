@@ -112,6 +112,7 @@ def test_truncated_output_marks_provider_telemetry_unknown(monkeypatch):
         def cc_answering_model(self) -> str | None: return None
         def parse_usage(self) -> dict[str, int] | None: return None
         def parse_session_id(self) -> str | None: return None
+        def terminal_limit_evidence(self) -> dict[str, object] | None: return None
 
     monkeypatch.setattr(cli_runtime, "IncrementalEventParser", TruncatedParser)
     monkeypatch.setattr(cli_runtime, "BoundedProcess", lambda *a, **kw: process)

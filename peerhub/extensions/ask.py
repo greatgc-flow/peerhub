@@ -208,7 +208,7 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     # The private terminal payload may contain vendor/runner identity. Only the
     # final public envelope and allowlisted delivery fields cross the API boundary.
     result.update({key: stored[key] for key in ("response", "session", "error", "disposition", "cause", "task_outcome", "reason", "refusal_reason",
-                  "reset_time", "resets_at", "message", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
+                  "reset_time", "resets_at", "message", "provider_limit", "output_truncated", "display_truncated", *REPLY_EVIDENCE_KEYS,
                   "empty_response", "task_effects", "denied_actions", "ag_command_denial", "ag_sandbox_bypass", "ag_bypass_check",
                   "env_scrubbed", "partial_response", "usage",
                   "worker_exit", "execpolicy_rules", "workspace_changes", "answering_model",
@@ -2265,7 +2265,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
                        if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
-            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message", "worker_exit"):
+            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message", "worker_exit",
+                      "provider_limit"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
         result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id, web=web)

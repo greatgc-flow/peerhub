@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from peerhub._reply_completeness import REPLY_ISSUE_MESSAGES
 from peerhub.extensions.batch import format_receipt, receipt_scope
+from peerhub.extensions.recovery_classification import read_only_verdict
 from peerhub.extensions.runtime_contract import reply_verification
 
 _MAX_RECEIPT_BYTES = 1000
@@ -52,10 +53,14 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
                     and requested == result.get("record_id") and result.get("prompt_stored") is not False else None)
     raw_error = result.get("error")
     error = cast(dict[str, Any], raw_error) if isinstance(raw_error, dict) else {}
-    cause = result.get("cause") or error.get("code")
+    raw_limit = result.get("provider_limit")
+    limit = cast(dict[str, Any], raw_limit) if isinstance(raw_limit, dict) else {}
+    verdict = read_only_verdict(result.get("status"), result.get("reason") or error.get("code"))
+    cause = verdict or limit.get("reason") or result.get("cause") or error.get("code")
     if result.get("response_output_cause") == "reply_incomplete":
         cause = "reply_incomplete"
-    reason = result.get("reason") or cause
+    explicit_reason = verdict or limit.get("reason") or result.get("reason")
+    reason = explicit_reason or cause
     reason_action = _ACTION_FOR_REASON.get(reason) if isinstance(reason, str) else None
     cause_code = cause if isinstance(cause, str) and _CAUSE_CODE.fullmatch(cause) else "details_available"
     receipt: dict[str, Any] = json.loads(format_receipt([{
@@ -65,7 +70,7 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
     row: dict[str, Any] = receipt["rows"][0]
     if workspace is not None:
         row["workspace"] = workspace
-    if (error.get("next") and isinstance(explicit_reason := result.get("reason"), str)
+    if (error.get("next") and isinstance(explicit_reason, str)
             and _CAUSE_CODE.fullmatch(explicit_reason)):
         row["reason"] = explicit_reason
     elif reason and "reason" not in row:
@@ -101,7 +106,7 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
         row["ag_bypass_check"] = status
 
     action = result.get("next_action") or result.get("next")
-    if action not in _ACTIONS:
+    if action not in _ACTIONS or (verdict and action == "check_quota"):
         action = reason_action
     can_fetch = (evidence_ref is not None and row["status"] in ("delivered", "recovered_terminal")
                  and result.get("certainty") == "TERMINAL" and result.get("response_record_id")

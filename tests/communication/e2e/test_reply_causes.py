@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,9 @@ CASES = [  # (evidence, expected state and cause): one per class of the 2026-11-
     (_row(terminal_at=DONE, result=json.dumps({"response": "x", "error": {"code": "e"}})), ("failed", "error")),
     # A: the reaper later adds processes_dead to the same delivery; the runtime error still names the cause
     (_row(ev_runtime_error=_error("Individual quota reached (Resets in 50m1s)"), ev_processes_dead="{}"), ("failed", "quota")),
+    (_row(ev_runtime_error=json.dumps({"error": "unparseable cc output", "provider_limit": {"reason": "usage_limit"}})),
+     ("failed", "quota")),
+    (_row(ev_runtime_error=json.dumps({"error": "usage limit reached", "provider_limit": None})), ("failed", "provider")),
     (_row(ev_runtime_error=_error('ag stream invalid (missing_init) (exit 1); stderr: error: invalid model selection (--model "m")')),
      ("failed", "config")),
     (_row(ev_runtime_error=_error("ag stream incomplete (stdout_truncated) (exit 0); stderr: ")), ("failed", "provider")),  # F
@@ -104,11 +108,14 @@ def test_reset_text_and_the_covering_pool() -> None:
 def test_a_quota_refusal_blocks_the_pool_until_its_reset(tmp_path: Path) -> None:
     db = tmp_path / "core.db"
     ask(db, "cx", "warm the store", runtime=FakeRuntimeTarget().script_deliver(("started", "a"), ("terminal", {"response": "ok"})))
-    refusal = {"status": "uncertain", "error": {"code": "delivery_failed", "message": "Individual quota reached (Resets in 50m1s)"},
+    refusal = {"status": "uncertain", "detail": {"error": "Individual quota reached (Resets in 50m1s)",
+                                                "provider_limit": {"reason": "quota_exhausted", "reset_time": "50m1s"}},
                "requested_record_id": "rec-1"}
     assert record_refusal(db, "ag", ["G-5H", "G-7D"], {"status": "delivered", "error": None}, now=1000) is None
     assert record_refusal(db, "ag", ["G-5H", "G-7D"], refusal, now=1000) == "quota:ag:G-5H"
-    with sqlite3.connect(db) as conn:
+    text_only = {**refusal, "detail": {"error": refusal["detail"]["error"]}}
+    assert record_refusal(db, "ag", ["G-7D"], text_only, now=1000) is None
+    with closing(sqlite3.connect(db)) as conn:
         source, payload = conn.execute("SELECT source, payload_json FROM observations WHERE resource_pool_ref='quota:ag:G-5H'").fetchone()
     assert source == REFUSAL_SOURCE and json.loads(payload)["remaining_fraction"] == 0
     assert json.loads(payload)["resets_at"] == 1000 + 3001
@@ -127,6 +134,9 @@ def test_a_quota_refusal_blocks_the_pool_until_its_reset(tmp_path: Path) -> None
     for detail in ("Third-party quota reached", {"message": "Third-party quota reached"}):  # mixed pools, either form
         refusal = {"reason": "quota_exhausted", "reset_time": "5m", "detail": detail}
         assert record_refusal(db, "ag", ["G-5H", "3P-5H"], refusal, now=3000) == "quota:ag:3P-5H"
+    incomplete = {"detail": {"reason": "incomplete", "refusal_reason": "usage_limit", "reset_time": "5m",
+                             "message": "5-hour third-party usage limit reached"}}
+    assert record_refusal(db, "ag", ["G-5H", "3P-5H"], incomplete, now=4000) == "quota:ag:3P-5H"
 
 
 def test_a_new_ask_on_an_uncertain_stream_stores_no_prompt(tmp_path: Path) -> None:
@@ -138,6 +148,6 @@ def test_a_new_ask_on_an_uncertain_stream_stores_no_prompt(tmp_path: Path) -> No
     second = ask(db, "cx", "second", request_id="R2", runtime=retry)
     assert second["status"] == "pending_earlier_record" and second["processed_status"] == "blocked_uncertain"
     assert retry.calls == [] and second["prompt_stored"] is False
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn:
         prompts = conn.execute("SELECT idempotency_key FROM records WHERE kind='prompt'").fetchall()
     assert len(prompts) == 1  # only R1: the blocked ask left nothing queued
