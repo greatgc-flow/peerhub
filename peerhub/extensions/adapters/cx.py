@@ -27,7 +27,7 @@ from peerhub.extensions.adapters.event_parser import CX_TOOL_ITEMS, parse_event_
 from peerhub.extensions.adapters.exclusive_root import OPTION as EXCLUSIVE_OPTION, ExclusiveRootRefusal
 from peerhub.extensions.adapters.process import BoundedProcess, ProcessResult, WorkerStartFailure, decode_stderr
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, json_object
-from peerhub.extensions.runtime_contract import PrespawnError
+from peerhub.extensions.runtime_contract import CX_SANDBOX_START_MESSAGE, PrespawnError
 
 # codex retries a broken stream and says so in an `error` event: `Reconnecting... 2/5 (<the failure>)`. That is a progress
 # notice, not the end: the turn may still complete, and when it does not the failure inside is the cause.
@@ -35,6 +35,26 @@ _RECONNECT = re.compile(r"Reconnecting\.\.\.\s+(\d+)\s*/\s*(\d+)(?:\s+\((.*?)\)?
 _CONNECTION_BREAK = re.compile(r"stream\s+disconnected|connection\s+(?:reset|closed|lost)|error\s+sending\s+request", re.IGNORECASE)
 _CONTENT_FILTER_PREFIX = "This content was flagged for possible cybersecurity risk."
 _CONTENT_FILTER_CAUSE = "the provider's content filter blocked the request"
+_START_ERROR = "Failed to create unified exec process: "
+_SANDBOX_START_FAILURES = {
+    "CreateProcessWithLogonW failed: 1909": (
+        "Win32 1909, sandbox account locked",
+        "Wait for the configured lockout interval, or 10 minutes if unknown. Do not retry meanwhile. "
+        "Check for another elevated Codex home. If the stream is held, use a new --stream ID.",
+    ),
+    "CreateProcessWithLogonW failed: 1326": (
+        "Win32 1326, sandbox logon rejected",
+        "Check for another elevated Codex home on this PC. Use one elevated home. Inspect workspace changes. "
+        "If the stream is held, use a new --stream ID.",
+    ),
+    "orchestrator_helper_incomplete: setup helper exited successfully before setup completed": (
+        "sandbox setup helper exited before setup completed",
+        "Check whether another elevated Codex home interrupted setup on this PC. Use one elevated home. "
+        "Inspect workspace changes. If the stream is held, use a new --stream ID.",
+    ),
+}
+
+
 _SCRATCH_PARENT = "PEERHUB_TEST_SCRATCH_PARENT"
 _SCRATCH_ENV = "PEERHUB_TEST_SCRATCH"
 _SCRATCH_PROBE = (
@@ -311,6 +331,8 @@ def _config_roots(config: dict[str, Any]) -> list[str]:
 
 
 class CxSpec(ProviderSpec):
+    command_start_failure_platform = "win32"
+    preferred_command_start_failure = _SANDBOX_START_FAILURES["CreateProcessWithLogonW failed: 1909"][0]
     structured_limit_errors = True
     supports_web = True
     reply_proof_uses_item_lifecycle = True
@@ -700,6 +722,20 @@ class CxSpec(ProviderSpec):
     def retry_notice(self, message: str) -> str | None:
         found = _RECONNECT.match(message.strip())
         return None if found is None else (found.group(3) or "").strip()
+
+    def command_start_failure(self, item: Mapping[str, Any]) -> str | None:
+        text, code = item.get("aggregated_output"), item.get("exit_code")
+        if item.get("status") != "failed" or type(code) is not int or code != -1 or not isinstance(text, str):
+            return None
+        overlong = _START_ERROR + "runner failed during SpawnChild: CreateProcessAsUserW failed: 206 "
+        if text.startswith(overlong) and re.fullmatch(r"\([^\r\n]+\) \| cwd=[^\r\n]+", text[len(overlong):]):
+            return "neutral"
+        failure = _SANDBOX_START_FAILURES.get(text.removeprefix(_START_ERROR)) if text.startswith(_START_ERROR) else None
+        return failure[0] if failure else None
+
+    def sandbox_start_advice(self, message: str | None) -> str | None:
+        return next((hint for cause, hint in _SANDBOX_START_FAILURES.values()
+                     if message == CX_SANDBOX_START_MESSAGE.format(cause)), None)
 
     def tool_denial(self, item: Mapping[str, Any]) -> str | None:
         if item.get("type") != "command_execution" or item.get("status") != "failed":

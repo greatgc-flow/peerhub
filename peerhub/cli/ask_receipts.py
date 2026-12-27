@@ -11,14 +11,14 @@ from typing import Any, cast
 from peerhub._reply_completeness import REPLY_ISSUE_MESSAGES
 from peerhub.extensions.batch import format_receipt, receipt_scope
 from peerhub.extensions.recovery_classification import read_only_verdict
-from peerhub.extensions.runtime_contract import reply_verification
+from peerhub.extensions.runtime_contract import CX_SANDBOX_START_FAILED, reply_verification
 
 _MAX_RECEIPT_BYTES = 1000
 _CORE_ROW_FIELDS = frozenset({
     "task_id", "status", "scope", "verdict", "score", "report", "inspect", "stream", "response_record_id",
     "response_position", "reply_verification", "reason", "evidence_ref", "next_action", "web", "ag_command_denial",
     "worker_exit", "receipt_truncated", "execpolicy_rules", "answering_model", "ag_sandbox_bypass", "ag_bypass_check",
-    "read_only_check", "reply_issue", "workspace",
+    "read_only_check", "reply_issue", "workspace", "next",
 })
 _PROMPT_ID = re.compile(r"rec-[0-9a-f]{12}")
 _CAUSE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -29,6 +29,7 @@ _ACTION_FOR_REASON = {
     "quota_exhausted": "check_quota",
     "usage_limit": "check_quota",
     "reply_incomplete": "resume_report_only",
+    CX_SANDBOX_START_FAILED: "inspect_output",
     "job_unobservable": "fresh_stream_for_independent_work",
     "worker_exit_error": "inspect_output",
     "worker_output_invalid": "inspect_output",
@@ -122,7 +123,7 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
             return data
         row["message"] = ""
         length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
-        if length < 120:
+        if length < 120 and reason != CX_SANDBOX_START_FAILED:
             del row["next"]
             length = _message_prefix_length(message, _MAX_RECEIPT_BYTES - len(_encode(receipt)))
         if length:
@@ -160,6 +161,10 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
     data = _encode({"batch_id": None, "rows": [core_row]})
     if len(data) <= _MAX_RECEIPT_BYTES:
         return data
+
+    if reason == CX_SANDBOX_START_FAILED:
+        required = ("status", "reason", "next_action", "next", "evidence_ref", "inspect")
+        return _encode({"batch_id": None, "rows": [{key: row[key] for key in required if key in row}]})
 
     while len(core_row.get("ag_sandbox_bypass", ())) > 1:  # keep the first bypassed command over dropping the row
         core_row["ag_sandbox_bypass"] = core_row["ag_sandbox_bypass"][:-1]

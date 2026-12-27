@@ -1132,7 +1132,7 @@ def run_ask(args: argparse.Namespace) -> int:
     from peerhub.cli.recovery_render import get_guidance, make_guidance_payload, render_guidance_hint
     from peerhub._reply_completeness import unresolved_reply_lifecycle
     from peerhub.extensions.recovery_classification import read_only_verdict, select_guidance_code
-    from peerhub.extensions.runtime_contract import REPLY_OMISSION, reply_verification
+    from peerhub.extensions.runtime_contract import CX_SANDBOX_START_FAILED, REPLY_OMISSION, reply_verification
     if result.get("status") in ("delivered", "recovered_terminal") and (reason := unresolved_reply_lifecycle(result)):
         result.update(status="uncertain", reason=reason, response=None, response_record_id=None, reply_complete=False)
         result.pop("response_position", None)
@@ -1233,6 +1233,11 @@ def run_ask(args: argparse.Namespace) -> int:
     if text_output and facts["class"] == "response_output_failed":
         print(f"class=response_output_failed cause={facts['cause']}", file=sys.stderr)
     action_hint = render_hold_receipt(result)
+    if result.get("reason") == CX_SANDBOX_START_FAILED:
+        advice = (provider.sandbox_start_advice(detail_error) for provider in SPECS.values())
+        if cause_hint := next(filter(None, advice), None):
+            action_hint = cause_hint
+            result["next_action"] = "inspect_output"
     incomplete = "reply_incomplete" in (result.get("reason"), facts.get("cause"))
     if incomplete:
         explain = "peerhub explain reply_incomplete"
@@ -1401,6 +1406,10 @@ def run_ask(args: argparse.Namespace) -> int:
             line += f" Run {clean_text(check['command'])}."
         print(line, file=sys.stderr)
     if not is_success:
+        if ((text_output or summary) and result.get("status") == "incomplete" and result.get("reason") == CX_SANDBOX_START_FAILED
+                and result.get("requested_record_id") and result.get("requested_record_id") == result.get("record_id")
+                and isinstance(partial := result.get("partial_response"), str) and partial):
+            print(f"Partial Codex reply\n{partial}", file=sys.stderr)
         error_obj = result.get("error")
         message = cast("dict[str, object]", error_obj).get("message") if isinstance(error_obj, dict) else error_obj
         detail = message or detail_error or result.get("reason") or result.get("status")

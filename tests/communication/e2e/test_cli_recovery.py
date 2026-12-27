@@ -317,7 +317,10 @@ STATUS_SCENARIOS: dict[str, list[tuple[dict[str, Any], str]]] = {
     ],
     # API peers (#378): the reply ended and the error says why; their own guidance, never ask_uncertain although STARTED.
     "truncated": [({"certainty": "STARTED", "reason": "truncated"}, "truncated")],
-    "incomplete": [({"certainty": "STARTED", "reason": "incomplete"}, "incomplete")],
+    "incomplete": [
+        ({"certainty": "STARTED", "reason": "incomplete"}, "incomplete"),
+        ({"certainty": "STARTED", "reason": "cx_sandbox_start_failed"}, "cx_sandbox_start_failed"),
+    ],
     "failed_not_started": [
         ({"detail_error": BASELINE_REFUSAL}, "ask_read_only_refused"),
         ({"detail_error": PROMPT_LIMIT_ERROR}, "ask_prompt_too_large"),
@@ -762,6 +765,19 @@ def test_mutation_unhandled_emitted_outcome_fails_coverage(monkeypatch, tmp_path
     with pytest.raises(AssertionError, match=expected_token):
         test_inventory_driven_ask_path_outcomes_cover_entire_registry(tmp_path)
 
+
+
+def test_cx_sandbox_start_failure_guidance():
+    entry = get_guidance("cx_sandbox_start_failed", db_path="fixture.db", stream_id="example-stream")
+    assert entry is not None
+    (step,) = entry.recover
+    assert step["argv"] == [
+        "peerhub", "--db", str(Path("fixture.db").resolve()), "diag", "health", "--stream", "example-stream",
+    ]
+    assert entry.avoid == (
+        "Do not treat the partial reply as a delivered answer, retry during a Win32 1909 lockout, "
+        "or resubmit writable work before checking the workspace."
+    )
 
 
 def test_recovery_actions_parse_with_real_parser():

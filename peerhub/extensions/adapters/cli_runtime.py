@@ -40,7 +40,8 @@ from peerhub.extensions.adapters.profiles import enabled_launch_options, read_la
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets, path_secrets
 from peerhub.extensions.adapters.structured import verdict_frame, write_schema
 from peerhub.extensions.process_tree import capture_process_identity, process_created
-from peerhub.extensions.runtime_contract import InvalidWebGrant, PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence
+from peerhub.extensions.runtime_contract import (CX_SANDBOX_START_FAILED, CX_SANDBOX_START_MESSAGE, InvalidWebGrant,
+                                                 PrespawnError, RuntimeEvent, RuntimeTargetError, reply_evidence)
 
 if TYPE_CHECKING:
     from peerhub.extensions.accounts import AccountRef, AccountSnapshot
@@ -1311,6 +1312,15 @@ class CliRuntimeTarget:
         if requested_vendor_session is not None and vendor_session_id != requested_vendor_session:
             raise RuntimeTargetError(f"{self.runtime_kind} returned a different session from the requested resume",
                                      termination_confirmed=res.termination_confirmed)
+        if (sys.platform == self._spec.command_start_failure_platform and vendor_session_id
+                and (cause := answer_parser.sandbox_start_failure())):
+            message = CX_SANDBOX_START_MESSAGE.format(cause)
+            if self._writable:
+                raise RuntimeTargetError(message, reason=CX_SANDBOX_START_FAILED, worker_exit=worker_exit,
+                                         termination_confirmed=res.termination_confirmed)
+            yield ("incomplete", dict(code=CX_SANDBOX_START_FAILED, message=message, response=cleaned_response[:4096],
+                                      worker_exit=worker_exit, termination_confirmed=res.termination_confirmed))
+            return
         if parser.oversized_count:
             payload["oversized_event_count"] = parser.oversized_count
         if display_truncated:

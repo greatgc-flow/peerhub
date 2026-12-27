@@ -101,6 +101,66 @@ def test_failed_api_ask_workspace_advice_control(monkeypatch, capsys):
     assert "workspace" not in json.loads(output.out)["rows"][0]
 
 
+@pytest.mark.parametrize(("cause", "hint"), [
+    ("Win32 1909, sandbox account locked",
+     "Wait for the configured lockout interval, or 10 minutes if unknown. Do not retry meanwhile. "
+     "Check for another elevated Codex home. If the stream is held, use a new --stream ID."),
+    ("Win32 1326, sandbox logon rejected",
+     "Check for another elevated Codex home on this PC. Use one elevated home. Inspect workspace changes. "
+     "If the stream is held, use a new --stream ID."),
+    ("sandbox setup helper exited before setup completed",
+     "Check whether another elevated Codex home interrupted setup on this PC. Use one elevated home. "
+     "Inspect workspace changes. If the stream is held, use a new --stream ID."),
+])
+@pytest.mark.parametrize("writable", [False, True])
+def test_cx_sandbox_failure_output(monkeypatch, capsys, writable, cause, hint):
+    from peerhub.extensions.batch import classify_worker
+
+    status = "uncertain" if writable else "incomplete"
+    reason = "cx_sandbox_start_failed"
+    record = "rec-123456789abc"
+    message = f"Codex repeatedly failed to start sandboxed commands ({cause})."
+    result = {
+        "status": status, "certainty": "STARTED", "reason": reason, "response": None,
+        "worker_exit": {"exit_code": 0},
+        "stream_id": "long-stream-" * 300, "record_id": record, "requested_record_id": record,
+        **({"detail": {"error": message}} if writable else {
+            "partial_response": "Example partial reply.", "error": {"code": reason, "message": message},
+        }),
+    }
+    ask_module._set_ask_error(result)
+    error_code = "delivery_failed" if writable else reason
+    monkeypatch.setattr(ask_module, "ask", lambda *args, **kwargs: result.copy())
+    argv = [*ARGV, *(["--writable"] if writable else [])]
+    assert main([*argv, "--json"]) == 1
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert payload["error"]["code"] == error_code
+    assert payload["guidance"]["code"] == ("ask_uncertain" if writable else reason)
+    assert payload["error"]["next"] == hint
+    assert payload.get("partial_response") == (None if writable else "Example partial reply.")
+    assert classify_worker(1, output.out)[0] == ("UNCERTAIN" if writable else "FAILED")
+    assert main([*argv, "--final-only"]) == 1
+    final = json.loads(capsys.readouterr().out)
+    assert final["response"] is None and "partial_response" not in final
+    assert final["status"] == status and final["reason"] == reason
+    assert final["error"]["code"] == error_code
+    assert main([*argv, "--receipt-only"]) == 1
+    receipt = capsys.readouterr().out
+    assert len(receipt.encode("utf-8")) <= 1000
+    row = json.loads(receipt)["rows"][0]
+    assert (row["status"], row["reason"], row["next_action"], row["next"], row["evidence_ref"]) == (
+        status, reason, "inspect_output", hint, record)
+    assert main(argv) == 1
+    output = capsys.readouterr()
+    assert "Example partial reply." not in output.out
+    assert ("Partial Codex reply\nExample partial reply." in output.err) is not writable
+    write = Mock()
+    monkeypatch.setattr(ask_cmd, "_write_response", write)
+    assert main([*argv, "--response-out", "existing-reply.txt"]) == 1
+    write.assert_not_called()
+
+
 def test_missing_stream_value_adds_standalone_explanation(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["ask", "cx", "--stream", "--dry-run", "brief"])

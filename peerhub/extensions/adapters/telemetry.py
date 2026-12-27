@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, NamedTuple, cast
 
+from peerhub.extensions.adapters.common import session_id
 from peerhub.extensions.usage_normalization import (
     FACTOR_FIELDS, PROVIDER_USAGE_CONTRACT, REPORTED_FIELDS, USAGE_COUNTER_MAX, cache_creation_details,
     normalize_provider_usage, unknown_usage,
@@ -49,7 +50,13 @@ def tool_item_event(line: bytes, tool_items: frozenset[str]) -> dict[str, Any] |
             and all(isinstance(kind, str) and kind in tool_items for kind in kinds)
             and not any(key in ("thread_id", "turn_id") for key, _ in cast(_Pairs, item))):
         return None
-    return {"type": event, "item": {"type": kinds[0]}}
+    stub: dict[str, Any] = {"type": kinds[0]}
+    if "command_execution" in kinds:
+        stub["type"] = "command_execution"
+        ids = [value for key, value in cast(_Pairs, item) if key == "id"]
+        if len(kinds) == len(ids) == 1 and (item_id := session_id(ids[0])) is not None:
+            stub["id"] = item_id
+    return {"type": event, "item": stub}
 
 
 class _DuplicateJsonKey(ValueError):

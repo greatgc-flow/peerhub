@@ -1,0 +1,1 @@
+- Report repeated Windows Codex sandbox startup failures even when the worker exits successfully. Verified read-only asks preserve a partial reply. Writable asks hold the stream and report cause-specific recovery advice.

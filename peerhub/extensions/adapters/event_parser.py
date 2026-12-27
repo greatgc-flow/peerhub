@@ -20,6 +20,7 @@ MAX_EVENT_BYTES = 262_144  # 256 KB
 MAX_OPEN_REPLY_ITEMS = 64
 MAX_RETIRED_REPLY_ITEMS = 65_536  # settled item ids kept only as 8-byte digests (#667)
 MAX_CLASSIFIED_EVENT_BYTES = 8 * 1024 * 1024  # a longer discarded record stays an unclassified gap
+MAX_COMMAND_ATTEMPTS = 4096
 _CC_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 
 
@@ -87,6 +88,8 @@ class IncrementalEventParser:
         self._tool_items = spec.tool_item_types if spec is not None else frozenset[str]()
         self._discarded: bytearray | None = None
         self._classified_oversized = 0  # discarded records that name only a tool item
+        self._cx_commands: dict[str, str | tuple[str, str | None, int | None] | None] = {}
+        self._cx_command_order_lost = False
         self.parser_failed = False
         self._answer_gap = False
         self._reply_issues: set[str] = set()
@@ -258,7 +261,7 @@ class IncrementalEventParser:
                 self._note_oversized()
             else:
                 self._classified_oversized += 1
-                self._handle_event(tool)
+                self._handle_event(tool, oversized=True)
 
     def _note_oversized(self) -> None:
         if self.kind == "cx":
@@ -424,6 +427,7 @@ class IncrementalEventParser:
         except ValueError as exc:
             if (self._tool_items and getattr(exc, "msg", None) == "duplicate_json_key"
                     and (tool := _tool_event(line_bytes, self._tool_items))):
+                self._cx_command_order_lost |= tool["item"]["type"] == "command_execution"
                 self._handle_event(tool)
                 return
             self.refusal_evidence_incomplete = True
@@ -436,7 +440,7 @@ class IncrementalEventParser:
         event = cast("dict[str, Any]", v)
         self._handle_event(event)
 
-    def _handle_event(self, event: dict[str, Any]) -> None:
+    def _handle_event(self, event: dict[str, Any], *, oversized: bool = False) -> None:
         if self._spec is not None and self._spec.requests_background_task(event):
             self.background_task = True
         if self.kind == "cc":
@@ -572,6 +576,8 @@ class IncrementalEventParser:
                 self._note_answer_gap("unsupported_event")
                 self._note_unknown_type(ev_type)
             if ev_type in ("item.started", "item.updated", "item.completed"):
+                if item_type == "command_execution":
+                    self._cx_command(ev_type, cast("dict[str, Any]", item), oversized)
                 if not isinstance(item_type, str):
                     self.refusal_evidence_incomplete = True
                     self._note_answer_gap("invalid_reply_item")
@@ -645,6 +651,53 @@ class IncrementalEventParser:
                 err_val = event.get("error") or event.get("message")
                 if isinstance(err_val, str) and err_val.strip():
                     self.terminal_error_summary = err_val.strip()
+
+    def _cx_command(self, event: str, item: dict[str, Any], oversized: bool) -> None:
+        if self._cx_command_order_lost or self._spec is None:
+            return
+        attempts = self._cx_commands
+        item_id = common.session_id(item.get("id"))
+        if item_id is None:
+            self._cx_command_order_lost = True
+        elif event == "item.started":
+            if (item_id in attempts or len(attempts) >= MAX_COMMAND_ATTEMPTS
+                    or item.get("status") != "in_progress" or item.get("exit_code") is not None):
+                self._cx_command_order_lost = True
+            else:
+                attempts[item_id] = None
+        elif item_id not in attempts:
+            self._cx_command_order_lost = True
+        elif event == "item.updated":
+            if attempts[item_id] not in (None, "running"):
+                self._cx_command_order_lost = True
+            elif oversized or (item.get("status") == "in_progress" and item.get("aggregated_output")):
+                attempts[item_id] = "running"
+        elif event == "item.completed":
+            raw_code, raw_status = item.get("exit_code"), item.get("status")
+            code = raw_code if type(raw_code) is int and -(2**31) <= raw_code < 2**32 else None
+            status = raw_status if raw_status in ("completed", "failed") else None
+            launched = oversized or (code is not None and code != -1 and status is not None)
+            state = "launch" if launched else self._spec.command_start_failure(item) or "unresolved"
+            prior = attempts[item_id]
+            completed = (state, status, code)
+            if prior not in (None, completed) and not (prior == "running" and state in ("launch", "unresolved")):
+                self._cx_command_order_lost = True
+            attempts[item_id] = completed
+
+    def sandbox_start_failure(self) -> str | None:
+        if (self.cx_turn_completed is None or self.turn_attribution_lost or self.parser_failed
+                or self._answer_gap or self._cx_command_order_lost or self._spec is None):
+            return None
+        causes: list[str] = []
+        for attempt in reversed(self._cx_commands.values()):
+            if not isinstance(attempt, tuple) or attempt[0] in ("launch", "unresolved"):
+                break
+            if attempt[0] != "neutral":
+                causes.append(attempt[0])
+        if len(causes) >= 2:
+            preferred = self._spec.preferred_command_start_failure
+            return preferred if preferred in causes else causes[0]
+        return None
 
     def _cx_reply_item(self, item: dict[str, Any], completed: bool) -> None:
         explicit = item.get("phase")

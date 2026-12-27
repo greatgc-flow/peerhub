@@ -230,8 +230,8 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
         status="incomplete",
         exit_code=1,
         guidance_code="incomplete",
-        meaning="An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal), or a provider usage limit ended an ag turn after tool steps (refusal_reason names the limit); the ask is not delivered, and any text is in partial_response.",
-        safe_action="Read the reason in the error message; rephrase, or use another profile or peer, on a new stream. Do not count the partial text as a reply.",
+        meaning="An API peer (ca, oa, ga) reply ended for a reason other than the token limit (for example a refusal), a provider usage limit ended an ag turn after tool steps (refusal_reason names the limit), or Codex repeatedly failed to start sandboxed commands during a verified read-only ask; the ask is not delivered, and any text is in partial_response.",
+        safe_action="Read the reason in the error message; for cx_sandbox_start_failed follow its advice, the stream stays usable; otherwise rephrase, or use another profile or peer, on a new stream. Do not count the partial text as a reply.",
     ),
     "uncertain": ResultStatusEntry(
         status="uncertain",
@@ -693,6 +693,20 @@ REGISTRY: dict[str, GuidanceEntry] = {
         avoid="Use replay for diagnostics. The withheld reply remains unavailable.",
         docs="docs/commands.md",
         exits=[{"code": 1, "context": "Reply proof could not verify the requested reply."}],
+    ),
+    "cx_sandbox_start_failed": GuidanceEntry(
+        code="cx_sandbox_start_failed",
+        meaning="Codex repeatedly failed to start sandboxed commands near the end of a Windows ask.",
+        why="A verified read-only workspace permits settlement as incomplete with a partial reply. A writable ask holds its stream.",
+        recover=[{
+            "argv": ["peerhub", "diag", "health", "--stream", "STREAM_ID"],
+            "purpose": "Inspect the affected stream and check for a hold. Follow the cause-specific advice in the ask error.",
+            "prereqs": "Provide the affected stream identifier.",
+        }],
+        avoid="Do not treat the partial reply as a delivered answer, retry during a Win32 1909 lockout, "
+              "or resubmit writable work before checking the workspace.",
+        docs="docs/adapters/cx.md",
+        exits=[{"code": 1, "context": "Codex sandbox startup failures recurred after the last launch."}],
     ),
     "ask_schema_version_error": GuidanceEntry(
         code="ask_schema_version_error",

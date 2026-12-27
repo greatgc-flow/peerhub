@@ -33,7 +33,7 @@ from peerhub._reply_completeness import (
     BRIDGE_RESPONSE_KEY_PREFIX, has_complete_reply, linked_reply_proof_sql, unresolved_lifecycle_evidence_sql,
     unresolved_reply_lifecycle,
 )
-from peerhub.extensions.runtime_contract import REPLY_EVIDENCE_KEYS
+from peerhub.extensions.runtime_contract import INCOMPLETE_CODES, REPLY_EVIDENCE_KEYS
 from peerhub.extensions.usage_normalization import PROVIDER_USAGE_CONTRACT, scope_attribution, usage_scope
 from peerhub.extensions.ask_budgets import ASK_KEY_PREFIX as ASK_KEY_PREFIX
 from peerhub.extensions.ask_budgets import is_ask_prompt as is_ask_prompt
@@ -1132,7 +1132,7 @@ class BridgeLedger(BridgeControl):
     def _stored_incomplete(inflight: sqlite3.Row) -> dict[str, Any] | None:
         saved: object = json.loads(inflight["result_json"]) if inflight["certainty"] == STARTED and inflight["result_json"] else None
         stored = cast("dict[str, Any]", saved) if isinstance(saved, dict) else {}
-        return stored if stored.get("reason") in ("truncated", "incomplete") else None
+        return stored if stored.get("reason") in INCOMPLETE_CODES else None
 
     # ------------------------------------------------------------------ terminal finalization (BRG-006/014/019)
 

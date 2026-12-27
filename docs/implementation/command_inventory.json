@@ -2801,6 +2801,7 @@
     "caller-timeout-claim-held",
     "cc-allow-rules",
     "collaboration",
+    "cx-sandbox-start",
     "discovery-commands",
     "exit-codes",
     "independent-peer-votes",

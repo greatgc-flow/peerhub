@@ -414,6 +414,39 @@ def test_a_failed_read_only_check_overrules_a_limit_after_tool_steps(evidence, e
     bridge._mark_lost.assert_called_with(ANY, "tainted")
 
 
+@pytest.mark.parametrize(("evidence", "reason"), [
+    ({"status": "observed", "count": 0}, None),
+    ({"status": "observed", "count": 1, "files": [{"path": "new.txt", "change": "added"}]}, "workspace_changed"),
+    ({"status": "unavailable", "partial": True}, "workspace_check_unavailable"),
+    (None, "workspace_check_unavailable"),
+], ids=["clean", "changed", "partial", "no-checker"])
+def test_cx_sandbox_incomplete_requires_workspace_proof(evidence, reason):
+    from peerhub.extensions.ask import _check_read_only_terminal
+    from peerhub.extensions.bridge_delivery import BridgeDelivery
+
+    bridge = _workspace_delivery()
+    bridge.before_workspace_invocation = None
+    bridge.check_workspace_terminal = (
+        None if evidence is None else lambda _, detail: _check_read_only_terminal(detail, evidence))
+    stop = {"code": "cx_sandbox_start_failed", "message": "Fixed diagnostic.", "response": "Partial reply",
+            "termination_confirmed": True, "worker_exit": {"exit_code": 0}}
+    runtime = SimpleNamespace(runtime_kind="cx", deliver=lambda *_: iter((("started", "exec"), ("incomplete", stop))))
+    with ExitStack() as cleanup:
+        BridgeDelivery._run_runtime(bridge, SimpleNamespace(peer_id="cx", stream_id="stream"), runtime,
+                                    SimpleNamespace(record_id="record"), "delivery", "session", 1, [], None, cleanup)
+    if reason is None:
+        bridge._finalize.assert_not_called()
+        detail = bridge._settle_without_response.call_args.args[3]
+        assert detail["partial_response"] == "Partial reply"
+        assert detail["worker_exit"] == {"exit_code": 0}
+        assert detail["termination_confirmed"] is True
+    else:
+        bridge._settle_without_response.assert_not_called()
+        payload = bridge._finalize.call_args.args[2]
+        assert payload["reason"] == payload["error"]["code"] == reason
+        assert "partial_response" not in payload
+
+
 @pytest.mark.parametrize("mutation", ["none", "store", "version-probe", "continuation",
                                       "cc-probe-store", "ag-probe-store", "probe-and-turn"])
 def test_read_only_compares_checkout_store_during_peer_execution(monkeypatch, mutation) -> None:
