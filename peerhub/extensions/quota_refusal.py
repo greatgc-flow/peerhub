@@ -57,26 +57,21 @@ def reset_in_seconds(text: str) -> float | None:
 
 
 def refusal_text(result: dict[str, Any]) -> str | None:
-    """The provider's quota refusal text in an ask result, from the refusal fields or the runtime error; else None."""
-    from peerhub.extensions.adapters.common import limit_reason
-    error: object = result.get("error")
-    detail: object = result.get("detail")
-    texts = [str(cast(dict[str, Any], error).get("message") or "") if isinstance(error, dict) else str(error or ""),
-             *((str(cast(dict[str, Any], detail).get(key) or "") for key in ("error", "message"))
-               if isinstance(detail, dict) else (str(detail or ""),)),
-             *(str(result.get(key) or "") for key in ("message", "refusal_reason"))]
-    # #1226: an ag turn a limit ended after tool steps settles as `incomplete` and names the limit in refusal_reason
-    limited = result.get("reason") in _QUOTA_REASONS or result.get("refusal_reason") in _QUOTA_REASONS
-    if limited and isinstance(result.get("reset_time"), str):
-        reset = f"Resets in {result['reset_time']}"
-        if not reset_in_seconds(reset):
-            return None
-        # keep the third-party marker of the provider's text, which picks the 3P pools
-        return reset + (" (Third-party quota)" if any(_THIRD_PARTY.search(text) for text in texts) else "")
-    for text in texts:
-        if text and limit_reason(text) in _QUOTA_REASONS:
-            return text
-    return None
+    """Construct reset evidence from a diagnosed terminal limit or a structured refusal."""
+    raw_detail: object = result.get("detail")
+    detail = cast(dict[str, Any], raw_detail) if isinstance(raw_detail, dict) else {}
+    raw_limit = detail.get("provider_limit")
+    limit = cast(dict[str, Any], raw_limit) if isinstance(raw_limit, dict) else {}
+    if limit.get("reason") in _QUOTA_REASONS:
+        return f"Resets in {limit['reset_time']}" if limit.get("reset_time") else None
+    # A settled refusal or incomplete result can carry the fields at either level.
+    fields = {**detail, **result}
+    if fields.get("reason") not in _QUOTA_REASONS and fields.get("refusal_reason") not in _QUOTA_REASONS:
+        return None
+    if not isinstance(reset := fields.get("reset_time"), str):
+        return None
+    message = fields.get("message") or (raw_detail if isinstance(raw_detail, str) else "")
+    return f"Resets in {reset}" + (" (Third-party quota)" if _THIRD_PARTY.search(str(message)) else "")
 
 
 def covering_pool(pools: Sequence[str], seconds: float, *, third_party: bool) -> str | None:

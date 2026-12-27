@@ -752,6 +752,8 @@ class BridgeDelivery(BridgeSessions):
             term_conf = getattr(e, "termination_confirmed", None)
             last_termination_confirmed = term_conf
             detail: dict[str, Any] = {"error": str(e)}
+            if e.evidence_detail is not None and "provider_limit" in e.evidence_detail:
+                detail["provider_limit"] = e.evidence_detail["provider_limit"]
             if e.worker_exit is not None:
                 detail["worker_exit"] = e.worker_exit
             if e.reason is not None:

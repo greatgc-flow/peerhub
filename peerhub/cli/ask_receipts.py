@@ -52,10 +52,13 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
                     and requested == result.get("record_id") and result.get("prompt_stored") is not False else None)
     raw_error = result.get("error")
     error = cast(dict[str, Any], raw_error) if isinstance(raw_error, dict) else {}
-    cause = result.get("cause") or error.get("code")
+    raw_limit = result.get("provider_limit")
+    limit = cast(dict[str, Any], raw_limit) if isinstance(raw_limit, dict) else {}
+    cause = limit.get("reason") or result.get("cause") or error.get("code")
     if result.get("response_output_cause") == "reply_incomplete":
         cause = "reply_incomplete"
-    reason = result.get("reason") or cause
+    explicit_reason = limit.get("reason") or result.get("reason")
+    reason = explicit_reason or cause
     reason_action = _ACTION_FOR_REASON.get(reason) if isinstance(reason, str) else None
     cause_code = cause if isinstance(cause, str) and _CAUSE_CODE.fullmatch(cause) else "details_available"
     receipt: dict[str, Any] = json.loads(format_receipt([{
@@ -65,7 +68,7 @@ def _receipt_bytes(args: argparse.Namespace, result: dict[str, Any], workspace: 
     row: dict[str, Any] = receipt["rows"][0]
     if workspace is not None:
         row["workspace"] = workspace
-    if (error.get("next") and isinstance(explicit_reason := result.get("reason"), str)
+    if (error.get("next") and isinstance(explicit_reason, str)
             and _CAUSE_CODE.fullmatch(explicit_reason)):
         row["reason"] = explicit_reason
     elif reason and "reason" not in row:

@@ -1,0 +1,2 @@
+- Report structured Codex and Claude Code usage limits after tool execution in ask results and receipts. Only provider limit evidence with a relative reset can close a pool of the profile that ran (#1422).
+- Keep a complete workspace comparison when a host-check retry is blocked before its turn. Document when the JSON workspace change count can be null or absent (#1402).

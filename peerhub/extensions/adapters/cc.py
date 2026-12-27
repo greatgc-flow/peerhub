@@ -270,6 +270,7 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 
 class CcSpec(ProviderSpec):
+    structured_limit_errors = True
     supports_web = True
     contains_read_only_checks = True
     brief_tools = ("Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg "

@@ -192,8 +192,13 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
             return "failed", verification
         return "failed", "error"
     if row["ev_runtime_error"] is not None:
-        error = json_object(row["ev_runtime_error"]).get("error")
-        return "failed", _LIMIT_CAUSES.get(limit_reason(str(error or "")) or "", "provider")
+        detail = json_object(row["ev_runtime_error"])
+        if detail.get("provider_limit"):
+            return "failed", "quota"
+        reason = limit_reason(str(detail.get("error") or ""))
+        if "provider_limit" in detail and reason in ("quota_exhausted", "usage_limit"):
+            reason = None
+        return "failed", _LIMIT_CAUSES.get(reason or "", "provider")
     if row["ev_runtime_timeout"] is not None:
         return "failed", "timeout"
     if row["ev_processes_dead"] is not None:

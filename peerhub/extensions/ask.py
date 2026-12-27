@@ -2265,7 +2265,8 @@ def ask(db_path: str | Path, peer_id: str, prompt: str, *, stream_id: str | None
         result.update({key: value for key, value in bridge.delivery_details(result.get("delivery_id")).items()
                        if key not in REPLY_EVIDENCE_KEYS})
         if isinstance(result.get("detail"), dict):
-            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message", "worker_exit"):
+            for k in ("task_outcome", "reason", "refusal_reason", "reset_time", "resets_at", "message", "worker_exit",
+                      "provider_limit"):
                 if k in result["detail"] and k not in result:
                     result[k] = result["detail"][k]
         result.update(request_id=rid, stream_id=sid, peer_id=peer_id, requested_record_id=rec.record_id, web=web)

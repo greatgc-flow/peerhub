@@ -311,6 +311,7 @@ def _config_roots(config: dict[str, Any]) -> list[str]:
 
 
 class CxSpec(ProviderSpec):
+    structured_limit_errors = True
     supports_web = True
     reply_proof_uses_item_lifecycle = True
     brief_tools = (

@@ -300,6 +300,7 @@ class ProviderSpec:
     continues_after_empty_denial = False
     needs_rules_preflight: bool = False
     reply_proof_uses_item_lifecycle: bool = False
+    structured_limit_errors: bool = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`

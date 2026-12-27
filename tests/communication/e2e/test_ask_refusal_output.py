@@ -1,6 +1,7 @@
 """Ask refusal evidence in each JSON output mode."""
 from __future__ import annotations
 
+import argparse
 import json
 import sqlite3
 import sys
@@ -15,7 +16,7 @@ from peerhub.cli.app import main
 from peerhub.core.store import CoreStore
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions import workspace_changes
-from peerhub.extensions.adapters import CliRuntimeTarget
+from peerhub.extensions.adapters import CliRuntimeTarget, cli_runtime
 from peerhub.extensions.runtime_contract import reply_evidence
 from tests.communication.adapters.conftest import FAKE
 from tests.communication.helpers import READ_ONLY_HOST
@@ -103,11 +104,82 @@ def test_failed_api_ask_workspace_advice_control(monkeypatch, capsys):
 SCOPED_ZERO = "none seen by Git in -w (ignored files and other folders are outside the scan)"
 
 
+@pytest.mark.parametrize("writable", [False, True], ids=["read-only", "writable"])
+@pytest.mark.parametrize(("kind", "ending"), [
+    ("cx", "failed"), ("cc", "typed"), ("cc", "assistant"),
+    ("cx", "quoted-tool"), ("cc", "quoted-tool"),
+    ("cx", "quoted-reply"), ("cc", "quoted-reply"),
+])
+def test_limit_after_tools(tmp_path, monkeypatch, capsys, writable, kind, ending):
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    db = tmp_path / "core.db"
+    phrase = "You've hit your usage limit. Try again in 30m."
+    limited = not ending.startswith("quoted")
+    tool = ({"type": "item.completed", "item": {"id": "i1", "type": "command_execution",
+                                                "aggregated_output": phrase}}
+            if kind == "cx" else
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                     "content": phrase}]}})
+    last = {
+        "failed": [{"type": "error", "message": phrase}, {"type": "turn.failed"}],
+        "typed": [{"type": "error", "error": {"type": "rate_limit_error", "message": "Try again in 30m."}}],
+        "assistant": [{"type": "assistant", "error": "rate_limit",
+                       "message": {"content": [{"type": "text", "text": phrase}]}},
+                      {"type": "result", "is_error": True, "subtype": "error_during_execution"}],
+        "quoted-tool": [],
+        "quoted-reply": ([{"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": phrase}},
+                          {"type": "turn.completed"}] if kind == "cx" else
+                         [{"type": "result", "is_error": False, "result": phrase}]),
+    }[ending]
+    # Exercise both failure paths. A nonzero cx exit repeats the error JSON on stderr.
+    exit_code = int(ending in ("failed", "quoted-tool"))
+    stderr = (json.dumps(last[0]) if ending == "failed" else phrase if ending == "quoted-tool" else "")
+    script = (
+        "import json, sys\nfrom pathlib import Path\n"
+        "if '--version' in sys.argv:\n    print('2.1.200 (Claude Code)')\n    sys.exit(0)\n"
+        "sys.stdin.buffer.read()\n"
+        "Path('edited.txt').write_text('changed', encoding='utf-8')\n"
+        f"for event in {[tool, *last]!r}:\n    print(json.dumps(event))\n"
+        f"sys.stderr.write({stderr!r})\nsys.exit({exit_code})\n"
+    )
+    # The fake edits -w and needs no additional writable scratch grant.
+    launch_options = cli_runtime.enabled_launch_options
+    monkeypatch.setattr(cli_runtime, "enabled_launch_options", lambda peer, root: launch_options(peer, root) - {"add_dir"})
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda peer, root, **options:
+                        CliRuntimeTarget(peer, root, command=[sys.executable, "-c", script], **options))
+    pool = "X-5H" if kind == "cx" else "C-5H"
+    argv = ["--db", str(db), "ask", kind, "brief", "-w", str(workspace)]
+    if writable:
+        argv.append("--writable")
+    rc = main([*argv, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    with closing(sqlite3.connect(db)) as conn:
+        acked, = conn.execute("SELECT acked FROM bridge_deliveries").fetchone()
+        has_observations = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='observations'").fetchone()
+        pools = conn.execute("SELECT resource_pool_ref FROM observations WHERE source='provider_refusal'").fetchall() if has_observations else []
+    report = (result.get("class"), result.get("status"), result.get("certainty"), acked, pools)
+    assert (workspace / "edited.txt").is_file(), result.get("detail")
+    assert (workspace / "edited.txt").read_text(encoding="utf-8") == "changed"
+    assert result["class"] == ("quota" if limited else
+                               "ok" if ending == "quoted-reply" and writable else "failed"), report
+    assert pools == ([(f"quota:{kind}:{pool}",)] if limited else []), report
+    if limited:
+        assert (rc, result["status"], result["certainty"], acked) == (1, "uncertain", "STARTED", 0)
+        assert result["provider_limit"] == {"reason": "usage_limit", "reset_time": "30m"}
+        assert result["next_action"] == "check_quota"
+        assert ask_cmd.emit_receipt(argparse.Namespace(task_class=None, expect_paths=[]), result, rc) == 1
+        row, = json.loads(capsys.readouterr().out)["rows"]
+        assert (row["reason"], row["next_action"]) == ("usage_limit", "check_quota")
+
+
 @pytest.mark.parametrize(("status", "trigger_changes", "retry_changes", "expected", "state"), [
     pytest.param("uncertain", {"first.txt": "added"}, {}, "1 file ([redacted].txt)", "changed", id="edits-then-timeout"),
     pytest.param("not_executed", {"first.txt": "added"}, None,
                  "1 file ([redacted].txt)", "changed", id="edits-then-not-executed"),
     pytest.param("uncertain", {}, {}, SCOPED_ZERO, "none_seen", id="no-edits-control"),
+    pytest.param("blocked_uncertain", {}, None, SCOPED_ZERO, "none_seen", id="clean-then-blocked"),
     pytest.param("uncertain", None, {}, "unknown (comparison incomplete)", "unknown", id="uncompared-first-turn"),
     pytest.param("uncertain", {"first.txt": "added", "last.txt": "added"}, {"last.txt": "modified"},
                  "2 files ([redacted].txt, last.txt) (partial); HEAD moved (not everything was compared)",

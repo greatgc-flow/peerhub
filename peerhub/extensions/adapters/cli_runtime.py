@@ -1195,6 +1195,11 @@ class CliRuntimeTarget:
             yield ("refusal", refusal_payload)
             return
 
+        limit_evidence = parser.terminal_limit_evidence()
+        if limit_evidence and (limit := limit_evidence["provider_limit"]):
+            reset = limit["reset_time"]
+            if reset and reset != common.provider_text(reset, san, common.TERMINAL_SUMMARY_CHARS):
+                limit_evidence["provider_limit"] = {**limit, "reset_time": None}
         if res.returncode != 0:
             excerpt = common.provider_excerpt(self._spec.exit_excerpt_source(res), san)
             cause = self._spec.stop_cause(parser.terminal_error_summary or "") or self._spec.stop_cause(excerpt)
@@ -1204,7 +1209,7 @@ class CliRuntimeTarget:
                     excerpt = common.provider_text(f"{term_err} | {excerpt}" if excerpt else term_err, san, common.EXCERPT_CHARS)
             raise RuntimeTargetError(f"{self.runtime_kind} exited {res.returncode}{f' ({cause})' if cause else ''}: " + excerpt + background,
                                      termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
-                                     reason="worker_exit_error")
+                                     reason="worker_exit_error", evidence_detail=limit_evidence)
         use_incremental_reply = res.stdout_truncated or parser.truncated or parser.oversized_count > 0
         answer_parser = parser
         if not stream and not use_incremental_reply:
@@ -1219,12 +1224,14 @@ class CliRuntimeTarget:
                 if cause:  # a transport break or a content stop is a precise cause, not unparseable output
                     raise RuntimeTargetError(common.provider_text(f"{self.runtime_kind} stopped: {cause} (provider text: {term_err}){background}",
                                                                   san, common.EXCERPT_CHARS),
-                                             termination_confirmed=res.termination_confirmed, worker_exit=worker_exit) from e
+                                             termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
+                                             evidence_detail=limit_evidence) from e
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
             raise RuntimeTargetError(common.provider_text(f"unparseable {self.runtime_kind} output: {err_msg}{background}", san),
                                      termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
-                                     reason="worker_output_truncated" if worker_exit["stdout_truncated"] else "worker_output_invalid") from e
+                                     reason="worker_output_truncated" if worker_exit["stdout_truncated"] else "worker_output_invalid",
+                                     evidence_detail=limit_evidence) from e
         if structured:
             # #979: prefer the schema-validated verdict; otherwise keep the reply text for the text parser.
             frame = None if use_incremental_reply else verdict_frame(self._spec.structured_reply(stdout_text, text))
