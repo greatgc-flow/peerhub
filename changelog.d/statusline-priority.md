@@ -1,1 +1,0 @@
-- On a narrow terminal the status line removes GPU, RAM, CPU and RUN from the right before it shortens context and the model name, and never removes model, effort or context; below their shortest form the line is cut at the right with a mark. Pool entries lose bars and pace before any pool is removed; healthy pools go before attention (`!`) pools, each from the end.
