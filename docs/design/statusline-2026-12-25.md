@@ -84,11 +84,11 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 | 9 `RUN` off | 9 | 54 |
 | 10 context meter off (`ctx 100%!`) | 6 | 48 |
 | 11 token counts off | 6 | 42 |
-| 12 model name limited to 16 cells, then one cell less each time, down to the first character and the mark | 8, then 1 each | 20 |
+| 12 model name limited to 16 cells, then one cell less each time, down to the first character and the mark | 8, then 1 each | 20 (21 when the first character is wide) |
 
 Steps 1 to 5 keep every field. Model, effort and context are never removed, so at 80 columns (76 usable) the
 maxima lose GPU and RAM and keep the context meter and token counts. Below the width of the shortest form (20 cells
-at the maxima) the line is cut at the right end with the mark `…` (`~` in ASCII); no extra line is added, because
+at the maxima, 21 when the first character of the model name is wide) the line is cut at the right end with the mark `…` (`~` in ASCII); no extra line is added, because
 the pool rows own the other lines. A property test draws generated values up to the maxima (and some beyond) at
 every budget from 1 cell up: no line is wider than the budget and the fields present are a prefix of the order.
 
