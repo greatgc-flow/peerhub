@@ -27,7 +27,7 @@ Line 1 is shortened only as far as the width needs, in this order:
    per-peer counts, the session's own count.
 2. They are removed from the right: GPU, RAM, CPU, `RUN`.
 3. Context loses its meter, then its token counts.
-4. The model name shrinks cell by cell, down to one character and a mark (`M…/high  ctx 42%`).
+4. The model name shrinks cell by cell, down to its first character and a mark (`M…/high  ctx 42%`).
 
 Model, effort and context are never removed. When even their shortest form is wider than the terminal, the
 line is cut at the right end and ends with `…` (`~` with ASCII glyphs), so context and then effort are cut off.

@@ -454,6 +454,17 @@ def test_line1_below_the_shortest_form_cuts_at_the_right_with_a_mark() -> None:
             assert line == shortest[:width - 1] + "…"
 
 
+@pytest.mark.parametrize("first", ["界", "界\u0301", "e\u0301"])
+def test_line1_keeps_the_first_model_character_before_the_right_cut(first: str) -> None:
+    data = StatuslineData(session=SessionInput(model=first + "界", effort="high", used_pct=42.0))
+    shortest = f"{first}…/high  ctx 42%"
+    assert render_statusline(data, budget=cell_width(shortest)) == shortest
+    line = render_statusline(data, budget=cell_width(shortest) - 1)
+    assert line == shortest[:-2] + "…"
+    if first == "界":
+        assert render_statusline(data, budget=16) == "界…/high  ctx 4…"
+
+
 def test_line1_drops_gpu_before_the_fields_to_its_left() -> None:
     data = _line1_data("M" * 24, "effort", 100, 1_000_000, 999, 1e40, 999.9)
     line = render_statusline(data, budget=76)

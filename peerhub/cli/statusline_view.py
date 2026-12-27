@@ -187,7 +187,10 @@ def _join(fields: Sequence[Cell]) -> Cell:
 def _line1_fields(data: StatuslineData, state: _Line1State, *, unicode: bool, color: bool) -> list[Cell]:
     fields: list[Cell] = []
     session = data.session
-    model = fit_text(_safe_text(session.model, unicode), state.model_limit, unicode)
+    name = _safe_text(session.model, unicode)
+    # The first visible character survives every limit: its own width plus the mark's cell.
+    floor = next((width for char in name if (width := cell_width(char))), 0) + 1
+    model = fit_text(name, max(state.model_limit, floor), unicode)
     effort = fit_text(_safe_text(session.effort, unicode), 6, unicode)
     label = "/".join(filter(None, (model, effort)))
     if label:
