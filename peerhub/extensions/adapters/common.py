@@ -511,6 +511,17 @@ class ProviderSpec:
         """Return a denial from a completed tool item when the provider identifies one."""
         return None
 
+    command_start_failure_platform: str | None = None
+    preferred_command_start_failure: str | None = None
+
+    def command_start_failure(self, item: Mapping[str, Any]) -> str | None:
+        """Return a sandbox failure cause, 'neutral' for a command-specific failure, or None."""
+        return None
+
+    def sandbox_start_advice(self, message: str | None) -> str | None:
+        """Return recovery advice for a recognized sandbox startup diagnostic."""
+        return None
+
     def stop_cause(self, text: str) -> str | None:
         """A short, precise cause when provider-reported error text says the reply stopped: a transport break or a
         content stop (no `: ` inside, the caller puts it before the provider's own text). None when it says neither."""

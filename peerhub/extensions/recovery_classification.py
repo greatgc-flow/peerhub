@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from peerhub.core.store import is_storage_busy
+from peerhub.extensions.runtime_contract import CX_SANDBOX_START_FAILED
 
 __all__ = ["is_storage_busy", "read_only_verdict", "select_guidance_code"]
 
@@ -132,8 +133,8 @@ def select_guidance_code(
         return "ask_blocked_uncertain"
     if status == "blocked_uncertain" or processed_status in ("uncertain", "blocked_uncertain"):
         return "ask_blocked_uncertain"
-    if status in ("truncated", "incomplete"):  # API peers (#378): the reply ended; the error says why, nothing is uncertain
-        return status
+    if status in ("truncated", "incomplete"):
+        return CX_SANDBOX_START_FAILED if status == "incomplete" and reason == CX_SANDBOX_START_FAILED else status
     if status == "uncertain" or (certainty in ("STARTED", "MAY_HAVE_STARTED") and status != "not_executed"):
         return "ask_uncertain"
     if status == "not_executed" or reason in ("quota_exhausted", "usage_limit", "invalid_model", "auth_failure", "refusal"):

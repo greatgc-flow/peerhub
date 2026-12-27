@@ -19,6 +19,11 @@ from peerhub._reply_completeness import (
     reply_verification as reply_verification,
 )
 
+CX_SANDBOX_START_FAILED = "cx_sandbox_start_failed"
+CX_SANDBOX_START_MESSAGE = "Codex repeatedly failed to start sandboxed commands ({})."
+INCOMPLETE_CODES = ("truncated", "incomplete", CX_SANDBOX_START_FAILED)
+
+
 def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Reject ambiguous JSON objects before their contents can supply reply evidence."""
     out: dict[str, Any] = {}

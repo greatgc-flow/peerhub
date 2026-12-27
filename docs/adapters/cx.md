@@ -126,6 +126,50 @@ complete stdout showing only thread setup or no events settles as `not_executed`
 with reason `content_filter`. The batch cause names the provider's filter. A turn
 or item event, or incomplete stdout, keeps the result `uncertain`.
 
+## Repeated Windows sandbox startup failures
+
+After a Windows Codex worker exits 0 with an attributable `turn.completed`, PeerHub checks the
+ordered command starts from that invocation. Two distinct trailing completions with
+`item.type=command_execution`, `status=failed`, `exit_code=-1` and an exact bare launcher
+line in `aggregated_output` trigger `cx_sandbox_start_failed`. The recognized causes are
+Win32 1909 (account locked), Win32 1326 (logon rejected), and a setup helper that exited before
+setup completed. A verified Win32 206 command-length failure is neutral. A later proven launch
+clears the earlier failures. An unresolved command can hide a launch, so both qualifying starts
+must follow it. Ambiguous command order or a capture gap suppresses the verdict.
+
+December session records and the Codex `rust-v0.180.0` source confirm the three bare outage lines.
+`RunnerLogonError` formats Win32 1909 and 1326 as `CreateProcessWithLogonW failed: {code}`.
+`verify_setup_completed` and `setup_error.rs` produce the fixed helper error.
+The process manager prefixes the outermost `err.to_string()` with `Failed to create unified exec process: `.
+These three lines use fixed English and end without a working-directory suffix. Added text
+or localization in another version would fall outside the exact match.
+
+The live `--json` samples from 0.180.0 covered Win32 206 and the child controls. The
+` | cwd=` suffix in the 206 sample comes from the separate `CreateProcessAsUserW` path
+in `process.rs`. The JSONL captures exposed neither per-item process IDs nor durations.
+The child controls included a normal nonzero exit and a launcher quotation with a line ending.
+An ordinary command, wrapper or accidental child failure producing an indistinguishable event
+would require a trusted discriminator. Deliberate self-imitation is an accepted fail-closed
+limit because it affects only its own ask. A command crafted to emit the exact bare launcher
+line and exit `-1` twice at the end of the turn triggers the verdict.
+
+Verbose mode streams provisional Codex text to stdout during the ask. As with other late
+failures, use the ask exit code and stderr to determine the outcome after live text has appeared.
+The final reply file and the response in final-only and full JSON require delivered success.
+
+Both outcomes exit 1 and carry the worker's zero exit separately. A clean read-only workspace
+check settles the ask as `incomplete` with a sanitized `partial_response` of up to 4,096
+characters in full JSON and on stderr in human output. Exact replay returns the saved result.
+The stream is available for a later ask. Missing workspace proof or a breach takes precedence
+and withholds the excerpt. A writable ask, including a false alarm, stays `uncertain` and
+holds the stream. It preserves no partial reply. Inspect workspace effects before resubmitting.
+
+| Cause | Advice |
+| --- | --- |
+| Win32 1909, sandbox account locked | Wait for the configured lockout interval, or 10 minutes if unknown. Do not retry meanwhile. Check for another elevated Codex home. If the stream is held, use a new --stream ID. |
+| Win32 1326, sandbox logon rejected | Check for another elevated Codex home on this PC. Use one elevated home. Inspect workspace changes. If the stream is held, use a new --stream ID. |
+| sandbox setup helper exited before setup completed | Check whether another elevated Codex home interrupted setup on this PC. Use one elevated home. Inspect workspace changes. If the stream is held, use a new --stream ID. |
+
 ## Windows sandbox workflow
 
 In restricted unelevated Windows environments, `ask cx --writable` can block

@@ -1,0 +1,13 @@
+{"type":"thread.started","thread_id":"sample-session"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Example reply.","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"shell_command"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"Write-Output example","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"Write-Output example","aggregated_output":"Failed to create unified exec process: CreateProcessWithLogonW failed: 1909\r\n","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"shell_command"}}
+{"type":"item.started","item":{"id":"item_3","type":"tool_call","tool":"shell_command"}}
+{"type":"item.started","item":{"id":"item_4","type":"command_execution","command":"Write-Output example","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"command_execution","command":"Write-Output example","aggregated_output":"Failed to create unified exec process: CreateProcessWithLogonW failed: 1909\r\n","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"shell_command"}}
+{"type":"item.completed","item":{"id":"item_5","type":"agent_message","text":"Example reply.","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":1,"cache_write_input_tokens":1,"output_tokens":1,"reasoning_output_tokens":1}}

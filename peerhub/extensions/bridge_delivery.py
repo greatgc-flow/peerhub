@@ -24,7 +24,8 @@ from peerhub.extensions.bridge_ledger import (
     ASK_KEY_PREFIX, CycleResult, DeadlineLaunch, PersistedRecord, arm_ask_reaper, closed_prompt_advice, is_ask_prompt)
 from peerhub.extensions.bridge_sessions import BridgeSessions
 from peerhub._reply_completeness import managed_reply, projected_reply_omission, unresolved_reply_lifecycle
-from peerhub.extensions.runtime_contract import ContextLostError, PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError
+from peerhub.extensions.runtime_contract import (CX_SANDBOX_START_FAILED, INCOMPLETE_CODES, ContextLostError,
+                                                 PrespawnError, RuntimeEvent, RuntimeTarget, RuntimeTargetError)
 from peerhub.extensions.usage_normalization import usage_candidate_from_receipt, validate_provider_usage
 
 if TYPE_CHECKING:
@@ -301,7 +302,8 @@ class BridgeDelivery(BridgeSessions):
                 # API peers (#378): the incomplete reply is committed; finish its settlement, never invoke the provider again.
                 detail: dict[str, Any] = {key: stored[key] for key in
                                           ("reason", "message", "partial_response", "usage", "workspace_changes",
-                                           "refusal_reason", "reset_time", "resets_at", "provider_limit") if key in stored}
+                                           "refusal_reason", "reset_time", "resets_at", "provider_limit",
+                                           "worker_exit", "termination_confirmed") if key in stored}
                 self._settle_without_response(token, rec, infl["delivery_id"], detail, str(detail["reason"]))
                 return self._incomplete_result(rec, infl["delivery_id"], infl["session_generation"], detail)
             if infl["certainty"] in (STARTED, MAY_HAVE_STARTED):
@@ -697,7 +699,7 @@ class BridgeDelivery(BridgeSessions):
                     break
                 elif kind == "incomplete":  # API peers (#378): the reply ended but is not complete; never a response Record
                     incomplete = cast("dict[str, Any]", ev[1]) if len(ev) > 1 and isinstance(ev[1], dict) else {}
-                    if not started or incomplete.get("code") not in ("truncated", "incomplete"):
+                    if not started or incomplete.get("code") not in INCOMPLETE_CODES:
                         raise RuntimeTargetError("invalid incomplete reply evidence")
                     break
                 else:  # timeout / disconnect / error: evidence only, certainty by durable start evidence
@@ -819,6 +821,11 @@ class BridgeDelivery(BridgeSessions):
                 if key in incomplete:
                     detail[key] = incomplete[key]
             checked = self._check_workspace_outcome(did, detail)
+            if checked is None and detail["reason"] == CX_SANDBOX_START_FAILED:
+                reason = "workspace_check_unavailable"
+                checked = dict(reason=reason, response=None, reply_complete=False,
+                               error=dict(code=reason, message="PeerHub could not verify the workspace after a read-only ask."),
+                               workspace_changes=dict(status="unavailable", partial=True))
             if checked is None or checked.get("reason") == detail["reason"]:
                 self._settle_without_response(token, rec, did, detail, incomplete["code"], incomplete.get("provider_telemetry"))
                 return self._incomplete_result(rec, did, gen, detail)

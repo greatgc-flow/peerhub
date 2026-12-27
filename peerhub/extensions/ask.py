@@ -39,7 +39,7 @@ from peerhub._reply_completeness import (
     linked_reply_proof_sql, reply_link_sql, safe_unknown_event_types, stored_reply_diagnosis,
     unresolved_lifecycle_evidence_sql, unresolved_reply_lifecycle,
 )
-from peerhub.extensions.runtime_contract import (REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError,
+from peerhub.extensions.runtime_contract import (INCOMPLETE_CODES, REPLY_EVIDENCE_KEYS, REPLY_OMISSION, InvalidWebGrant, PrespawnError,
                                                  ReadOnlyWorkspaceStoreError, RuntimeTarget, RuntimeTargetError, reply_verification)
 from peerhub.extensions.caller import detect_caller
 from peerhub.extensions.bridge_claims import (ClaimHeldError, ClaimScopeError, ClaimStore, ClaimToken, LaunchBusyError, StaleClaimError,
@@ -193,9 +193,9 @@ def _read_delivery_result(conn: sqlite3.Connection, delivery: sqlite3.Row, peer_
     stored = json.loads(delivery["result_json"])
     incomplete_diagnosis = stored_reply_diagnosis(stored) if stored.get("reply_complete") is False else None
     refused = stored.get("task_outcome") == "NOT_EXECUTED"
-    incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in ("truncated", "incomplete")  # API peers (#378)
+    incomplete = delivery["certainty"] == "STARTED" and stored.get("reason") in INCOMPLETE_CODES
     status = ("failed_not_started" if delivery["certainty"] == "NOT_STARTED" else "not_executed" if refused
-              else stored["reason"] if incomplete else "recovered_terminal")
+              else ("truncated" if stored["reason"] == "truncated" else "incomplete") if incomplete else "recovered_terminal")
     reason = stored.get("reason")
     if (delivery["certainty"] == "TERMINAL" and "workspace_changes" in stored
             and isinstance(reason, str) and reason in _READ_ONLY_WORKSPACE_ERRORS):

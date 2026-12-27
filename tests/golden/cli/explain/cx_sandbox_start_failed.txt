@@ -1,0 +1,13 @@
+Guidance Code: cx_sandbox_start_failed
+Meaning:       Codex repeatedly failed to start sandboxed commands near the end of a Windows ask.
+Why:           A verified read-only workspace permits settlement as incomplete with a partial reply.
+               A writable ask holds its stream.
+Exit Code:     1
+Avoid:         Do not treat the partial reply as a delivered answer, retry during a Win32 1909
+               lockout, or resubmit writable work before checking the workspace.
+Recovery Steps:
+  1. Command: peerhub diag health --stream STREAM_ID
+     Purpose: Inspect the affected stream and check for a hold. Follow the cause-specific advice in
+              the ask error.
+     Prereqs: Provide the affected stream identifier.
+Documentation: docs/adapters/cx.md

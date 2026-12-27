@@ -87,6 +87,9 @@ command. A writable task whose ask observed workspace changes adds `workspace_ch
 Exit 0 requires every task COMPLETED; exit 1 covers other statuses and invalid
 manifests/options. Argparse syntax errors exit 2. Omit `--json` for a compact table.
 
+For `cx_sandbox_start_failed`, a verified read-only ask settles as `incomplete` and counts as
+`FAILED`. A writable ask holds its stream and counts as `UNCERTAIN`.
+
 `--responses` adds every COMPLETED task's reply. JSON adds a `response` field to each included task. Text
 adds a `--- TASK reply ---` block after the table, in manifest order. Replies can
 contain separator lines themselves, so use `--json` for machine parsing. Dry runs
