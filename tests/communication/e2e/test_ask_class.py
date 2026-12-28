@@ -91,7 +91,8 @@ def test_class_statistics_read_only_the_asks_of_the_class(tmp_path: Path, monkey
         ask_mod.ask(db, "cx", "go", workspace=tmp_path / "ws", task_class=task_class, request_id=rid, stream_id=f"s-{rid}")
     read: list[str] = []
     real = profile_stats.reply_cause
-    monkeypatch.setattr(profile_stats, "reply_cause", lambda row: read.append(row["task_class"]) or real(row))
+    monkeypatch.setattr(profile_stats, "reply_cause",
+                        lambda row, **kwargs: read.append(json.loads(row["metadata"])["task_class"]) or real(row, **kwargs))
     profile_stats.read_profile_stats(db, tmp_path, [], task_class="review")
     assert read == ["review"]
 

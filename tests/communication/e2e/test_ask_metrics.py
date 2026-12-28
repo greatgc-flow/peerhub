@@ -288,6 +288,79 @@ def test_profile_stats_omits_asks_with_invalid_attribution_fields(recorded_usage
     assert (payload["omitted_asks"], payload["partial_asks"]) == (1, 0)
 
 
+@pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
+@pytest.mark.parametrize("column", ["metadata", "targets", "result", "session", "telemetry", "prior_telemetry",
+                                    "terminal", "execution_metadata", "refusal_detected", "runtime_error",
+                                    "prespawn_failure", "request_superseded", "runtime_timeout", "processes_dead",
+                                    "linked_metadata", "linked_body"])
+@pytest.mark.parametrize("damage", ["malformed", "shape", "type"])
+def test_profile_stats_reports_damaged_stored_json(recorded_usage, capsys, column, damage, finished):
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER records_immutable_update")
+    conn.execute("DROP TRIGGER bridge_terminal_immutable")
+    conn.execute("DROP TRIGGER bridge_deliveries_certainty_forward_only")
+    conn.execute("DROP TRIGGER bridge_evidence_no_update")
+    conn.execute("UPDATE records SET metadata_json=json_set(metadata_json,'$.task_class','review') "
+                 "WHERE record_id='ask-2'")
+    conn.execute("UPDATE bridge_deliveries SET certainty=?, terminal_at=? WHERE delivery_id='d2'",
+                 ("TERMINAL" if finished else "STARTED", "2026-11-20T00:01:00Z" if finished else None))
+    omitted = column in ("metadata", "targets")
+    valid_json = '["cx"]' if column == "targets" else "{}"
+    payload = {"malformed": "{bad", "shape": "null", "type": valid_json.encode()}[damage]
+    if omitted:
+        field = "metadata_json" if column == "metadata" else "targets_json"
+        conn.execute(f"UPDATE records SET {field}=? WHERE record_id='ask-2'", (payload,))
+    elif column in ("result", "session"):
+        field = "result_json" if column == "result" else "session_snapshot_json"
+        conn.execute(f"UPDATE bridge_deliveries SET {field}=? WHERE delivery_id='d2'", (payload,))
+        if column == "session":
+            conn.execute("UPDATE bridge_deliveries SET session_handle='new-session' WHERE delivery_id='d2'")
+    elif column in ("telemetry", "prior_telemetry"):
+        conn.execute("UPDATE bridge_evidence SET detail=? WHERE delivery_id=? AND kind='session_telemetry'",
+                     (payload, "d1" if column == "prior_telemetry" else "d2"))
+    elif column in ("linked_metadata", "linked_body"):
+        conn.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,"
+                     "reply_to,idempotency_key,payload_digest,created_at,appended_at) "
+                     "VALUES ('reply','s',12,'cx','response',?,?,'ask-2','reply:d2','digest','today','today')",
+                     (payload if column == "linked_body" else '"ok"', payload if column == "linked_metadata" else "{}"))
+        conn.execute("UPDATE bridge_deliveries SET response_record_id='reply' WHERE delivery_id='d2'")
+    else:
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES ('d2','s','cx',?,'TERMINAL',?)", (column, payload))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats"]
+    if not omitted:
+        argv += ["--class", "review"]
+    assert main([*argv, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["omitted_asks"], report["partial_asks"]) == ((1, 0) if omitted else (0, 1))
+    assert main(argv) == 0
+    assert ("1 omitted" if omitted else "1 read partly") in capsys.readouterr().out
+    if column == "metadata" and damage == "malformed":
+        assert main([*argv, "--class", "review", "--json"]) == 0
+        assert "omitted_asks" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("field", ["mode", "task_class", "pool_delta_pp"])
+def test_profile_stats_reports_invalid_measurement_fields(recorded_usage, capsys, field):
+    conn = recorded_usage
+    if field == "mode":
+        conn.execute("UPDATE bridge_deliveries SET session_snapshot_json=? WHERE delivery_id='d2'", ('{"mode":[]}',))
+    elif field == "task_class":
+        conn.execute("DROP TRIGGER records_immutable_update")
+        conn.execute("UPDATE records SET metadata_json=json_set(metadata_json,'$.task_class',json('[]')) "
+                     "WHERE record_id='ask-2'")
+    else:
+        ask_budgets.install_ask_metrics(conn)
+        conn.execute("PRAGMA ignore_check_constraints=ON")
+        conn.execute("INSERT INTO bridge_ask_pool_deltas VALUES ('d2','pool','before','after',150)")
+    conn.commit()
+    assert main(["--db", __file__, "profile", "stats", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["omitted_asks"], report["partial_asks"]) == (0, 1)
+
+
 def test_profile_stats_counts_multiple_invalid_fields_on_one_ask_once(recorded_usage, capsys):
     conn = recorded_usage
     for kind, detail in (

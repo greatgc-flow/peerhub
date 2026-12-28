@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Mapping, cast
+from typing import Any, Callable, Mapping, cast
 
 from peerhub._model_config import ASK_LEASE_MARGIN_SECONDS, ASK_USAGE_PHASES
 from peerhub.core.models import iso_timestamp
@@ -160,24 +160,26 @@ def _previous_session_delivery(conn: sqlite3.Connection, delivery_id: str, *, st
     return row[0] if row else None
 
 
-def _delivery_telemetry(conn: sqlite3.Connection, delivery_id: str | None) -> dict[str, Any]:
+def _delivery_telemetry(conn: sqlite3.Connection, delivery_id: str | None, *,
+                        read_object: Callable[[str | None], dict[str, Any]] = json_object) -> dict[str, Any]:
     if delivery_id is None:
         return {}
     row = conn.execute(
         "SELECT detail FROM bridge_evidence WHERE delivery_id=? AND kind='session_telemetry' ORDER BY seq DESC LIMIT 1",
         (delivery_id,)).fetchone()
-    return json_object(row[0] if row else None)
+    return read_object(row[0] if row else None)
 
 
 def ask_delivery_tokens(
-    conn: sqlite3.Connection, delivery_id: str | None, telemetry: Mapping[str, Any],
+    conn: sqlite3.Connection, delivery_id: str | None, telemetry: Mapping[str, Any], *,
+    read_object: Callable[[str | None], dict[str, Any]] = json_object,
 ) -> dict[str, int | None]:
     previous = None
     if delivery_id is not None and _scope(telemetry) == "session_cumulative":
         prior = _previous_session_delivery(conn, delivery_id)
-        if prior is None and _session_mode(conn, delivery_id) == "fresh":
+        if prior is None and _session_mode(conn, delivery_id, read_object=read_object) == "fresh":
             return _ask_counts(telemetry, _token_counts(telemetry))  # #502: a fresh session starts at zero
-        previous = _delivery_telemetry(conn, prior)
+        previous = _delivery_telemetry(conn, prior, read_object=read_object)
     return ask_tokens(telemetry, previous)
 
 
@@ -299,9 +301,10 @@ def cohort_delivery_delta(
     return input_tokens, output_tokens, None
 
 
-def _session_mode(conn: sqlite3.Connection, delivery_id: str) -> object:
+def _session_mode(conn: sqlite3.Connection, delivery_id: str, *,
+                  read_object: Callable[[str | None], dict[str, Any]] = json_object) -> object:
     row = conn.execute("SELECT session_snapshot_json FROM bridge_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
-    return json_object(row[0] if row else None).get("mode")
+    return read_object(row[0] if row else None).get("mode")
 
 
 def stream_budget_exceeded(turns: int | None, turn_limit: int) -> bool:

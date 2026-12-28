@@ -73,13 +73,13 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
         return
     columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_deliveries)")}
     joins: list[str] = []
-    targets = "CASE WHEN json_valid(r.targets_json) THEN r.targets_json END"
-    peer = (f"CASE WHEN json_array_length({targets})=1 AND json_type({targets},'$[0]')='text' "
-            f"THEN json_extract({targets},'$[0]') END")
-    fields = ["r.record_id", "r.created_at", f"{peer} AS peer", "r.metadata_json AS metadata"]
+    peer = ("CASE WHEN typeof(r.targets_json)='text' AND json_valid(r.targets_json) THEN "
+            "CASE WHEN json_array_length(r.targets_json)=1 AND json_type(r.targets_json,'$[0]')='text' "
+            "THEN json_extract(r.targets_json,'$[0]') END END")
+    fields = ["r.record_id", "r.created_at", "r.peer", "r.metadata_json AS metadata"]
     if columns:
         joins.append("LEFT JOIN bridge_deliveries d ON d.delivery_id=(SELECT delivery_id FROM bridge_deliveries "
-                     f"WHERE record_id=r.record_id AND peer_id={peer} ORDER BY attempt DESC LIMIT 1)")
+                     "WHERE record_id=r.record_id AND peer_id=r.peer ORDER BY attempt DESC LIMIT 1)")
     fields.append("d.delivery_id AS delivery_id" if "session_handle" in columns else "NULL AS delivery_id")
     fields.append("d.session_snapshot_json AS session" if "session_snapshot_json" in columns else "NULL AS session")
     fields.append("d.terminal_at AS terminal_at" if columns else "NULL AS terminal_at")
@@ -90,8 +90,9 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
             and "bridge_evidence" in tables):
         joins.append("LEFT JOIN records rr ON rr.record_id=d.response_record_id")
         fields.append(f"{linked_reply_proof_sql('d', 'rr')} AS materialized_reply")
+        fields.extend(("rr.metadata_json AS linked_metadata", "rr.body_json AS linked_body"))
     else:
-        fields.append("'incomplete' AS materialized_reply")
+        fields.extend(("'incomplete' AS materialized_reply", "NULL AS linked_metadata", "NULL AS linked_body"))
     # a delivery without a terminal result is still running only while its claim lease is live (epoch seconds)
     claim_columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_claims)")}
     fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=d.stream_id AND c.peer_id=d.peer_id "
@@ -100,7 +101,7 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
                   and {"claim_generation", "stream_id", "peer_id"} <= columns else "0 AS live")
     # a prompt not yet claimed into a delivery is still open while a live claim holds its stream for the peer
     fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=r.stream_id "
-                  f"AND c.peer_id={peer} "
+                  "AND c.peer_id=r.peer "
                   "AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS stream_live"
                   if {"stream_id", "peer_id", "expires_at"} <= claim_columns else "0 AS stream_live")
     has_evidence = bool(columns) and "bridge_evidence" in tables
@@ -136,7 +137,10 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
     if task_class is not None:  # in SQL, so the evidence of other classes is never read
         metadata = "CASE WHEN json_valid(r.metadata_json) THEN r.metadata_json END"
         where, params = f"{where} AND json_extract({metadata},'$.task_class')=?", [*params, task_class]
-    yield from conn.execute(f"SELECT {', '.join(fields)} FROM records r {' '.join(joins)} WHERE {where}", params)
+    yield from conn.execute(
+        "WITH asks AS MATERIALIZED ("
+        f"SELECT r.record_id,r.created_at,r.stream_id,r.metadata_json,{peer} AS peer FROM records r WHERE {where}) "
+        f"SELECT {', '.join(fields)} FROM asks r {' '.join(joins)}", params)
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -158,17 +162,21 @@ FAILED_CAUSES = ("denied", "empty", "error", "incomplete", "unverified", "quota"
 _LIMIT_CAUSES = {"quota_exhausted": "quota", "usage_limit": "quota", "invalid_model": "config", "auth_failure": "config"}
 
 
-def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
+def reply_cause(row: sqlite3.Row | Mapping[str, Any], *,
+                objects: Mapping[str, dict[str, Any]] | None = None) -> tuple[str, str | None]:
     """(state, cause) of one ask from stored evidence, derived when read so old rows classify too (R-reply-cause).
 
     state is `usable`, `open`, `refused` (no peer spend: no delivery, a prespawn failure, a provider refusal before
     work) or `failed`; cause is None for usable and open, else one of REFUSED_CAUSES or FAILED_CAUSES, first match wins.
     A runtime error outranks `processes_dead`, which the reaper adds later to the same delivery."""
-    stored = json_object(row["result"]) if isinstance(row["result"], str) else {}
+    def read(field: str) -> dict[str, Any]:
+        return objects[field] if objects is not None else json_object(row[field])
+
+    stored = read("result") if objects is not None or isinstance(row["result"], str) else {}
     if stored.get("reason") in ("truncated", "incomplete") and stored.get("error") is not None:
         # #1226: an ag turn a provider limit ended after tool steps
         return "failed", "quota" if _LIMIT_CAUSES.get(str(stored.get("refusal_reason"))) == "quota" else "incomplete"
-    state = reply_state(row["terminal_at"], row["result"], row["live"])
+    state = _reply_state(row["terminal_at"], stored, row["live"])
     if state == "usable":
         proof = dict(row).get("materialized_reply")
         if proof != "complete":
@@ -177,10 +185,10 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
         return state, None
     if row["delivery_id"] is None:
         return ("open", None) if row["stream_live"] else ("refused", "no_delivery")
-    if row["certainty"] == "NOT_STARTED" and json_object(row["result"]).get("disposition") == "cancelled":
+    if row["certainty"] == "NOT_STARTED" and read("result").get("disposition") == "cancelled":
         return "refused", "cancelled"
     if row["ev_refusal_detected"] is not None:
-        reason = json_object(row["ev_refusal_detected"]).get("reason")
+        reason = read("ev_refusal_detected").get("reason")
         return "refused", "quota" if _LIMIT_CAUSES.get(str(reason)) == "quota" else "limit"
     if row["certainty"] == "NOT_STARTED" and (row["ev_prespawn_failure"] is not None
                                               or row["ev_request_superseded"] is not None):  # #1308: closed, never started
@@ -189,14 +197,14 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
         reply = stored.get("response")
         verification = reply_verification(stored)
         if not (isinstance(reply, str) and reply.strip()):
-            denied = json_object(row["terminal"]).get("denied_actions") or stored.get("denied_actions")
+            denied = read("terminal").get("denied_actions") or stored.get("denied_actions")
             return "failed", ("denied" if denied else "error" if stored.get("error") is not None
                               else "incomplete" if verification == "incomplete" else "empty")
         if stored.get("error") is None and verification != "complete":
             return "failed", verification
         return "failed", "error"
     if row["ev_runtime_error"] is not None:
-        detail = json_object(row["ev_runtime_error"])
+        detail = read("ev_runtime_error")
         if detail.get("provider_limit"):
             return "failed", "quota"
         reason = limit_reason(str(detail.get("error") or ""))
@@ -213,9 +221,13 @@ def reply_cause(row: sqlite3.Row | Mapping[str, Any]) -> tuple[str, str | None]:
 def reply_state(terminal_at: object, result: object, live: object = False) -> str:
     """`usable` for a terminal non-empty reply without an error; `open` while a delivery without a result still holds a
     live claim; otherwise `failed` (an error, an empty reply, or an ask that ended without a result: timeout, refusal)."""
+    stored = json_object(result) if terminal_at is not None and isinstance(result, str) else {}
+    return _reply_state(terminal_at, stored, live)
+
+
+def _reply_state(terminal_at: object, stored: Mapping[str, Any], live: object) -> str:
     if terminal_at is None:
         return "open" if live else "failed"
-    stored = json_object(result) if isinstance(result, str) else {}
     reply = stored.get("response")
     return "usable" if isinstance(reply, str) and reply.strip() and stored.get("error") is None and has_complete_reply(stored) else "failed"
 
@@ -224,19 +236,27 @@ def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
 
-def _stored_object(raw: object) -> dict[str, Any] | None:
-    if not isinstance(raw, str):
-        return None
-    try:
-        value: object = json.loads(raw)
-    except ValueError:
-        return None
-    return cast(dict[str, Any], value) if isinstance(value, dict) else None
-
-
 def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
                           include_launch_options: bool) -> dict[str, Any]:
-    metadata = _stored_object(row["metadata"]) or {}
+    partial = False
+
+    def read_json[T](raw: object, shape: type[T]) -> T | None:
+        nonlocal partial
+        if isinstance(raw, str):
+            try:
+                value: object = json.loads(raw)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if isinstance(value, shape):
+                    return value
+        partial |= raw is not None
+        return None
+
+    def read_object(raw: object) -> dict[str, Any]:
+        return cast(dict[str, Any] | None, read_json(raw, dict)) or {}
+
+    metadata = read_object(row["metadata"])
     binding = _binding(metadata.get("binding"))
     profile, model, effort = binding if binding is not None else (None, None, None)
     runtime_kind: object = metadata.get("runtime_kind")
@@ -246,18 +266,19 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
         profile = None
 
     # Absent evidence is normal. A stored value of the wrong shape makes the ask partial.
-    evidence_fields = ["session", "telemetry", "terminal"]
+    evidence_fields = ["session", "telemetry", "terminal", "result", *(f"ev_{kind}" for kind in _CAUSE_EVIDENCE)]
     if include_launch_options:
         evidence_fields.append("execution_metadata")
-    objects = {field: _stored_object(row[field]) for field in evidence_fields}
-    partial = any(row[field] is not None and objects[field] is None for field in evidence_fields)
-    terminal = objects["terminal"] or {}
+    objects = {field: read_object(row[field]) for field in evidence_fields}
+    read_object(row["linked_metadata"])
+    read_json(row["linked_body"], str)
+    terminal = objects["terminal"]
     timing: object = terminal.get("peerhub_timing", {})
     elapsed = cast(dict[str, object], timing).get("elapsed_ns") if isinstance(timing, dict) else None
     wall_seconds = elapsed / 1e9 if valid_tick(elapsed) else None
     partial |= not isinstance(timing, dict) or (elapsed is not None and wall_seconds is None)
 
-    session = objects["session"] or {}
+    session = objects["session"]
     raw_mode: object = session.get("mode")
     mode = raw_mode if isinstance(raw_mode, str) else None
     raw_class: object = metadata.get("task_class")
@@ -270,7 +291,7 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
 
     evidence: dict[str, tuple[str, ...] | None] = {}
     if include_launch_options:
-        execution = objects["execution_metadata"] or {}
+        execution = objects["execution_metadata"]
         raw_names: object = execution.get("launch_options")
         names = cast(list[object], raw_names) if isinstance(raw_names, list) else None
         options = (tuple(cast(list[str], names))
@@ -278,10 +299,10 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
         evidence["launch_options"] = options
         partial |= "launch_options" in execution and options is None
 
-    telemetry = objects["telemetry"] or {}
-    tokens = ask_delivery_tokens(conn, row["delivery_id"], telemetry)
+    telemetry = objects["telemetry"]
+    tokens = ask_delivery_tokens(conn, row["delivery_id"], telemetry, read_object=read_object)
     stamp = _timestamp(row["terminal_at"]) or _timestamp(telemetry.get("observed_at")) or _timestamp(row["created_at"])
-    reply, cause = reply_cause(row)
+    reply, cause = reply_cause(row, objects=objects)
     return dict(ask_id=row["record_id"], peer=peer, profile=profile, model=model, effort=effort,
                 mode=mode, wall_seconds=wall_seconds,
                 **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
