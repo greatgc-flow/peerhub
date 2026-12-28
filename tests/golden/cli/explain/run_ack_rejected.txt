@@ -3,9 +3,9 @@ Meaning:       The run inbox acknowledgement was rejected.
 Why:           The cursor did not resolve to a settled inbox row for this caller and workspace
                generation.
 Exit Code:     2
-Avoid:         Use only cursors from settled inbox rows.
+Avoid:         Do not acknowledge a cursor that does not come from a settled inbox row.
 Recovery Steps:
   1. Command: peerhub run inbox --json
-     Purpose: Read the inbox and use a cursor from a row you have processed.
+     Purpose: Read the inbox and use a cursor from a settled row you have processed.
      Prereqs: Use the same caller and store for the read and acknowledgement.
 Documentation: docs/commands.md#detached-runs

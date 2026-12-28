@@ -151,6 +151,11 @@ def test_registry_well_formedness():
             assert "prereqs" in step and isinstance(step["prereqs"], str)
 
 
+def test_registry_avoid_names_prohibited_actions():
+    invalid = {code: entry.avoid for code, entry in REGISTRY.items() if not entry.avoid.startswith("Do not ")}
+    assert not invalid, f"Avoid advice must begin with 'Do not ': {invalid}"
+
+
 def test_default_explain_hints_resolve():
     """Literal errors that use the default hint have an explain topic."""
     package = Path(__file__).resolve().parents[3] / "peerhub"

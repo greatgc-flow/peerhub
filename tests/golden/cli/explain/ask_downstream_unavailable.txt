@@ -3,10 +3,11 @@ Meaning:       The requested downstream stream is unavailable for this ask.
 Why:           The predecessor lacks a stopped, blocked or tainted invocation, or the child name is
                occupied or reserved.
 Exit Code:     2
-Avoid:         Wait for an active or unverified predecessor before scheduling any downstream
-               continuation.
+Avoid:         Do not schedule a downstream continuation while the predecessor is active or
+               unverified.
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM_ID
      Purpose: Inspect the predecessor and its suggested downstream stream
-     Prereqs: Use the same store and name the predecessor.
+     Prereqs: Use the same store and name the predecessor. Wait for an active or unverified
+              predecessor to settle before scheduling a continuation.
 Documentation: docs/commands.md#ask

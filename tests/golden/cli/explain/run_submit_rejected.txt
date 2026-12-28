@@ -3,7 +3,7 @@ Meaning:       The run submission was rejected before a run ID was returned.
 Why:           The ask JSON was invalid or the request key already binds a different stream or ask
                snapshot.
 Exit Code:     2
-Avoid:         Keep an existing request key bound to the original submission.
+Avoid:         Do not reuse an existing request key for a different submission.
 Recovery Steps:
   1. Command: peerhub run submit STREAM --request-key KEY --ask-json ASK_JSON
      Purpose: Correct the JSON before submitting. For a committed submission, use its original

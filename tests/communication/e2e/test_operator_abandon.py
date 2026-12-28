@@ -253,7 +253,7 @@ def test_explain_names_the_explicit_closure_controls(capsys):
     entry = json.loads(capsys.readouterr().out)
     assert entry["recover"][0]["argv"] == ["peerhub", "monitor", "abandon", "--stream", "STREAM_ID", "--ask", "RECORD_ID"]
     for flag in ("--apply", "--cause", "--queue keep", "--queue cancel"):
-        assert flag in entry["avoid"]
+        assert flag in entry["recover"][0]["prereqs"]
     for disposition in ("abandoned", "cancelled"):
         assert select_guidance_code(status=disposition, reason="operator_closed") == entry["code"]
 

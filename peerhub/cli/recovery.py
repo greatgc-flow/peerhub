@@ -5,7 +5,7 @@ Maps non-success outcome codes to structured guidance and recovery advice:
 - why: why the outcome occurred
 - recover: list of recovery actions with argv arrays and purpose/prereqs
   (shell-rendered for human output; never interpolated with provider text)
-- avoid: explicit advice on what NOT to do
+- avoid: explicit advice on what NOT to do, beginning with "Do not "
 - docs: documentation reference pointer
 """
 from __future__ import annotations
@@ -251,9 +251,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="Execution started and its effects can be incomplete. The closure preserves that certainty and its cause.",
         recover=[{"argv": ["peerhub", "monitor", "abandon", "--stream", "STREAM_ID", "--ask", "RECORD_ID"],
                   "purpose": "Read the workspace evidence, queued prompts and any recorded closure",
-                  "prereqs": "Use the prompt record ID from stream health."}],
-        avoid="Apply only after inspection, with --apply --cause TEXT and either --queue keep or --queue cancel. "
-              "Closure never authorizes a retry of the abandoned delivery.",
+                  "prereqs": "Use the prompt record ID from stream health. After inspection, apply with "
+                             "--apply --cause TEXT and either --queue keep or --queue cancel."}],
+        avoid="Do not apply before inspecting the evidence. Do not use closure as permission to retry the abandoned delivery.",
         docs="docs/remote-ask.md", exits=[{"code": 1, "context": "Reading an operator-closed ask."}]),
     "account_invalid": GuidanceEntry(
         code="account_invalid",
@@ -351,7 +351,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{"argv": ["peerhub", "probe", "--live", "--only", "ag.read_only_tools"],
                   "purpose": "Retry the read-only ag check. For a different check, use its name from peerhub probe --help.",
                   "prereqs": "Restore a PeerHub installation with extensions enabled. The check can use provider quota."}],
-        avoid="A prior saved result does not tell you whether the requested check would pass now.",
+        avoid="Do not treat a prior saved result as evidence that the requested check would pass now.",
         docs="docs/commands.md#launch-option-checks",
         scope_to_db=False,
         exits=[{"code": 5, "context": "The extension could not load, so there is no saved result from this run."}]),
@@ -505,9 +505,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "diag", "quota"],
             "purpose": "Check recorded quota and resets. For API peers, check credits and spending limits in the provider account.",
-            "prereqs": "Read the provider's message from the failed ask.",
+            "prereqs": "Read the provider's message from the failed ask. Wait for quota or credits before retrying against the same limit.",
         }],
-        avoid="Wait for quota or credits to become available before retrying against the same limit.",
+        avoid="Do not resubmit against the same limit while quota or credits are exhausted.",
         docs="docs/api-credits.md",
         exits=[{"code": 1, "context": "Ask refused or left incomplete with a provider quota exhaustion reason."}],
     ),
@@ -608,8 +608,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The predecessor lacks a stopped, blocked or tainted invocation, or the child name is occupied or reserved.",
         recover=[{"argv": ["peerhub", "diag", "health", "--stream", "STREAM_ID"],
                   "purpose": "Inspect the predecessor and its suggested downstream stream",
-                  "prereqs": "Use the same store and name the predecessor."}],
-        avoid="Wait for an active or unverified predecessor before scheduling any downstream continuation.",
+                  "prereqs": "Use the same store and name the predecessor. Wait for an active or unverified "
+                             "predecessor to settle before scheduling a continuation."}],
+        avoid="Do not schedule a downstream continuation while the predecessor is active or unverified.",
         docs="docs/commands.md#ask",
         exits=[{"code": INVALID_ARGUMENTS_EXIT, "context": "An ask cannot use the requested downstream stream."}],
     ),
@@ -640,7 +641,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Review a copy of the needed files in a folder outside any Git repository",
             "prereqs": "Copy the files needed for the review into COPY.",
         }],
-        avoid="Keep only the inputs needed for the review in the copied folder.",
+        avoid="Do not include unrelated files in the review copy.",
         docs="docs/permissions.md",
         exits=[{"code": 1, "context": "Read-only baseline refusal before provider execution."}],
         scope_to_db=False,
@@ -652,9 +653,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "ask", "PEER", "-w", "COPY", "--query-file", "BRIEF.md"],
             "purpose": "Check the changed paths; keep logs and reply files outside -w and every --add-dir, then ask again",
-            "prereqs": "Check the listed paths and prepare the workspace before asking again.",
+            "prereqs": "Check the listed paths and stop other processes from writing to the workspace before asking again.",
         }],
-        avoid="Keep other processes from writing to the workspace while the read-only ask runs.",
+        avoid="Do not let other processes write to the workspace during the read-only ask.",
         docs="docs/permissions.md",
         exits=[{"code": 1, "context": "Reply withheld after a read-only workspace check."}],
         scope_to_db=False,
@@ -665,10 +666,10 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The requested output needs a verified reply for the requested record and, for file output, a writable destination.",
         recover=[{
             "argv": ["peerhub", "explain", "reply_incomplete"],
-            "purpose": "Read the reply proof diagnostics for cause=reply_incomplete",
+            "purpose": "Check the cause before sending another ask. For cause=reply_incomplete, read the reply proof diagnostics.",
             "prereqs": "For a file-write failure with a verified reply, replay with the same request ID and a writable destination.",
         }],
-        avoid="Check the cause before sending another ask.",
+        avoid="Do not send another ask before identifying why output failed.",
         docs="docs/commands.md",
         exits=[{"code": 1, "context": "Requested reply output failed."}],
         scope_to_db=False,
@@ -690,7 +691,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
                 "prereqs": "To ask about prior work, send a report-only prompt as a new turn on the retained stream with its own new request ID.",
             },
         ],
-        avoid="Use replay for diagnostics. The withheld reply remains unavailable.",
+        avoid="Do not use replay to try to retrieve the withheld reply.",
         docs="docs/commands.md",
         exits=[{"code": 1, "context": "Reply proof could not verify the requested reply."}],
     ),
@@ -865,7 +866,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Omit --web for edits or API asks. For research, use --web without --writable on cx, cc or ag.",
             "prereqs": "None.",
         }],
-        avoid="Keep --web and --writable on separate asks.",
+        avoid="Do not combine --web and --writable in the same ask.",
         docs="docs/permissions.md",
         exits=[{"code": 2, "context": "Ask requested --web with incompatible options or an unsupported peer."}],
     ),
@@ -911,7 +912,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Identify the active installation and use one with the caller and run worker extensions.",
             "prereqs": "Use the same shell that reported the error.",
         }],
-        avoid="Changing the run worker switch cannot fix a missing extension.",
+        avoid="Do not change the run worker switch to try to fix a missing extension.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 5, "context": "A required detached run extension could not be imported."}],
     ),
@@ -922,9 +923,9 @@ REGISTRY: dict[str, GuidanceEntry] = {
         recover=[{
             "argv": ["peerhub", "run", "inbox", "--json"],
             "purpose": "Check the inbox after enabling the run worker.",
-            "prereqs": "Set PEERHUB_RUN_WORKER=1 to turn them on and use the intended caller and store.",
+            "prereqs": "After the operator approves detached runs, set PEERHUB_RUN_WORKER=1 and use the intended caller and store.",
         }],
-        avoid="Leave the switch off until the operator approves detached runs.",
+        avoid="Do not enable detached runs before the operator approves them.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "A run command was invoked with detached runs disabled."}],
     ),
@@ -937,7 +938,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Use a detectable session or owner identity and keep it consistent across run commands.",
             "prereqs": "Use the identity that owns the work.",
         }],
-        avoid="A caller label alone cannot authorize access to runs or the inbox.",
+        avoid="Do not rely on a caller label alone to authorize access to runs or the inbox.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "A run command had no caller session or owner token."}],
     ),
@@ -950,7 +951,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Verify the selected store and ask its operator to check the generation file if the path is correct.",
             "prereqs": "PATH is the intended database.",
         }],
-        avoid="Keep the store's generation metadata intact and avoid inventing a replacement value.",
+        avoid="Do not alter the store's generation metadata or invent a replacement value.",
         docs="docs/config-hierarchy.md#store",
         exits=[{"code": 2, "context": "A run command could not resolve the workspace generation."}],
     ),
@@ -963,7 +964,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Correct the JSON before submitting. For a committed submission, use its original stream, snapshot and key.",
             "prereqs": "ASK_JSON is a JSON object. Check the original submission if KEY is already bound.",
         }],
-        avoid="Keep an existing request key bound to the original submission.",
+        avoid="Do not reuse an existing request key for a different submission.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "Run submission raised a validation error."}],
     ),
@@ -973,10 +974,10 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The cursor did not resolve to a settled inbox row for this caller and workspace generation.",
         recover=[{
             "argv": ["peerhub", "run", "inbox", "--json"],
-            "purpose": "Read the inbox and use a cursor from a row you have processed.",
+            "purpose": "Read the inbox and use a cursor from a settled row you have processed.",
             "prereqs": "Use the same caller and store for the read and acknowledgement.",
         }],
-        avoid="Use only cursors from settled inbox rows.",
+        avoid="Do not acknowledge a cursor that does not come from a settled inbox row.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "Run acknowledgement raised a validation error."}],
     ),
@@ -989,7 +990,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Read the current inbox. Use a timeout from 0 to 30 seconds and a cursor from this scope, or omit --after.",
             "prereqs": "Use the same caller and store.",
         }],
-        avoid="Avoid reusing cursors from another caller or store generation.",
+        avoid="Do not reuse cursors from another caller or store generation.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "Run await raised a validation error."}],
     ),
@@ -999,10 +1000,11 @@ REGISTRY: dict[str, GuidanceEntry] = {
         why="The inbox reader or the automatic acknowledgement requested by --ack rejected the operation.",
         recover=[{
             "argv": ["peerhub", "run", "inbox", "--json"],
-            "purpose": "Read the inbox without automatic acknowledgement and check the original error message.",
+            "purpose": "Read the inbox without automatic acknowledgement and check the original error message. "
+                       "Confirm that acknowledgement succeeded before marking rows as acknowledged.",
             "prereqs": "Use the same caller and store.",
         }],
-        avoid="Treat rows as acknowledged only after a successful acknowledgement.",
+        avoid="Do not treat rows as acknowledged before acknowledgement succeeds.",
         docs="docs/commands.md#detached-runs",
         exits=[{"code": 2, "context": "Run inbox or its automatic acknowledgement raised a validation error."}],
     ),
@@ -1015,7 +1017,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Identify the active installation and use one with the follow-up queue extension.",
             "prereqs": "Use the same shell that reported the error.",
         }],
-        avoid="Changing the run worker switch cannot fix a missing queue extension.",
+        avoid="Do not change the run worker switch to try to fix a missing queue extension.",
         docs="docs/commands.md#follow-up-queue",
         exits=[{"code": 5, "context": "The follow-up queue extension could not be imported."}],
     ),
@@ -1028,7 +1030,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Get a fresh snapshot without a page cursor and use a cursor from that snapshot if available.",
             "prereqs": "Keep the same store and the context group when requesting another page.",
         }],
-        avoid="Avoid reusing a cursor after the store, the session scope or the PeerHub version changes.",
+        avoid="Do not reuse a cursor after the store, the session scope or the PeerHub version changes.",
         docs="docs/monitor.md#commands-and-output",
         exits=[{"code": 2, "context": "Monitor rejected the requested session page."}],
     ),
@@ -1042,7 +1044,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask.",
             "prereqs": "Use the original caller identity when looking up a run ID.",
         }],
-        avoid="Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.",
+        avoid="Do not guess IDs or treat a lookup miss as proof that the ask never ran.",
         docs="docs/commands.md#ask",
         exits=[{"code": 1, "context": "Result or show ask returned no matching evidence."}],
     ),
@@ -1055,7 +1057,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
             "purpose": "Verify the intended store and repeat the read once its workspace generation is stable.",
             "prereqs": "PATH is the intended database.",
         }],
-        avoid="Repeat only the read to recover from a scope change.",
+        avoid="Do not repeat a write to recover from a scope change during a read.",
         docs="docs/config-hierarchy.md#store",
         exits=[{"code": 1, "context": "Result or show ask discarded a read after the workspace generation changed."}],
     ),
@@ -1121,7 +1123,7 @@ REGISTRY["monitor_efficiency_unavailable"] = GuidanceEntry(
     recover=[{"argv": ["peerhub", "monitor", "--snapshot", "--expand"],
               "purpose": "Copy the actor reference from the expanded snapshot for monitor inspect-efficiency",
               "prereqs": "Use the same store for the snapshot and the inspection."}],
-    avoid="Reusing a reference from a different store or an older snapshot.",
+    avoid="Do not reuse a reference from a different store or an older snapshot.",
     docs="docs/monitor.md",
     exits=[{"code": 1, "context": "The actor reference could not be resolved in the current monitor sample."}],
 )
@@ -1133,7 +1135,7 @@ REGISTRY["review_sha_unverified"] = GuidanceEntry(
     recover=[{"argv": ["peerhub", "review", "summary", "--expect-sha", "SHA", "PATH"],
               "purpose": "Verify a saved review against the current PR head",
               "prereqs": "Get a review of the current PR head, then rerun with its full 40-digit SHA and the saved review file path."}],
-    avoid="Reusing a prior review after the PR head changes.",
+    avoid="Do not reuse a prior review after the PR head changes.",
     docs="docs/commands.md#ask",
     exits=[{"code": 2, "context": "A review's Reviewed-SHA is missing or differs from --expect-sha."}],
 )
@@ -1144,7 +1146,7 @@ REGISTRY["dispatch_excluded"] = GuidanceEntry(
     why="A models.toml named in the error lists this adapter kind under dispatch.exclude_peers.",
     recover=[{"argv": ["peerhub", "diag", "--plan"], "purpose": "Choose an eligible peer",
               "prereqs": "Use the calling workspace and the intended store."}],
-    avoid="Retrying another profile of the excluded peer applies the same exclusion.",
+    avoid="Do not switch profiles of the same peer to try to bypass its dispatch exclusion.",
     docs="docs/config-hierarchy.md#dispatch-exclusions",
     exits=[{"code": 2, "context": "An ask or a batch task targets an excluded adapter kind."}],
 )
@@ -1155,7 +1157,7 @@ REGISTRY["profile_check_failed"] = GuidanceEntry(
     why="The effective binding or the packaged observed version disagrees with the check's evidence.",
     recover=[{"argv": ["peerhub", "profile", "check", "--json"], "purpose": "Read the failing profile and evidence",
               "prereqs": "Run from the workspace whose profile configuration you want to check."}],
-    avoid="Changing the observed version or card evidence without a fresh check.",
+    avoid="Do not change the observed version or card evidence without a fresh check.",
     docs="docs/model-profiles/README.md#profile-change-checklist",
     exits=[{"code": 1, "context": "At least one confirmed finding."}],
 )
@@ -1175,9 +1177,9 @@ _FOLLOWUP_DRAIN = {"argv": ["peerhub", "run", "work"],
                    "purpose": "Deliver in the foreground once the stream is free, with the default model, read-only, "
                               "in the current directory",
                    "prereqs": "Set PEERHUB_RUN_WORKER=1; the drain starts providers for eligible entries only."}
-_FOLLOWUP_SAFE = "Nothing started for this hold; do not edit queue tables or the stream to force delivery."
-_FOLLOWUP_STARTED = ("The batch may have reached the provider; it is never replayed automatically. Do not queue the "
-                     "same text again until the stream shows it did not run.")
+_FOLLOWUP_SAFE = "Do not edit queue tables or the stream to force delivery. This hold started no provider work."
+_FOLLOWUP_STARTED = ("Do not queue the same text again until the stream shows it did not run. The batch may have "
+                     "reached the provider and is never replayed automatically.")
 _FOLLOWUP_EXIT = [{"code": 0, "context": "Reported as a follow-up hold or busy reason; the command itself succeeded."}]
 for _code, _meaning, _why, _recover, _avoid in (
     ("predecessor_unproven", "A queued follow-up holds: no recorded turn lineage links its anchor to the newest turn.",
@@ -1206,7 +1208,9 @@ for _code, _meaning, _why, _recover, _avoid in (
      (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), _FOLLOWUP_SAFE),
     ("prompt_too_large", "A queued follow-up holds because its prompt exceeds the 65,536-byte batch limit.",
      "Imported or older entries can predate the limit; later entries wait behind the held head.",
-     (_FOLLOWUP_SHOW, _FOLLOWUP_REQUEUE), "Split the text into smaller follow-ups; do not raise the limit locally."),
+     (_FOLLOWUP_SHOW, {**_FOLLOWUP_REQUEUE, "purpose": "Cancel the held entry at its shown revision, then split "
+                                                     "its text into smaller follow-ups behind the newest turn"}),
+     "Do not raise the follow-up batch limit locally."),
     ("started_unreconciled", "A claimed follow-up batch holds: its invocation was reserved but no verified reply exists.",
      "The worker exited or the ask ended without a clean terminal receipt, so the provider may have run.",
      (_FOLLOWUP_STREAM, _FOLLOWUP_SHOW), _FOLLOWUP_STARTED),

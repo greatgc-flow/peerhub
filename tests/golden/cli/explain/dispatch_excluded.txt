@@ -3,7 +3,7 @@ Meaning:       Owner policy excluded the resolved adapter kind before dispatch.
 Why:           A models.toml named in the error lists this adapter kind under
                dispatch.exclude_peers.
 Exit Code:     2
-Avoid:         Retrying another profile of the excluded peer applies the same exclusion.
+Avoid:         Do not switch profiles of the same peer to try to bypass its dispatch exclusion.
 Recovery Steps:
   1. Command: peerhub diag --plan
      Purpose: Choose an eligible peer
