@@ -90,9 +90,9 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
             and "bridge_evidence" in tables):
         joins.append("LEFT JOIN records rr ON rr.record_id=d.response_record_id")
         fields.append(f"{linked_reply_proof_sql('d', 'rr')} AS materialized_reply")
-        fields.extend(("rr.metadata_json AS linked_metadata", "rr.body_json AS linked_body"))
+        fields.append("rr.metadata_json AS linked_metadata")
     else:
-        fields.extend(("'incomplete' AS materialized_reply", "NULL AS linked_metadata", "NULL AS linked_body"))
+        fields.extend(("'incomplete' AS materialized_reply", "NULL AS linked_metadata"))
     # a delivery without a terminal result is still running only while its claim lease is live (epoch seconds)
     claim_columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_claims)")}
     fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=d.stream_id AND c.peer_id=d.peer_id "
@@ -240,7 +240,7 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
                           include_launch_options: bool) -> dict[str, Any]:
     partial = False
 
-    def read_json[T](raw: object, shape: type[T]) -> T | None:
+    def read_object(raw: object) -> dict[str, Any]:
         nonlocal partial
         if isinstance(raw, str):
             try:
@@ -248,13 +248,10 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
             except (ValueError, RecursionError):
                 pass
             else:
-                if isinstance(value, shape):
-                    return value
+                if isinstance(value, dict):
+                    return cast(dict[str, Any], value)
         partial |= raw is not None
-        return None
-
-    def read_object(raw: object) -> dict[str, Any]:
-        return cast(dict[str, Any] | None, read_json(raw, dict)) or {}
+        return {}
 
     metadata = read_object(row["metadata"])
     binding = _binding(metadata.get("binding"))
@@ -271,7 +268,6 @@ def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
         evidence_fields.append("execution_metadata")
     objects = {field: read_object(row[field]) for field in evidence_fields}
     read_object(row["linked_metadata"])
-    read_json(row["linked_body"], str)
     terminal = objects["terminal"]
     timing: object = terminal.get("peerhub_timing", {})
     elapsed = cast(dict[str, object], timing).get("elapsed_ns") if isinstance(timing, dict) else None

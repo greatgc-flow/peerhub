@@ -288,11 +288,24 @@ def test_profile_stats_omits_asks_with_invalid_attribution_fields(recorded_usage
     assert (payload["omitted_asks"], payload["partial_asks"]) == (1, 0)
 
 
+def test_profile_stats_has_no_notice_for_a_failed_ask_without_reply_text(recorded_usage, capsys):
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER bridge_terminal_immutable")
+    conn.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,"
+                 "reply_to,idempotency_key,payload_digest,created_at,appended_at) "
+                 "VALUES ('reply','s',12,'cx','response','null','{}','ask-2','reply:d2','digest','today','today')")
+    conn.execute("UPDATE bridge_deliveries SET response_record_id='reply' WHERE delivery_id='d2'")
+    conn.commit()
+
+    assert main(["--db", __file__, "profile", "stats", "--json"]) == 0
+    assert {"omitted_asks", "partial_asks"}.isdisjoint(json.loads(capsys.readouterr().out))
+
+
 @pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
 @pytest.mark.parametrize("column", ["metadata", "targets", "result", "session", "telemetry", "prior_telemetry",
                                     "terminal", "execution_metadata", "refusal_detected", "runtime_error",
                                     "prespawn_failure", "request_superseded", "runtime_timeout", "processes_dead",
-                                    "linked_metadata", "linked_body"])
+                                    "linked_metadata"])
 @pytest.mark.parametrize("damage", ["malformed", "shape", "type"])
 def test_profile_stats_reports_damaged_stored_json(recorded_usage, capsys, column, damage, finished):
     conn = recorded_usage
@@ -318,11 +331,11 @@ def test_profile_stats_reports_damaged_stored_json(recorded_usage, capsys, colum
     elif column in ("telemetry", "prior_telemetry"):
         conn.execute("UPDATE bridge_evidence SET detail=? WHERE delivery_id=? AND kind='session_telemetry'",
                      (payload, "d1" if column == "prior_telemetry" else "d2"))
-    elif column in ("linked_metadata", "linked_body"):
+    elif column == "linked_metadata":
         conn.execute("INSERT INTO records (record_id,stream_id,position,author_peer_id,kind,body_json,metadata_json,"
                      "reply_to,idempotency_key,payload_digest,created_at,appended_at) "
-                     "VALUES ('reply','s',12,'cx','response',?,?,'ask-2','reply:d2','digest','today','today')",
-                     (payload if column == "linked_body" else '"ok"', payload if column == "linked_metadata" else "{}"))
+                     "VALUES ('reply','s',12,'cx','response','\"ok\"',?,'ask-2','reply:d2','digest','today','today')",
+                     (payload,))
         conn.execute("UPDATE bridge_deliveries SET response_record_id='reply' WHERE delivery_id='d2'")
     else:
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
