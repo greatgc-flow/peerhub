@@ -237,6 +237,10 @@ The checks for the [tested merge parent](../tests/communication/package/test_ci_
 Rerun from the pinned commit after an interruption to reuse the state in
 `.peerhub/work/release-flow/`. The hosted dry run uses that commit even when
 main advances. The pinned commit must remain on main's first-parent history.
+After publication, the host-upgrade resume instructions show how to detach at
+the released SHA, rerun the publish command, and return to your branch with
+`git switch -`. If you are already detached at that SHA, rerun the printed
+publish command directly.
 On a newer checkout, the flow stops and reports the pinned SHA, recorded draft
 ID, and stale files. To abandon that cut and start again from the current
 commit, run `python -m tools.release_flow run --version X.Y.Z --abandon-stale`.

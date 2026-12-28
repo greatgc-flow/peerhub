@@ -2347,26 +2347,30 @@ def test_prepare_cut_archives_stale_state_before_resuming_pr(monkeypatch):
     ancestry.assert_called_once_with(flow.root, SHA)
 
 
-@pytest.mark.parametrize(("interrupt", "publish_first", "host_upgrade_lag"), [
-    pytest.param("create", False, False, id="create-False"),
-    pytest.param("upload", False, False, id="upload-False"),
-    pytest.param("dispatch", False, False, id="dispatch-False"),
-    pytest.param("dry-run", False, False, id="dry-run-False"),
-    pytest.param(None, False, False, id="None-False"),
-    pytest.param(None, True, False, id="None-True"),
-    pytest.param(None, True, True, id="host_upgrade_lag"),
+@pytest.mark.parametrize(("interrupt", "publish_first", "host_upgrade_case"), [
+    pytest.param("create", False, None, id="create-False"),
+    pytest.param("upload", False, None, id="upload-False"),
+    pytest.param("dispatch", False, None, id="dispatch-False"),
+    pytest.param("dry-run", False, None, id="dry-run-False"),
+    pytest.param(None, False, None, id="None-False"),
+    pytest.param(None, True, None, id="None-True"),
+    pytest.param(None, True, "lag", id="host_upgrade_lag"),
+    pytest.param(None, True, "pending", id="host_upgrade_pending"),
 ])
-def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt, publish_first, host_upgrade_lag):
+def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt, publish_first, host_upgrade_case):
     remote = {}
     stored = {}
     actions = []
     receipt = b"canonical receipt"
     hosted_id = 51
     crashed = False
+    checkout_head = SHA
+    branch = "main"
 
     def construct(*args, **kwargs):
         flow = real_flow(*args, **kwargs)
-        flow.head, flow.repo = SHA, REPO
+        flow.head, flow.repo = checkout_head, REPO
+        monkeypatch.setattr(flow, "git", git)
         flow.state_path = SimpleNamespace(
             is_file=lambda: bool(stored), read_bytes=lambda: json.dumps(stored).encode(),
         )
@@ -2393,9 +2397,13 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt
         monkeypatch.setattr(flow, "wait_for_publish_run", wait)
         monkeypatch.setattr(flow, "verify_dry_run", lambda *args: None)
         monkeypatch.setattr(flow, "check_verified_draft", lambda *args: None)
-        if not host_upgrade_lag:
+        if host_upgrade_case is None:
             monkeypatch.setattr(flow, "upgrade_host", upgrade_host)
         return flow
+
+    def git(*args):
+        assert args == ("branch", "--show-current")
+        return branch
 
     def release_request(endpoint, method, verb, *flags):
         nonlocal crashed
@@ -2455,7 +2463,8 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt
             crashed = True
             raise KeyboardInterrupt
 
-    def upgrade_host():
+    def upgrade_host(*, released_head):
+        assert released_head == SHA
         actions.append("host")
         if actions.count("host") == 1:
             raise release_flow.HostUpgradePending("host upgrade pending")
@@ -2465,8 +2474,36 @@ def test_run_resumes_and_publishes_by_id(monkeypatch, capsys, request, interrupt
     monkeypatch.setattr(release_flow.release_ci, "require_on_main", lambda *args: None)
     monkeypatch.setattr(release_flow.release_ci, "verify_remote_tag", lambda *args: None)
     args = ["run", "--version", VERSION]
-    if host_upgrade_lag:
+    if host_upgrade_case is not None:
         host = request.getfixturevalue("fake_host_upgrade")
+        if host_upgrade_case == "pending":
+            host.lease.return_value = {**host.clear, "rows": [{"state": "active"}]}
+            publish_args = [*args, "--publish", "--host-python", str(host.python)]
+            resume = release_flow.format_shell_command(["python", "-m", "tools.release_flow", *publish_args])
+
+            def run_pending():
+                assert release_flow.main(publish_args, root=Path("."), runner=host.runner,
+                                         sleep=host.sleep, clock=host.clock) == release_flow.HOST_UPGRADE_PENDING_EXIT
+                assert remote["draft"] is False
+                return capsys.readouterr().err.splitlines()
+
+            lines = run_pending()
+            start = lines.index(resume)
+            assert lines[start - 1:start + 2] == [f"git switch --detach {SHA}", resume, "git switch -"]
+
+            checkout_head = OTHER_SHA
+            assert release_flow.main(publish_args, root=Path("."), runner=host.runner) == 1
+            assert f"git switch --detach {SHA}" in capsys.readouterr().err
+
+            checkout_head = SHA
+            branch = ""
+            lines = run_pending()
+            assert resume in lines
+            assert not any(line.startswith("git switch ") for line in lines)
+            host.version.return_value = host.expected
+            assert release_flow.main(publish_args, root=Path("."), runner=host.runner) == 0
+            assert actions.count("flip") == 1
+            return
         host.version.side_effect = [host.old, host.old, host.old, host.expected]
         host.pip.side_effect = [
             (1, b"Looking in indexes: https://example.invalid/simple\n",
@@ -2638,6 +2675,11 @@ def test_run_abandons_only_verified_stale_drafts(monkeypatch, capsys, scenario, 
         OTHER_SHA, SHA, f"draft ID {recorded_id}", "--abandon-stale",
         f"state-{VERSION}.json", f"live-{VERSION}.json", f"evidence-{VERSION}",
     ))
+    if scenario == "published":
+        assert "If already published" in message[0]
+        assert f"git switch --detach {OTHER_SHA}" in message[0]
+        assert f"python -m tools.release_flow run --version {VERSION} --publish" in message[0]
+        assert "git switch -`" in message[0]
     assert actions == []
     remote = fake.release
     paths = (flow.live_path, flow.evidence_dir)

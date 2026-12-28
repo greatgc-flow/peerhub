@@ -323,11 +323,11 @@ def _run_with_env(runner: Runner, cmd: list[str], *, cwd: Path, timeout: float, 
     return runner(cmd, cwd=cwd, timeout=timeout)
 
 
-def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]]) -> HostUpgradePending:
+def _host_upgrade_blocked(command: str, processes: list[dict[str, Any]], resume: str) -> HostUpgradePending:
     blockers = ", ".join(f"PID {proc['pid']} {proc['command']}" for proc in processes)
     detail = f"blocking processes: {blockers}" if blockers else "Windows reported a sharing violation (WinError 32)"
     return HostUpgradePending(f"host upgrade pending ({detail}). After closing blockers from this installation, "
-                              f"rerun the publish command or run:\n{command}")
+                              f"resume with:\n{resume}\nExact pip command:\n{command}")
 
 
 _PEERHUB_ENTRY_POINT = re.compile(r"peerhub(?:\.exe|-script\.pyw?)?", re.IGNORECASE)
@@ -1766,7 +1766,10 @@ class ReleaseFlow:
             raise StaleRelease(f"state binds {state.head} (draft ID {draft_id}); checkout HEAD is {self.head}. "
                                f"Resume on {state.head}, or run `python -m tools.release_flow run "
                                f"--version {self.version} --abandon-stale` to archive {paths} "
-                               "and remove any verified abandoned draft.")
+                               "and remove any verified abandoned draft. "
+                               f"If already published, run `git switch --detach {state.head}`, rerun "
+                               f"`python -m tools.release_flow run --version {self.version} --publish` "
+                               "with any needed `--host-python`, then return to your branch with `git switch -`.")
         self.abandon_stale_state(state)
         return None, None
 
@@ -2076,13 +2079,13 @@ class ReleaseFlow:
                 run_id = positive_id(runs[0]["id"], "PyPI publish run")
                 self.wait_for_publish_run(run_id, "release", rerun_failed=rerun_failed)
                 print(f"PyPI workflow {run_id} passed for {self.tag} (release ID {release_id}).")
-                self.upgrade_host()
+                self.upgrade_host(released_head=self.head)
                 return
             if poll + 1 < DISPATCH_READ_POLLS:
                 self.sleep(POLL_SECONDS)
         raise FlowError(f"PyPI workflow for release ID {release_id} is not visible yet")
 
-    def upgrade_host(self) -> None:
+    def upgrade_host(self, *, released_head: str | None = None) -> None:
         windows = os.name == "nt"
         launcher = "peerhub.exe" if windows else "peerhub"
         if self.host_python is None:
@@ -2107,6 +2110,12 @@ class ReleaseFlow:
         command = ("& " if windows else "") + format_shell_command(pip)
         resume = format_shell_command(["python", "-m", "tools.release_flow", "run", "--version", self.version,
                                        "--publish", "--host-python", str(python)])
+
+        def pending_resume() -> str:
+            if released_head and self.git("branch", "--show-current"):
+                return f"git switch --detach {released_head}\n{resume}\ngit switch -"
+            return resume
+
         def enforce_blackout(horizon: int) -> None:
             blackout = os.environ.get("PEERHUB_HOST_UPGRADE_BLACKOUT", HOST_UPGRADE_BLACKOUT)
             try:
@@ -2121,7 +2130,7 @@ class ReleaseFlow:
                     raise ValueError
             except ValueError:
                 raise HostUpgradePending(f"host upgrade pending (invalid PEERHUB_HOST_UPGRADE_BLACKOUT={blackout!r}; "
-                                         "expected HH:MM-HH:MM UTC). Resume with:\n" + resume) from None
+                                         "expected HH:MM-HH:MM UTC). Resume with:\n" + pending_resume()) from None
             if not blackout:
                 return
             now = self.utc_now()
@@ -2133,7 +2142,7 @@ class ReleaseFlow:
                 window_end += timedelta(days=1)
             if now < window_end and horizon_end >= window_start:
                 raise HostUpgradePending(f"host upgrade pending (UTC blackout window {blackout}; resume after it "
-                                         f"with:\n{resume}")
+                                         f"with:\n{pending_resume()}")
 
         retry_deadline: float | None = None
         last_result: CommandResult | None = None
@@ -2154,7 +2163,7 @@ class ReleaseFlow:
                         f"{detail}Diagnose pip in the selected venv, then resume with:\n{resume}"
                     )
                 raise HostUpgradePending(f"host upgrade pending ({HOST_INSTALL_RETRY_BUDGET_SECONDS} s retry budget "
-                                         f"exhausted after {attempts} pip attempts).{detail}Resume with:\n{resume}")
+                                         f"exhausted after {attempts} pip attempts).{detail}Resume with:\n{pending_resume()}")
             return min(cap, remaining)
 
         def probe_version(*, pip_succeeded: bool = False) -> bytes:
@@ -2220,9 +2229,9 @@ class ReleaseFlow:
                 if rows:
                     detail = f"lease-active asks: {detail}"
                 raise HostUpgradePending(f"host upgrade pending ({detail}). Recheck leases and "
-                                         f"resume with:\n{resume}\nExact pip command:\n{command}")
+                                         f"resume with:\n{pending_resume()}\nExact pip command:\n{command}")
             if windows and processes:
-                raise _host_upgrade_blocked(command, processes)
+                raise _host_upgrade_blocked(command, processes, pending_resume())
             timeout = install_timeout()
             attempts += 1
             pip_env = _pip_install_env(os.environ)
@@ -2235,11 +2244,11 @@ class ReleaseFlow:
                                 f"if an upgrade is still needed:\n{resume}") from None
             except OSError as exc:
                 if getattr(exc, "winerror", None) == 32:
-                    raise _host_upgrade_blocked(command, update.blocking_processes(cli)) from None
+                    raise _host_upgrade_blocked(command, update.blocking_processes(cli), pending_resume()) from None
                 raise FlowError(f"could not start host pip attempt {attempts} (errno {exc.errno}). "
                                 f"Check the selected venv, then resume with:\n{resume}") from None
             if result.returncode and any(b"WinError 32" in output for output in (result.stderr, result.stdout) if output):
-                raise _host_upgrade_blocked(command, update.blocking_processes(cli))
+                raise _host_upgrade_blocked(command, update.blocking_processes(cli), pending_resume())
             if not result.returncode:
                 actual = probe_version(pip_succeeded=True)
                 if actual != expected:
