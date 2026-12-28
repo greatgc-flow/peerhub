@@ -1,1 +1,0 @@
-- Keep valid measurements when stored profile stats data has the wrong shape and report asks omitted or partly read because of invalid stored data in text and JSON (#1392).

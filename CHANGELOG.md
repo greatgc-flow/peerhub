@@ -8,6 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.25] - 2026-12-28
+
+- Make every `peerhub explain` Avoid message name an action to avoid and put positive instructions in the recovery steps where needed. (#1439)
+- Keep valid measurements when stored profile stats data has the wrong shape and report asks omitted or partly read because of invalid stored data in text and JSON (#1392).
+- Host-upgrade resume instructions pin the published commit and show how to return to your branch afterward.
+
 ## [0.47.24] - 2026-12-27
 
 - Report repeated Windows Codex sandbox startup failures even when the worker exits successfully. Verified read-only asks preserve a partial reply. Writable asks hold the stream and report cause-specific recovery advice.
