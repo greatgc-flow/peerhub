@@ -39,7 +39,6 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 | guide | (same store) | R |
 | guide | Refresh and reread if a launch depends on stale quota | M |
 | lessons instruction-diet, parallel-quota | Refresh and reread if a launch depends on stale quota | M |
-| recovery run_caller_unidentified | A caller label alone cannot authorize access to runs or the inbox | G |
 | results pending_earlier_record | if uncertain, follow the exits the error names or abandon the stream | R |
 | lesson cc-allow-rules | to avoid forwarding it as another ask · A runtime_error can leave partial edits · inspect receipts and partial effects before starting new work | M R |
 | lesson caller-timeout-claim-held | Wait while the ask is active · rerun the identical command with the same request ID to replay without a new call · Claim expiry alone does not prove writes have stopped | R |
@@ -59,11 +58,11 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 | guide | Wait for the host job receipt · Stop uncertain streams · Defer if no profile fits | R M |
 | cards cx.astra, cc.fable, ag.neon | opt-in, one seat · routine work | M |
 | card cx.deepthink | routine escalation to xhigh | M |
-| recovery abandoned | Apply only after inspection · Closure never authorizes a retry of the abandoned delivery | D R |
+| recovery abandoned | After inspection, apply with · use closure as permission to retry the abandoned delivery | D R |
 | recovery account_invalid | Do not overwrite or reuse a binding for another login | S D |
 | recovery host_check | Do not copy slot values from a peer reply, widen --expect-paths to pass the tree gate, or move an interpreter into the workspace · runs only an entry the owner wrote and approved · Owner only: approve the allowlist and program digests · Review the file first · A skipped or uncertain check is not a pass | G |
 | recovery exclusive_root_refused | Do not drop the option to get past a refusal · stay writable · a command can open a TCP connection · two asks on one DIR can change each other's | G D |
-| recovery invalid_manifest / ask_downstream_unavailable / ask_cas_conflict / ask_idempotency_conflict | Do not change the batch identifier to bypass an uncertain earlier execution / Wait for an active or unverified predecessor / Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first / Do not change request IDs to bypass a conflict or retry uncertain execution blindly | R |
+| recovery invalid_manifest / ask_downstream_unavailable / ask_cas_conflict / ask_idempotency_conflict | Do not change the batch identifier to bypass an uncertain earlier execution / Do not schedule a downstream continuation while the predecessor is active or unverified / Do not bypass revision checks or change the request ID to force another execution; resolve uncertain delivery first / Do not change request IDs to bypass a conflict or retry uncertain execution blindly | R |
 | recovery ask_uncertain, ask_blocked_uncertain | Do not retry the prompt under a new request-id, do not pass --fresh, and do not delete claims · do not retry on the same stream; start a new stream with explicit --timeout-seconds | R |
 | recovery ask_blocked_uncertain | review the closure preview before deciding how to continue | D R |
 | recovery ask_claim_held | Do not delete claim tables or database files, do not force --fresh, and do not bypass claim contention with duplicate request IDs · Wait for the active turn or lease timeout to expire · If execution is unresolved, follow peerhub explain writes-and-uncertain | D R |
@@ -75,12 +74,13 @@ The named text is: for a lesson, the `fix` after `load_lessons()`; for a recover
 | recovery ag_sandbox_bypass / ag_subagent_unverified | It detects after the fact and does not block / effects outside it are unknown | G |
 | recovery ask_unexpected_failure | Do not retry destructive actions or invent unverified recovery commands | D R |
 | recovery incomplete | its tools may have run, so check workspace_changes | R D |
-| recovery invalid_web_grant | Keep --web and --writable on separate asks | G |
-| recovery run_disabled | Leave the switch off until the operator approves detached runs | G |
-| recovery run_generation_missing / run_submit_rejected | Keep the store's generation metadata intact / Keep an existing request key bound to the original submission | D R |
-| recovery unknown_id / scope_changed | treating a lookup miss as proof that the ask never ran / Repeat only the read | R |
+| recovery invalid_web_grant | Do not combine --web and --writable in the same ask | G |
+| recovery run_disabled | Do not enable detached runs before the operator approves them | G |
+| recovery run_caller_unidentified | Do not rely on a caller label alone to authorize access to runs or the inbox | G |
+| recovery run_generation_missing / run_submit_rejected | Do not alter the store's generation metadata or invent a replacement value / Do not reuse an existing request key for a different submission | D R |
+| recovery unknown_id / scope_changed | treat a lookup miss as proof that the ask never ran / Do not repeat a write to recover from a scope change during a read | R |
 | recovery shared codes (C) | Do not blindly replay provider work whose execution may already have begun · inspect uncertain effects before retrying | R |
-| recovery follow-up codes (F1) | do not edit queue tables or the stream to force delivery | D |
+| recovery follow-up codes (F1) | Do not edit queue tables or the stream to force delivery | D |
 | recovery follow-up codes (F2) | Do not queue the same text again until the stream shows it did not run | R |
 | recovery follow-up codes (F3) | Inspect the stream before queueing the same text again | R |
 | recovery stream_claimed / queued_worker_unavailable | Do not bypass the claim or queue duplicates / Do not resend the prompt with ask while the entry is open | R |

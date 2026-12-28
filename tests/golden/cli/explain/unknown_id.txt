@@ -3,7 +3,7 @@ Meaning:       The selected scope returned no ask evidence for this ID.
 Why:           The ID did not match readable evidence in the selected store and workspace
                generation. Show ask exits 3 for an eligible held prompt.
 Exit Code:     1
-Avoid:         Avoid guessing IDs or treating a lookup miss as proof that the ask never ran.
+Avoid:         Do not guess IDs or treat a lookup miss as proof that the ask never ran.
 Recovery Steps:
   1. Command: peerhub result ID
      Purpose: Check the ID against the original receipt and verify the selected store. Use the

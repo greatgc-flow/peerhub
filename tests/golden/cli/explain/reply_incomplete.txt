@@ -12,7 +12,7 @@ Why:           The reply_issue codes identify the proof gap. turn_unattributed. 
                finding is one of these sentences. No reply text was found. Reply text was found and
                withheld. Whether reply text was found is unavailable.
 Exit Code:     1
-Avoid:         Use replay for diagnostics. The withheld reply remains unavailable.
+Avoid:         Do not use replay to try to retrieve the withheld reply.
 Recovery Steps:
   1. Command: peerhub result PROMPT_ID
      Purpose: Inspect with peerhub result PROMPT_ID or replay the original request with --json in

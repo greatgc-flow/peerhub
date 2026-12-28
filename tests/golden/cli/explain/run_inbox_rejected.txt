@@ -3,9 +3,10 @@ Meaning:       The run inbox command failed validation while reading or acknowle
 Why:           The inbox reader or the automatic acknowledgement requested by --ack rejected the
                operation.
 Exit Code:     2
-Avoid:         Treat rows as acknowledged only after a successful acknowledgement.
+Avoid:         Do not treat rows as acknowledged before acknowledgement succeeds.
 Recovery Steps:
   1. Command: peerhub run inbox --json
      Purpose: Read the inbox without automatic acknowledgement and check the original error message.
+              Confirm that acknowledgement succeeded before marking rows as acknowledged.
      Prereqs: Use the same caller and store.
 Documentation: docs/commands.md#detached-runs

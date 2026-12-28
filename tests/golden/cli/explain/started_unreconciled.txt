@@ -4,8 +4,8 @@ Meaning:       A claimed follow-up batch holds: its invocation was reserved but 
 Why:           The worker exited or the ask ended without a clean terminal receipt, so the provider
                may have run.
 Exit Code:     0
-Avoid:         The batch may have reached the provider; it is never replayed automatically. Do not
-               queue the same text again until the stream shows it did not run.
+Avoid:         Do not queue the same text again until the stream shows it did not run. The batch may
+               have reached the provider and is never replayed automatically.
 Recovery Steps:
   1. Command: peerhub diag health --stream STREAM
      Purpose: Check whether the stream's newest turn already carries the batch prompt or reply

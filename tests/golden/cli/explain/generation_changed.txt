@@ -4,8 +4,8 @@ Meaning:       A queued follow-up holds: a turn since its anchor ran in another 
 Why:           The workspace was restored or replaced, so the recorded lineage crosses a generation
                boundary.
 Exit Code:     0
-Avoid:         Nothing started for this hold; do not edit queue tables or the stream to force
-               delivery.
+Avoid:         Do not edit queue tables or the stream to force delivery. This hold started no
+               provider work.
 Recovery Steps:
   1. Command: peerhub followup show QUEUE_ID --full
      Purpose: Read the entry's anchor, revision, hold reason and prompt
