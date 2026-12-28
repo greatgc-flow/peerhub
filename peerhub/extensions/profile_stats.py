@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -24,12 +25,12 @@ from peerhub.extensions.adapters.profiles import (
     known_model_pools, local_profile_verifications, packaged_defaults_meta, profile_binding_digest,
 )
 from peerhub.extensions.adapters.registry import SPECS
-from peerhub.extensions.ask_budgets import ASK_RECORD, ask_delivery_tokens, install_ask_metrics
+from peerhub.extensions.ask_budgets import ASK_PROMPT, ASK_RECORD, ask_delivery_tokens, install_ask_metrics
 from peerhub.extensions.quota_probes import real_command, resolve_sys_dir, run_text_probe
 from peerhub.extensions.runtime_contract import has_complete_reply, reply_verification
 from peerhub._reply_completeness import linked_reply_proof_sql
 from peerhub.extensions.schema_guard import refuse_future_schema
-from peerhub.extensions.session_receipts import json_object
+from peerhub.extensions.session_receipts import json_object, valid_tick
 
 
 OUTCOMES = ("accepted", "rejected", "retried")
@@ -57,9 +58,11 @@ def mark_outcome(db: str, ask_id: str, outcome: str) -> None:
                      (ask_id, outcome, utc_now_iso()))
 
 
-def _binding(raw: str) -> tuple[str | None, str | None, str | None]:
-    parts = raw.split("#", 1)[0].split("/")
-    profile, model, effort = (parts if len(parts) == 3 else [None, *parts] if len(parts) == 2 else [None, None, None])
+def _binding(raw: object) -> tuple[str | None, str | None, str | None] | None:
+    parts = raw.split("#", 1)[0].split("/") if isinstance(raw, str) else []
+    if len(parts) not in (2, 3) or not all(part.strip() for part in parts):
+        return None
+    profile, model, effort = parts if len(parts) == 3 else [None, *parts]
     return profile, model if model != "default" else None, effort if effort != "default" else None
 
 
@@ -70,12 +73,13 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
         return
     columns = {r[1] for r in conn.execute("PRAGMA table_info(bridge_deliveries)")}
     joins: list[str] = []
-    fields = ["r.record_id", "r.created_at", "json_extract(r.targets_json,'$[0]') AS peer",
-              "json_extract(r.metadata_json,'$.binding') AS binding",
-              "json_extract(r.metadata_json,'$.task_class') AS task_class"]
+    targets = "CASE WHEN json_valid(r.targets_json) THEN r.targets_json END"
+    peer = (f"CASE WHEN json_array_length({targets})=1 AND json_type({targets},'$[0]')='text' "
+            f"THEN json_extract({targets},'$[0]') END")
+    fields = ["r.record_id", "r.created_at", f"{peer} AS peer", "r.metadata_json AS metadata"]
     if columns:
         joins.append("LEFT JOIN bridge_deliveries d ON d.delivery_id=(SELECT delivery_id FROM bridge_deliveries "
-                     "WHERE record_id=r.record_id AND peer_id=json_extract(r.targets_json,'$[0]') ORDER BY attempt DESC LIMIT 1)")
+                     f"WHERE record_id=r.record_id AND peer_id={peer} ORDER BY attempt DESC LIMIT 1)")
     fields.append("d.delivery_id AS delivery_id" if "session_handle" in columns else "NULL AS delivery_id")
     fields.append("d.session_snapshot_json AS session" if "session_snapshot_json" in columns else "NULL AS session")
     fields.append("d.terminal_at AS terminal_at" if columns else "NULL AS terminal_at")
@@ -96,7 +100,7 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
                   and {"claim_generation", "stream_id", "peer_id"} <= columns else "0 AS live")
     # a prompt not yet claimed into a delivery is still open while a live claim holds its stream for the peer
     fields.append("EXISTS(SELECT 1 FROM bridge_claims c WHERE c.stream_id=r.stream_id "
-                  "AND c.peer_id=json_extract(r.targets_json,'$[0]') "
+                  f"AND c.peer_id={peer} "
                   "AND c.expires_at > (julianday('now') - 2440587.5) * 86400.0) AS stream_live"
                   if {"stream_id", "peer_id", "expires_at"} <= claim_columns else "0 AS stream_live")
     has_evidence = bool(columns) and "bridge_evidence" in tables
@@ -112,10 +116,9 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
     else:
         fields.extend(("NULL AS telemetry", "NULL AS terminal", *(f"NULL AS ev_{kind}" for kind in _CAUSE_EVIDENCE)))
     if include_launch_options:
-        options = ("(SELECT CASE WHEN json_type(detail,'$.launch_options')='array' "
-                   "THEN json_extract(detail,'$.launch_options') END FROM bridge_evidence WHERE delivery_id=d.delivery_id "
+        options = ("(SELECT detail FROM bridge_evidence WHERE delivery_id=d.delivery_id "
                    "AND kind='execution_metadata' ORDER BY seq DESC LIMIT 1)" if has_evidence else "NULL")
-        fields.append(f"{options} AS launch_options")
+        fields.append(f"{options} AS execution_metadata")
     fields.append("d.certainty AS certainty" if "certainty" in columns else "NULL AS certainty")
     if "bridge_ask_pool_deltas" in tables and columns:
         joins.append("LEFT JOIN bridge_ask_pool_deltas p ON p.delivery_id=d.delivery_id")
@@ -125,13 +128,14 @@ def _ask_rows(conn: sqlite3.Connection, ask_id: str | None, since: str | None = 
     outcome = ("(SELECT outcome FROM bridge_ask_outcomes WHERE record_id=r.record_id ORDER BY seq DESC LIMIT 1)"
                if "bridge_ask_outcomes" in tables else "NULL")
     fields.append(f"COALESCE({outcome},'unknown') AS outcome")
-    where, params = ASK_RECORD, []
+    where, params = ASK_PROMPT, []
     if ask_id is not None:
         where, params = f"{where} AND r.record_id=?", [ask_id]
     if since is not None:  # ISO-8601 UTC, the format records.created_at uses
         where, params = f"{where} AND r.created_at >= ?", [*params, since]
     if task_class is not None:  # in SQL, so the evidence of other classes is never read
-        where, params = f"{where} AND json_extract(r.metadata_json,'$.task_class')=?", [*params, task_class]
+        metadata = "CASE WHEN json_valid(r.metadata_json) THEN r.metadata_json END"
+        where, params = f"{where} AND json_extract({metadata},'$.task_class')=?", [*params, task_class]
     yield from conn.execute(f"SELECT {', '.join(fields)} FROM records r {' '.join(joins)} WHERE {where}", params)
 
 
@@ -220,6 +224,72 @@ def cache_share(read: int | None, prompt: int | None) -> float | None:
     return 100 * read / prompt if read is not None and prompt and 0 <= read <= prompt else None
 
 
+def _stored_object(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        value: object = json.loads(raw)
+    except ValueError:
+        return None
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _read_ask_measurement(conn: sqlite3.Connection, row: sqlite3.Row, *,
+                          include_launch_options: bool) -> dict[str, Any]:
+    metadata = _stored_object(row["metadata"]) or {}
+    binding = _binding(metadata.get("binding"))
+    profile, model, effort = binding if binding is not None else (None, None, None)
+    runtime_kind: object = metadata.get("runtime_kind")
+    peer: str | None = row["peer"]
+    omitted = binding is None or not (isinstance(runtime_kind, str) and runtime_kind.strip() and peer and peer.strip())
+    if omitted:
+        profile = None
+
+    # Absent evidence is normal. A stored value of the wrong shape makes the ask partial.
+    evidence_fields = ["session", "telemetry", "terminal"]
+    if include_launch_options:
+        evidence_fields.append("execution_metadata")
+    objects = {field: _stored_object(row[field]) for field in evidence_fields}
+    partial = any(row[field] is not None and objects[field] is None for field in evidence_fields)
+    terminal = objects["terminal"] or {}
+    timing: object = terminal.get("peerhub_timing", {})
+    elapsed = cast(dict[str, object], timing).get("elapsed_ns") if isinstance(timing, dict) else None
+    wall_seconds = elapsed / 1e9 if valid_tick(elapsed) else None
+    partial |= not isinstance(timing, dict) or (elapsed is not None and wall_seconds is None)
+
+    session = objects["session"] or {}
+    raw_mode: object = session.get("mode")
+    mode = raw_mode if isinstance(raw_mode, str) else None
+    raw_class: object = metadata.get("task_class")
+    task_class = raw_class if isinstance(raw_class, str) else None
+    delta = row["pool_delta_pp"]
+    valid_delta = type(delta) in (int, float) and 0 <= delta <= 100
+    partial |= ((raw_mode is not None and mode is None)
+                or (raw_class is not None and task_class is None)
+                or (delta is not None and not valid_delta))
+
+    evidence: dict[str, tuple[str, ...] | None] = {}
+    if include_launch_options:
+        execution = objects["execution_metadata"] or {}
+        raw_names: object = execution.get("launch_options")
+        names = cast(list[object], raw_names) if isinstance(raw_names, list) else None
+        options = (tuple(cast(list[str], names))
+                   if names is not None and all(isinstance(name, str) for name in names) else None)
+        evidence["launch_options"] = options
+        partial |= "launch_options" in execution and options is None
+
+    telemetry = objects["telemetry"] or {}
+    tokens = ask_delivery_tokens(conn, row["delivery_id"], telemetry)
+    stamp = _timestamp(row["terminal_at"]) or _timestamp(telemetry.get("observed_at")) or _timestamp(row["created_at"])
+    reply, cause = reply_cause(row)
+    return dict(ask_id=row["record_id"], peer=peer, profile=profile, model=model, effort=effort,
+                mode=mode, wall_seconds=wall_seconds,
+                **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
+                pool_delta_pp=delta if valid_delta else None, pool_id=row["pool_id"], outcome=row["outcome"],
+                measured_at=stamp, task_class=task_class,
+                reply=reply, cause=cause, omitted=omitted, partial=partial, **evidence)
+
+
 def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = None, task_class: str | None = None,
                      include_launch_options: bool = False) -> Iterable[dict[str, Any]]:
     path = Path(db)
@@ -230,24 +300,7 @@ def ask_measurements(db: str, ask_id: str | None = None, *, since: str | None = 
         conn.row_factory = sqlite3.Row
         conn.execute("BEGIN")  # schema discovery and evidence reads share one snapshot
         for row in _ask_rows(conn, ask_id, since, task_class=task_class, include_launch_options=include_launch_options):
-            profile, model, effort = _binding(row["binding"])
-            session = json_object(row["session"])
-            telemetry = json_object(row["telemetry"])
-            tokens = ask_delivery_tokens(conn, row["delivery_id"], telemetry)
-            elapsed = json_object(row["terminal"]).get("peerhub_timing", {}).get("elapsed_ns")
-            stamp = (_timestamp(row["terminal_at"]) or _timestamp(telemetry.get("observed_at"))
-                     or _timestamp(row["created_at"]))
-            evidence: dict[str, tuple[str, ...] | None] = {}
-            if include_launch_options:
-                raw = row["launch_options"]
-                names = cast(list[object], json.loads(raw)) if raw is not None else None
-                evidence["launch_options"] = (tuple(cast(list[str], names)) if names is not None
-                                              and all(isinstance(name, str) for name in names) else None)
-            yield dict(ask_id=row["record_id"], peer=row["peer"], profile=profile, model=model, effort=effort,
-                       mode=session.get("mode"), wall_seconds=elapsed / 1e9 if type(elapsed) is int and elapsed >= 0 else None,
-                       **tokens, cache_read_pct=cache_share(tokens["cache_read_tokens"], tokens["prompt_tokens"]),
-                       pool_delta_pp=row["pool_delta_pp"], pool_id=row["pool_id"], outcome=row["outcome"], measured_at=stamp,
-                       task_class=row["task_class"], **evidence, **dict(zip(("reply", "cause"), reply_cause(row))))
+            yield _read_ask_measurement(conn, row, include_launch_options=include_launch_options)
 
 
 def aggregate_profile(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -359,14 +412,30 @@ def _stamp(stamp: datetime) -> str:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
+@dataclass
+class ProfileStatsReadIssues:
+    omitted_asks: int = 0
+    partial_asks: int = 0
+
+
 def read_profile_stats(db: str, workspace: Path, profiles: list[dict[str, Any]],
                        task_class: str | None = None, *, since: str | None = None,
-                       include_launch_options: bool = False) -> list[dict[str, Any]]:
+                       include_launch_options: bool = False,
+                       read_issues: ProfileStatsReadIssues | None = None) -> list[dict[str, Any]]:
     """Aggregate asks by profile, with optional recorded-time and task-class filters."""
     cohorts: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in ask_measurements(db, since=since, task_class=task_class, include_launch_options=include_launch_options):
-        if row["profile"] is not None:
-            cohorts[row["profile"]].append(row)
+    profile_names = {profile["profile"] for profile in profiles}
+    for row in ask_measurements(db, since=since, task_class=task_class,
+                                include_launch_options=include_launch_options or read_issues is not None):
+        if row.get("omitted"):
+            if read_issues is not None:
+                read_issues.omitted_asks += 1
+            continue
+        if row["profile"] not in profile_names:
+            continue
+        cohorts[row["profile"]].append(row)
+        if read_issues is not None and row.get("partial"):
+            read_issues.partial_asks += 1
     benchmarks = _benchmarks(workspace)
     result: list[dict[str, Any]] = []
     for profile in profiles:

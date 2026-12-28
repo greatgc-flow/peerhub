@@ -203,6 +203,111 @@ def test_profile_stats_groups_empty_recorded_and_unknown_launch_options(recorded
     assert (unknown["launch_options"], unknown["n"]) == (None, 6)
 
 
+@pytest.mark.parametrize("timing", [None, [], {"elapsed_ns": {"seconds": 1}}, {"elapsed_ns": True}])
+def test_profile_stats_reports_invalid_timing_without_losing_the_ask(recorded_usage, capsys, timing):
+    conn = recorded_usage
+    for delivery_id, value in (("d2", {"elapsed_ns": 2_000_000_000}), ("d4", timing), ("d5", {"elapsed_ns": None})):
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES (?,'s','cx','terminal','TERMINAL',?)",
+                     (delivery_id, json.dumps({"peerhub_timing": value})))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats"]
+    assert main([*argv, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    cx = next(row for row in payload["profiles"] if row["profile"] == "cx.standard")
+    assert cx["n"] == 9 and cx["p50_wall_seconds"] == 2
+    assert cx["coverage_pct"]["wall_seconds"] == pytest.approx(100 / 9)
+    assert cx["tokens_per_ask"]["input_tokens"] == pytest.approx(260_000 / 3)
+    assert (payload["omitted_asks"], payload["partial_asks"]) == (0, 1)
+    assert main(argv) == 0
+    assert "0 omitted" in (output := capsys.readouterr().out) and "1 read partly" in output
+
+
+def test_profile_stats_reports_unattributed_asks_in_the_selected_scope(recorded_usage, capsys):
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER records_immutable_update")
+    for position, binding, task_class in (
+        (2, "cx.standard/gpt-6-luna/low", "review"),
+        (3, "broken", "review"),
+        (4, {"profile": "cx.standard"}, "review"),
+        (5, None, "review"),
+        (6, "cx.unlisted/gpt-6-luna/low", "review"),
+        (7, "broken", "vote"),
+    ):
+        conn.execute("UPDATE records SET metadata_json=? WHERE record_id=?",
+                     (json.dumps({"runtime_kind": "cx", "binding": binding, "task_class": task_class}),
+                      f"ask-{position}"))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats", "--class", "review"]
+    assert main([*argv, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    cx = next(row for row in payload["profiles"] if row["profile"] == "cx.standard")
+    assert cx["n"] == 1 and cx["tokens_per_ask"]["input_tokens"] == 30_000
+    assert (payload["omitted_asks"], payload["partial_asks"]) == (3, 0)
+    assert main(argv) == 0
+    assert "3 omitted" in (output := capsys.readouterr().out) and "0 read partly" in output
+
+
+@pytest.mark.parametrize("binding", ["claude-sonnet-5-6/high#example", "default/default#example",
+                                     "cx.unlisted/gpt-6-luna/low"])
+def test_profile_stats_has_no_notice_for_well_formed_asks_without_a_listed_profile(recorded_usage, capsys, binding):
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER records_immutable_update")
+    conn.execute("UPDATE records SET metadata_json=? WHERE record_id='ask-2'",
+                 (json.dumps({"runtime_kind": "cx", "binding": binding, "task_class": "review"}),))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats", "--class", "review"]
+    assert main([*argv, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"omitted_asks", "partial_asks"}.isdisjoint(payload)
+    assert all(row["n"] == 0 for row in payload["profiles"])
+    assert main(argv) == 0
+    assert "Stored asks:" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("metadata", "targets"), [
+    ([], ["cx"]),
+    ({"runtime_kind": [], "binding": "cx.standard/gpt-6-luna/low"}, ["cx"]),
+    ({"runtime_kind": "cx", "binding": "cx.standard/gpt-6-luna/low"}, [5]),
+    ({"runtime_kind": "cx", "binding": "cx.standard/gpt-6-luna/low"}, ["cx", "ag"]),
+])
+def test_profile_stats_omits_asks_with_invalid_attribution_fields(recorded_usage, capsys, metadata, targets):
+    conn = recorded_usage
+    conn.execute("DROP TRIGGER records_immutable_update")
+    conn.execute("UPDATE records SET metadata_json=?, targets_json=? WHERE record_id='ask-2'",
+                 (json.dumps(metadata), json.dumps(targets)))
+    conn.commit()
+
+    assert main(["--db", __file__, "profile", "stats", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    cx = next(row for row in payload["profiles"] if row["profile"] == "cx.standard")
+    assert cx["n"] == 8
+    assert (payload["omitted_asks"], payload["partial_asks"]) == (1, 0)
+
+
+def test_profile_stats_counts_multiple_invalid_fields_on_one_ask_once(recorded_usage, capsys):
+    conn = recorded_usage
+    for kind, detail in (
+        ("terminal", {"peerhub_timing": {"elapsed_ns": []}}),
+        ("execution_metadata", {"launch_options": ["disable_analytics", 5]}),
+    ):
+        conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,certainty,detail) "
+                     "VALUES ('d4','s','cx',?,'TERMINAL',?)", (kind, json.dumps(detail)))
+    conn.commit()
+
+    argv = ["--db", __file__, "profile", "stats"]
+    assert main([*argv, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["omitted_asks"], payload["partial_asks"]) == (0, 1)
+    cx = next(row for row in payload["profiles"] if row["profile"] == "cx.standard")
+    assert cx["launch_option_cohorts"][0]["launch_options"] is None
+    assert main(argv) == 0
+    assert "1 read partly" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("period", "age", "microsecond"), [
     ("90m", timedelta(minutes=90), 123456),
     ("24h", timedelta(hours=24), 0),
@@ -363,7 +468,7 @@ def test_old_bridge_read_and_additive_outcome_migration(old_bridge):
     conn = old_bridge
     before = conn.execute("SELECT * FROM records").fetchone()
     row = next(iter(_ask_rows(conn, None, include_launch_options=True)))
-    assert row["outcome"] == "unknown" and row["launch_options"] is None
+    assert row["outcome"] == "unknown" and row["execution_metadata"] is None
     for outcome in ("accepted", "retried", "rejected"):
         ask_budgets.install_ask_metrics(conn)  # initialization is safe to repeat
         conn.execute("INSERT INTO bridge_ask_outcomes(record_id,outcome,marked_at) VALUES ('ask-id',?,'today')", (outcome,))

@@ -41,8 +41,9 @@ def is_ask_prompt(kind: str, key: object) -> bool:
     return kind == "prompt" and str(key).startswith(ASK_KEY_PREFIX)
 
 
-ASK_RECORD =(f"r.kind='prompt' AND r.idempotency_key GLOB '{ASK_KEY_PREFIX}*' "
-              "AND json_type(r.metadata_json,'$.binding')='text' AND json_type(r.metadata_json,'$.runtime_kind')='text'")
+ASK_PROMPT = f"r.kind='prompt' AND r.idempotency_key GLOB '{ASK_KEY_PREFIX}*'"
+ASK_RECORD = (f"{ASK_PROMPT} AND json_type(r.metadata_json,'$.binding')='text' "
+              "AND json_type(r.metadata_json,'$.runtime_kind')='text'")
 
 # Legacy prompts can have non-text metadata values. Leave unclassified JSON
 # for the Python guard, which also preserves the original mismatch messages.

@@ -105,25 +105,30 @@ def run_profile(args: argparse.Namespace) -> int:
             payload: dict[str, Any] = {"schema_version": "1.0", "workspace": str(workspace), **profile}
         else:
             from peerhub.cli.profile_stats import render_profile_stats
-            from peerhub.extensions.profile_stats import check_profiles, read_profile_stats
+            from peerhub.extensions.profile_stats import ProfileStatsReadIssues, check_profiles, read_profile_stats
             task_class = getattr(args, "task_class", None)
             period, cutoff = getattr(args, "since", None) or (None, None)
             profiles = list_profiles(workspace, include_meta=True, include_pool_source=args.action == "check",
                                      include_cost=args.action in ("list", "check"))
+            read_issues = ProfileStatsReadIssues()
             try:
                 stats = read_profile_stats(args.db, workspace, profiles, task_class=task_class, since=cutoff,
-                                           include_launch_options=args.action == "stats" and use_json)
+                                           include_launch_options=args.action == "stats" and use_json,
+                                           read_issues=read_issues if args.action == "stats" else None)
             except (sqlite3.Error, SchemaVersionError, OSError, ValueError):
                 if args.action != "list":
                     raise
                 stats = [{"n": None, "stale": None} for _ in profiles]
             if args.action == "stats":
                 payload = {"schema_version": "1.0", "workspace": str(workspace), "profiles": stats}
+                has_read_issues = read_issues.omitted_asks or read_issues.partial_asks
                 if task_class is not None:
                     payload["class"] = task_class
                 if period is not None:
                     payload["since"] = period
                 if use_json:
+                    if has_read_issues:
+                        payload.update(omitted_asks=read_issues.omitted_asks, partial_asks=read_issues.partial_asks)
                     emit(payload, True)
                 else:
                     if task_class:
@@ -133,6 +138,9 @@ def run_profile(args: argparse.Namespace) -> int:
                     print(render_profile_stats(stats))
                     if period is not None and any(row["last_benchmark_run"] for row in stats):
                         print(BENCH_PERIOD_LEGEND)
+                    if has_read_issues:
+                        print(f"Stored asks: {read_issues.omitted_asks} omitted (invalid attribution data), "
+                              f"{read_issues.partial_asks} read partly (invalid stored data).")
                 return 0
             if args.action == "check":
                 findings = check_profiles(profiles, stats, workspace, offline=args.offline)
