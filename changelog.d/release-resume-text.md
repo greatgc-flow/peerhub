@@ -1,1 +1,0 @@
-- Host-upgrade resume instructions pin the published commit and show how to return to your branch afterward.
