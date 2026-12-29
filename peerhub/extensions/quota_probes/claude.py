@@ -60,7 +60,7 @@ def _parse_claude_usage_reset(text: str, now: Optional[datetime] = None) -> Opti
     tz = common.resolve_explicit_tz(tz_name, now.tzinfo)
 
     m_date = re.match(
-        r"^(?:(?P<mon>[A-Za-z]+)\s+(?P<day>\d{1,2}),\s*)?"
+        r"^(?:(?P<mon>[A-Za-z]+)\s+(?P<day>\d{1,2}),\s*(?:(?P<year>\d{4}),\s*)?)?"
         r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]m)$",
         value,
         re.IGNORECASE,
@@ -68,13 +68,13 @@ def _parse_claude_usage_reset(text: str, now: Optional[datetime] = None) -> Opti
     if not m_date:
         return None
     mon_text = m_date.group("mon")
+    year_text = m_date.group("year")
     now_in_tz = now.astimezone(tz)
+    year = int(year_text) if year_text is not None else now_in_tz.year
     if mon_text:
         month = _MONTHS.get(mon_text.lower())
         day = int(m_date.group("day"))
-        year = now_in_tz.year
     else:
-        year = now_in_tz.year
         month = now_in_tz.month
         day = now_in_tz.day
     if not month:
@@ -90,7 +90,7 @@ def _parse_claude_usage_reset(text: str, now: Optional[datetime] = None) -> Opti
         dt = datetime(year, month, day, hour, minute, tzinfo=tz)
     except ValueError:
         return None
-    if mon_text and dt < now_in_tz - timedelta(days=30):
+    if mon_text and year_text is None and dt < now_in_tz - timedelta(days=30):
         try:
             dt = datetime(year + 1, month, day, hour, minute, tzinfo=tz)
         except ValueError:
