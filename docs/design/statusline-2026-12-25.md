@@ -24,13 +24,13 @@ this terminal (model, effort, context), running asks, host load, and the quota p
   A missing store is never created.
 - Rows: `render_monitor_frame(capacity, activity, human=True, sample_system=False)`, `prepare_payload`,
   `frame_facts`, `store_profiles`, `ordered_pools(pending=True)`, `pool_display_names`, `pool_bar`,
-  `format_pool_left`, `format_pool_pace`, `paint_pool_cell`, `running_counts`, the monitor's context cell. So
-  order, names, the monitor's pace sign, colors and thresholds are the monitor's. The monitor's `POOLS` rows show
-  no `paced from` mark (only `diag --plan` does), so neither does this line; the pace is the one derived at read time.
-- **Attention** (`!` and a bar with the even-burn tick): not stale, and `reserve` is `low` or `out` or `pace_band`
-  is `rest`. Other pools are numbers only.
-- **Freshness** is the monitor's rule: a stale reading shows its age, dimmed, with no bar and no `!`; past the
-  window reset there is no LEFT and no pace.
+  `format_pace`, `paint_pool_cell`, `running_counts` and the monitor's context cell. The renderer uses the
+  monitor's pool order, families, pace sign, colors and thresholds with compact statusline formatting.
+  The pace is derived at read time.
+- **Attention** applies to a fresh pool with `reserve` of `low` or `out` or `pace_band` of `rest`.
+  It gets a leading `!` and can get a bar with the monitor's even-burn tick.
+- **Freshness** follows the monitor's rule. Dim stale entries with color and add `*` to their value in both
+  color modes. Stale entries have neither warning marks nor bars.
 - **Host:** `host_readings()` (psutil, its 0.25 s CPU sample) and `probe_gpus(timeout=0.5)` each run in a thread
   beside the store read. `probe_gpus` gets a new optional `timeout` (default: today's 2.0 s, so the monitor is
   unchanged) and kills its own child when it passes. The draw waits at most 0.6 s for it; a probe still draining
@@ -57,11 +57,12 @@ One format: line 1 is terminal and host, then the pools on up to `--max-lines` l
 - **Importance** on line 1 is position, from the top left: model and effort, context, running asks, CPU, RAM, GPU.
   What is kept is always a prefix of that order (owner's rule, 12-27). Pools are drawn in the monitor's order, which
   is not an order of importance: there, attention decides what is removed first.
-- Wrapping comes first. Only when the groups do not fit the allowed lines: bars 8 to 5 cells; pace of unmarked
-  pools; bars of marked pools; their pace; then healthy pools from the end, then attention pools from the end, one
-  at a time. Each step repacks. A removed top pool leaves the pools listed under it as the group. Dropped pools are counted as `+N` at the end of the last line; `+N` is packed like one more group, and
-  when not even it fits the budget the pool lines are left out. A group wider than a line cannot be placed, so these
-  steps apply to it too. A `COLUMNS` below 5 counts as unusable.
+- Try packing families with two spaces between entries, then one space. If the groups still do not fit,
+  remove healthy pools from the end and then attention pools from the end, repacking after each removal.
+  A removed parent leaves its surviving children together. `+N` counts omitted entries and packs like
+  one more group. At the smallest widths display just `+N` if it fits. A `COLUMNS` below 5 is unusable.
+- When every pool fits, try adding eight-cell warning bars, then five-cell bars, within the same number of
+  rows and spacing. A surviving entry keeps its LEFT, PACE and age at every width.
 - **A warning does not hide:** no attention pool is counted in `+N` while a healthy pool is still shown.
 - Line 1 fits by the steps below, applied in this order and only while the line is wider than the budget. The model
   name is first limited to 24 cells and the effort to 6, whatever the width. The last column is the width of the
@@ -92,12 +93,30 @@ at the maxima, 21 when the first character of the model name is wide) the line i
 the pool rows own the other lines. A property test draws generated values up to the maxima (and some beyond) at
 every budget from 1 cell up: no line is wider than the budget and the fields present are a prefix of the order.
 
-Sample with invented values, `COLUMNS=80`:
+## Quota formatting
+
+Start with the monitor's qualified labels. Drop a terminal `-7D` and remove the hyphen before other window
+suffixes, as in `G5H`. If any shortened labels collide, use all monitor labels for that draw. Width has
+no effect on label selection.
+
+Join LEFT and PACE as in `X 83%+12`. LEFT rounds to whole percent with ties up. The exact endpoints use
+`0%` and `100%`; other values rounding there use `<1%` and `>99%`. The shared PACE formatter keeps its
+two-decimal default and accepts whole-point precision for the statusline. It rounds ties away from zero
+and preserves the spend and rest threshold decisions. The statusline displays rounded zero as `+0`.
+Warning marks and colors use the original facts. Use `?` for missing pace in either glyph mode, and
+just one `?` when both facts are missing or the window has reset.
+
+If all displayed ages match, prefix the first group with that age. Otherwise append each known age to its
+own entry. An unknown age or pending reset prevents sharing. Make this choice before fitting the rows so
+omission cannot move an age. For example, a stale entry with its own age reads `C 6%?* ~15m`.
+
+Invented quota rows in ASCII mode with `--max-lines 1`:
 
 ```text
-Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G
-E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
-! A-7D ███▍░░|░ 42% +40.00
+ 60   ~2m X 83%+12 !C 6%+17 !F 3%+20 !G 16%+65 !3P 0%+45 +1
+ 80   ~2m  X 83%+12  !C 6%+17  !F 3%+20  !G 16%+65  G5H 80%-1  !3P 0%+45
+120   ~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45
+160   ~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45
 ```
 
 Claude Code supplies the session ID on stdin. The activity read compares that session and its process
@@ -158,16 +177,18 @@ test shows that a test reaching one fails.
 
 1. Host: values appear without any cache file; a late or failing GPU probe leaves only that section out and the
    probe got the 0.5 s limit; a stalled store read and a stalled output end at the limit with exit 0.
-2. Width: known `COLUMNS` and unknown; `--glyphs ascii`; groups never split across lines; one, two and three allowed lines; `+N` only
-   after wrapping; goldens at 120 and 80; widths 1 to 200 never exceed the budget.
+2. Width and formatting include ASCII one-row goldens at 60, 80, 120 and 160 columns, the host goldens
+   at 80 and 120, both glyph modes, name collisions, endpoint and threshold rounding, and missing facts.
+   Check display cells with and without ANSI from 1 to 200 and joined families with one, two and three
+   allowed quota rows. Check a warning child surviving its parent, tiny-width omission counts, and five-cell bars.
 3. Line 1: the property test above; each step is applied only when the line before it is too wide; below the
    shortest form the cut ends with the mark. Pools: at every width no attention
    pool is missing while a healthy one is shown, and within each class the ones shown are the first ones.
 4. Install: recorded absolute launcher, each quoting branch, `--max-lines`, ours at another path, a wrapped command
    treated as foreign, foreign, blank object
    round trip, changed-before-replace; status for a path that no longer exists.
-5. Shared source and freshness on a seeded store: order, names, LEFT, PACE as the monitor's; stale shows age
-   without bar or `!`; past the reset no pace.
+5. Compare compact labels, LEFT, PACE and ages to the same monitor facts on a seeded store. Cover shared,
+   mixed and missing ages, a dimmed stale entry with `*`, and a reset entry showing `?`.
 
 ## Follow-ups (not here)
 

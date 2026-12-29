@@ -7,13 +7,25 @@ It discovers the store from the session folder. An explicit `peerhub --db DB sta
 stdin. When the session is unknown, the line shows the store and per-peer counts.
 Token counts use decimal `K`, `M`, `G` and `T`. RAM and VRAM use the same letters with binary units.
 
-Quota rows use the monitor's pool order, names, LEFT and PACE. Positive pace means the pool is spending faster
-than even burn. A fresh pool with low or exhausted reserve or a rest pace gets `!` and a bar with an even-burn tick.
-Stale pools are dimmed and show their age. Once the window resets, its old LEFT and PACE are unavailable.
+Quota rows follow the monitor's pool order and use compact labels. A trailing `-7D` is dropped, and other
+window suffixes lose the hyphen, as in `G5H`. If shortening would create duplicate labels, the row uses
+the monitor's qualified names.
+
+In `X 83%+12`, LEFT is the whole percentage remaining and PACE is the signed difference from even burn in
+whole percentage points. Positive pace means faster spending. LEFT rounds ties up and reserves `0%` and
+`100%` for exact endpoints. Values that round to an endpoint show as `<1%` or `>99%` when in between.
+PACE rounds ties away from zero, preserves the spend and rest thresholds, and displays zero as `+0`.
+An unknown pace gives `X 83%?`. When both values are unavailable, including after a reset, the pool shows
+one question mark, as in `G5H ?`.
+
+A fresh pool with low or exhausted reserve or a rest pace gets a leading `!`. A warning bar includes the
+even-burn tick when space permits. Stale entries are dimmed in color mode, append `*` to the value, and
+carry neither a warning mark nor a bar. When all pools have the same displayed age, the age appears once
+before the first group. Otherwise each known age follows its entry, as in `C 6%?* ~15m`. An unknown age or
+pending reset prevents a shared age. The decision uses all pools before any are omitted.
 
 `--max-lines N` sets the maximum number of quota rows (default 2, minimum 1). Related pools wrap as a group.
-The command reduces quota detail only after wrapping. The width is
-`COLUMNS - 4`, or the detected terminal width minus four, with a 76-column fallback. Claude Code's custom
+The width is `COLUMNS - 4`, or the detected terminal width minus four, with a 76-column fallback. Claude Code's custom
 padding can reduce the actual space.
 
 ## Narrow terminals
@@ -32,8 +44,11 @@ Line 1 is shortened only as far as the width needs, in this order:
 Model, effort and context are never removed. When even their shortest form is wider than the terminal, the
 line is cut at the right end and ends with `…` (`~` with ASCII glyphs), so context and then effort are cut off.
 
-On the pool rows, bars and PACE are shortened first. Then healthy pools are removed from the end, and only
-after all of them the `!` pools, from the end. The drawn order stays; `+N` counts the removed pools.
+Quota entries start with two spaces between pools. If the families cannot fit within the line limit, the
+renderer tries one space, then removes healthy pools from the end followed by warning pools from the end.
+It keeps the LEFT, PACE and displayed age of each surviving pool and counts omitted pools as `+N`.
+Very narrow rows can show `+N` alone. If every entry fits, the renderer tries eight-cell warning bars,
+then five-cell bars, within the same row count and spacing.
 
 CPU and RAM are sampled directly. The status line uses the [monitor's NVIDIA GPU reader](monitor.md#system).
 Its 0.5-second budget covers both the in-process NVML read and any `nvidia-smi` fallback. The draw leaves
@@ -46,17 +61,13 @@ Use `--glyphs auto|unicode|ascii` to control the glyphs.
 
 ## Examples
 
-Invented values at `COLUMNS=80` and `COLUMNS=120`.
+Invented quota rows in ASCII mode with `--max-lines 1`:
 
 ```text
-Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G
-E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00
-! A-7D ███▍░░|░ 42% +40.00
-```
-
-```text
-Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7 (mine 2) cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16G
-E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00
+ 60   ~2m X 83%+12 !C 6%+17 !F 3%+20 !G 16%+65 !3P 0%+45 +1
+ 80   ~2m  X 83%+12  !C 6%+17  !F 3%+20  !G 16%+65  G5H 80%-1  !3P 0%+45
+120   ~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45
+160   ~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45
 ```
 
 ## Manage the Claude Code entry

@@ -15,7 +15,6 @@ from peerhub._console import ANSI_ESCAPE
 from peerhub.cli import host_format, monitor, monitor_format, monitor_leads_view, monitor_system_view, monitor_view
 from peerhub.cli.compact_units import format_compact
 from peerhub.cli.monitor_layout import cell_width
-from peerhub.cli.quota_format import format_pool_left, format_pool_pace
 from peerhub.core.monitor_groups import LEAD_CONTEXT_MARK_PCT
 from peerhub.extensions import monitor_system
 
@@ -319,7 +318,7 @@ def test_stale_pool_shows_age_and_never_marked() -> None:
     stale = _pool("x", "K-30D", remaining=0.35, left_pct=35.0, pace_pt=None, reserve="ok", pace_band="rest", stale=True, age_seconds=3 * 86400)
     data = StatuslineData(pools=[stale])
     plain = render_statusline(data, budget=120, color=False, unicode=True)
-    assert plain == "peerhub\nK-30D 35% — ~3d00h"
+    assert plain == "peerhub\n~3d00h  K30D 35%?*"
     assert "!" not in plain
     colored = render_statusline(data, budget=120, color=True, unicode=True)
     assert "\x1b[" in colored and _strip(colored) == plain
@@ -360,18 +359,76 @@ def test_ascii_mode_emits_only_ascii_bytes() -> None:
 
 
 @pytest.mark.parametrize(("columns", "expected"), [
-    (80, (
-        "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G\n"
-        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00\n"
-        "! A-7D ███▍░░|░ 42% +40.00"
-    )),
-    (120, (
-        "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7 (mine 2) cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16G\n"
-        "E-7D 85% -20.00  E-5H 75% +1.00  D-7D 55% -5.00  ! B-7D ██▌░|░░░ 31% +30.00  ! A-7D ███▍░░|░ 42% +40.00"
-    )),
+    (80, "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7  CPU 11%  RAM 11.1G"),
+    (120, "Fable 5.2/high  ctx ■■□□□ 42% 84K/200K  RUN 7 (mine 2) cx 1 ag 4 cc 2  CPU 11%  RAM 11.1G free  GPU0 22% 2.5/16G"),
 ])
-def test_statusline_goldens(columns: int, expected: str) -> None:
-    assert render_statusline(_sample_data(), budget=resolve_budget({"COLUMNS": str(columns)})) == expected
+def test_statusline_host_goldens(columns: int, expected: str) -> None:
+    assert render_statusline(_sample_data(), budget=resolve_budget({"COLUMNS": str(columns)})).splitlines()[0] == expected
+
+
+_WIDE_QUOTA_ROW = "~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45"
+
+
+@pytest.mark.parametrize(("columns", "expected"), [
+    (60, "~2m X 83%+12 !C 6%+17 !F 3%+20 !G 16%+65 !3P 0%+45 +1"),
+    (80, "~2m  X 83%+12  !C 6%+17  !F 3%+20  !G 16%+65  G5H 80%-1  !3P 0%+45"),
+    (120, _WIDE_QUOTA_ROW),
+    (160, _WIDE_QUOTA_ROW),
+])
+def test_compact_quota_goldens(columns: int, expected: str) -> None:
+    rows = [
+        _pool("x", "X-7D", remaining=.83, left_pct=83, pace_pt=12, even_left_pct=95, age_seconds=120),
+        _pool("c", "C-7D", remaining=.06, left_pct=6, pace_pt=17, even_left_pct=23, reserve="low", age_seconds=124),
+        _pool("f", "F-7D", remaining=.03, left_pct=3, pace_pt=20, even_left_pct=23, reserve="low", age_seconds=120),
+        _pool("g", "G-7D", remaining=.16, left_pct=16, pace_pt=65, even_left_pct=81, pace_band="rest", age_seconds=120),
+        _pool("g", "G-5H", remaining=.80, left_pct=80, pace_pt=-1, even_left_pct=79, age_seconds=120),
+        _pool("p", "3P-7D", remaining=0, left_pct=0, pace_pt=45, even_left_pct=45, reserve="out", state="out", age_seconds=120),
+    ]
+    budget = resolve_budget({"COLUMNS": str(columns)})
+    data = StatuslineData(pools=rows)
+    assert render_statusline(data, budget=budget, max_lines=1, unicode=False) == f"peerhub\n{expected}"
+    if columns >= 80:
+        assert render_statusline(data, budget=budget, max_lines=2, unicode=False) == f"peerhub\n{expected}"
+
+
+def test_compact_warning_uses_five_cells_when_the_eight_cell_bar_cannot_fit() -> None:
+    data = StatuslineData(pools=[_pool("x", "X-7D", reserve="low")])
+    assert render_statusline(data, budget=19, unicode=False).splitlines()[1] == "~1m  !X ##|.. 50%+0"
+
+
+@pytest.mark.parametrize(("left", "pace", "expected"), [
+    (0, None, "0%?"), (100, 0, "100%+0"), (0.01, -0.49, "<1%+0"),
+    (99.6, -0.5, ">99%-1"), (20.5, 0.5, "21%+1"),
+    (50, -9.99, "50%-9"), (50, -10, "50%-10"), (50, -10.5, "50%-11"),
+    (50, 19.99, "50%+20"), (50, 20, "50%+20"), (50, 20.01, "50%+21"),
+    (None, None, "?"),
+])
+def test_compact_quota_values(left: float | None, pace: float | None, expected: str) -> None:
+    data = StatuslineData(pools=[_pool("x", "X-7D", left_pct=left, pace_pt=pace, age_seconds=None)])
+    for unicode in (False, True):
+        assert render_statusline(data, unicode=unicode).splitlines()[1] == f"X {expected}"
+
+
+@pytest.mark.parametrize(("age", "reset", "expected"), [
+    (900, False, "C 6%?* ~15m"), (None, False, "C 6%?*"), (120, True, "C ?"),
+])
+def test_mixed_missing_and_reset_ages(age: float | None, reset: bool, expected: str) -> None:
+    data = StatuslineData(pools=[
+        _pool("x", "X-7D", age_seconds=120),
+        _pool("c", "C-7D", left_pct=6, pace_pt=None, age_seconds=age, stale=not reset, reset_passed=reset),
+    ])
+    assert render_statusline(data).splitlines()[1] == f"X 50%+0 ~2m  {expected}"
+    assert render_statusline(data, budget=14, max_lines=1).splitlines()[1] == "X 50%+0 ~2m +1"
+
+
+def test_shortened_name_collision_keeps_monitor_names_at_every_width() -> None:
+    data = StatuslineData(pools=[
+        _pool("a", "A-5H"),
+        _pool("b", "A5H-7D"),
+        _pool("c", "C-7D"),
+    ])
+    assert render_statusline(data).splitlines()[1] == "~1m  A-5H 50%+0  A5H-7D 50%+0  C-7D 50%+0"
+    assert render_statusline(data, budget=19, max_lines=1).splitlines()[1] == "~1m A-5H 50%+0 +2"
 
 
 def test_run_mine_is_optional_and_outlasts_peer_counts() -> None:
@@ -388,19 +445,24 @@ def test_run_mine_is_optional_and_outlasts_peer_counts() -> None:
 
 def test_wraps_whole_groups_before_dropping_pools() -> None:
     for max_lines in (1, 2, 3):
-        lines = render_statusline(_sample_data(), budget=48, max_lines=max_lines).splitlines()[1:]
-        assert len(lines) == max_lines
-        assert all(("E-5H" in line) == ("E-7D" in line) for line in lines)
+        lines = render_statusline(_sample_data(), budget=31, max_lines=max_lines).splitlines()[1:]
+        assert 1 <= len(lines) <= max_lines
         if max_lines == 1:
-            assert lines[-1].endswith("+1")
+            assert lines[-1].endswith("+3")
         else:
-            assert all(name in " ".join(lines) for name in ("A-7D", "B-7D", "D-7D", "E-7D", "E-5H"))
+            assert all(("E5H " in line) == ("E " in line) for line in lines)
+            assert all(name in " ".join(lines) for name in ("!A ", "!B ", "D ", "E ", "E5H "))
 
 
-def test_pool_rows_fit_every_width() -> None:
+@pytest.mark.parametrize("max_lines", [1, 2, 3])
+def test_pool_rows_fit_every_width(max_lines: int) -> None:
+    data = StatuslineData(pools=[*_sample_data().pools, _pool("w", "界-7D", reserve="low")])
     for width in range(1, 201):
-        for line in render_statusline(_sample_data(), budget=width, color=True, max_lines=3).splitlines():
-            assert cell_width(_strip(line)) <= width
+        plain = render_statusline(data, budget=width, max_lines=max_lines)
+        painted = render_statusline(data, budget=width, max_lines=max_lines, color=True)
+        assert _strip(painted) == plain
+        assert len(plain.splitlines()) <= max_lines + 1
+        assert all(cell_width(line) <= width for line in plain.splitlines())
 
 
 def _line1_data(model: str, effort: str, pct: float, tokens: int, running: int,
@@ -499,13 +561,13 @@ def test_healthy_pools_are_removed_before_attention_pools_at_every_width() -> No
     for marked in ((), (0,), (3, 4), (0, 2, 4), (0, 1, 2, 3, 4)):
         pools = [_pool("p", f"Q{i}-7D", pool_ref=f"quota:p{i}:Q{i}-7D", family=f"f{i}",
                        reserve="low" if i in marked else "ok") for i in range(5)]
-        _assert_removal_order(StatuslineData(pools=pools), {f"Q{i}-7D" for i in marked})
+        _assert_removal_order(StatuslineData(pools=pools), {f"Q{i}" for i in marked})
 
 
 def test_a_healthy_top_pool_is_removed_before_its_marked_5h_pool() -> None:
     data = StatuslineData(pools=[_pool("p", "Q0-7D"), _pool("p", "Q1-5H", reserve="low")])
-    _assert_removal_order(data, {"Q1-5H"})
-    assert render_statusline(data, budget=16, max_lines=1).splitlines()[1] == "! Q1-5H 50%!  +1"
+    _assert_removal_order(data, {"Q15H"})
+    assert render_statusline(data, budget=19, max_lines=1).splitlines()[1] == "~1m !Q15H 50%+0 +1"
 
 
 def _assert_removal_order(data: StatuslineData, marked: set[str]) -> None:
@@ -514,8 +576,13 @@ def _assert_removal_order(data: StatuslineData, marked: set[str]) -> None:
     for max_lines in (1, 2, 3):
         for width in range(1, 201):
             lines = render_statusline(data, budget=width, max_lines=max_lines, color=True).splitlines()[1:]
+            plain = _strip(" ".join(lines))
+            assert len(lines) <= max_lines
             assert all(cell_width(_strip(line)) <= width for line in lines)
-            kept = _pool_names(_strip(" ".join(lines)))
+            kept = _pool_names(plain)
+            omitted = len(order) - len(kept)
+            if omitted and width >= len(f"+{omitted}"):
+                assert plain.endswith(f" +{omitted}") if kept else plain == f"+{omitted}"
             warned = [name for name in order if name in marked]
             healthy = [name for name in order if name not in marked]
             kept_healthy = [name for name in kept if name not in marked]
@@ -528,7 +595,7 @@ def _assert_removal_order(data: StatuslineData, marked: set[str]) -> None:
 
 
 def _pool_names(text: str) -> list[str]:
-    return re.findall(r"Q\d-(?:7D|5H)", text)
+    return re.findall(r"Q\d(?:5H)?(?= )", text)
 
 
 def test_pool_tightening_counts_entries_removed_from_an_overwide_group_list() -> None:
@@ -547,5 +614,5 @@ def test_remaining_children_stay_together_after_the_root_is_dropped() -> None:
         _pool("a", "A-2H", reserve="low"),
     ])
     lines = render_statusline(data, budget=37, max_lines=2).splitlines()
-    assert "A-1H" in lines[1] and "A-2H" in lines[1]
+    assert "A1H" in lines[1] and "A2H" in lines[1]
     assert lines[-1].endswith("+1")

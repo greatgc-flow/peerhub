@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 
 from peerhub.cli.compact_units import format_compact
@@ -28,9 +30,10 @@ from peerhub.cli.monitor_leads_view import (
     paint_context_cell,
 )
 from peerhub.cli.monitor_system_view import running_counts
-from peerhub.cli.quota_format import BAR_CELLS, format_pool_left, format_pool_pace
+from peerhub.cli.quota_format import BAR_CELLS
 from peerhub.cli.statusline_input import DEFAULT_COLUMNS, WIDTH_MARGIN, SessionInput
-from peerhub.core.scalars import finite_number
+from peerhub.core.quota_policy import format_pace
+from peerhub.core.scalars import finite_number, is_finite_number
 from peerhub.core.text import clean_text
 
 FIELD_SEP = "  "
@@ -67,10 +70,8 @@ class _Line1State:
 
 @dataclass
 class _PoolState:
-    bar_cells: int = BAR_CELLS
-    unmarked_pace: bool = True
-    marked_bars: bool = True
-    marked_pace: bool = True
+    separator: str = FIELD_SEP
+    bar_cells: int = 0
     dropped: int = 0
 
 
@@ -117,70 +118,68 @@ def _safe_text(value: object, unicode: bool) -> str:
     return cleaned if unicode else cell_text(cleaned, False, empty="", keep=None)
 
 
+Cell = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class _PoolEntry:
+    row: dict[str, Any]
+    depth: int
+    name: str
+    age: str
+    marked: bool
+    reset: bool
+
+
+def _compact_left(left: float | None) -> str:
+    if left is None:
+        return "?"
+    shown = int(Decimal(str(left)).to_integral_value(rounding=ROUND_HALF_UP))
+    if shown == 0 and left > 0:
+        return "<1%"
+    if shown == 100 and left < 100:
+        return ">99%"
+    return f"{shown}%"
+
+
 def _render_pool_entry(
-    row: dict[str, Any],
-    name: str,
-    depth: int,
-    *,
-    show_bar: bool,
-    bar_cells: int,
-    show_pace: bool,
-    unicode: bool,
-    color: bool,
-) -> tuple[str, str]:
-    """Return `(plain, rendered)` for one pool entry."""
+    entry: _PoolEntry, *, shared_age: str, bar_cells: int, unicode: bool, color: bool,
+) -> Cell:
+    row = entry.row
     facts = row["health"]
-    stale = bool(facts.get("stale"))
-    marked = pool_needs_attention(row)
-    display_name = _safe_text(name, unicode)
-
-    left_plain = format_pool_left(facts, None, unicode=unicode)
-    if stale:
-        left_plain = left_plain.removesuffix("!")
-    reset = facts["state"] == "reset" or row["reading"].get("_reset_passed")
-    pace_plain = format_pool_pace(facts["pace_pt"], unicode=unicode) if show_pace and not reset else ""
-    bar_plain = pool_bar(row, bar_cells, unicode, child=(depth > 0)) if show_bar else ""
-    age_val = finite_number(row.get("age_seconds"), overflow_is_missing=True) if stale else None
-    age_plain = f"~{compact_age(age_val)}" if age_val is not None else ""
-
-    plain_parts: list[str] = []
-    if marked:
-        plain_parts.append("!")
-    plain_parts.append(display_name)
-    if bar_plain:
-        plain_parts.append(bar_plain)
-    plain_parts.append(left_plain)
-    if pace_plain:
-        plain_parts.append(pace_plain)
-    if age_plain:
-        plain_parts.append(age_plain)
-    plain = " ".join(plain_parts)
-
+    stale = bool(facts["stale"])
+    left = None if entry.reset else finite_number(facts["left_pct"], overflow_is_missing=True)
+    pace = None if entry.reset else facts["pace_pt"]
+    left_text = _compact_left(left)
+    if is_finite_number(pace, overflow_is_missing=True):
+        pace_text = format_pace(pace, precision=0)
+        if pace_text == "0":
+            pace_text = "+0"
+    else:
+        pace_text = "?" if left is not None else ""
+    mark = "!" if entry.marked else ""
+    bar = pool_bar(row, bar_cells, unicode, child=entry.depth > 0) if entry.marked and bar_cells else ""
+    age = "" if shared_age else entry.age
+    value = left_text + pace_text + ("*" if stale else "")
+    plain = " ".join(filter(None, (mark + entry.name, bar, value, age)))
     if not color:
         return plain, plain
     if stale:
         return plain, paint_role(plain, "dim")
 
-    ink_parts: list[str] = []
-    if marked:
-        ink_parts.append(paint_role("!", "out" if facts.get("reserve") == "out" else "warn"))
-    ink_parts.append(display_name)
-    if bar_plain:
-        ink_parts.append(paint_pool_cell("BAR", bar_plain, row))
-    ink_parts.append(paint_pool_cell("LEFT", left_plain, row, highlight_left=True))
-    if pace_plain:
-        ink_parts.append(paint_pool_cell("PACE(pp)", pace_plain, row))
-    return plain, " ".join(ink_parts)
+    mark_ink = paint_role(mark, "out" if facts["reserve"] == "out" else "warn") if mark else ""
+    bar_ink = paint_pool_cell("BAR", bar, row) if bar else ""
+    value_ink = paint_pool_cell("LEFT", left_text, row, highlight_left=True)
+    if pace_text:
+        value_ink += paint_pool_cell("PACE(pp)", pace_text, row)
+    age_ink = paint_role(age, "dim") if age else ""
+    return plain, " ".join(filter(None, (mark_ink + entry.name, bar_ink, value_ink, age_ink)))
 
 
-Cell = tuple[str, str]
-PoolEntry = tuple[dict[str, Any], int, str, bool]
-
-
-def _join(fields: Sequence[Cell]) -> Cell:
+def _join(fields: Sequence[Cell], separator: str = FIELD_SEP) -> Cell:
     return (
-        FIELD_SEP.join(plain for plain, _ in fields),
-        FIELD_SEP.join(rendered for _, rendered in fields),
+        separator.join(plain for plain, _ in fields),
+        separator.join(rendered for _, rendered in fields),
     )
 
 
@@ -267,16 +266,16 @@ def _fit_line1(data: StatuslineData, budget: int, *, unicode: bool, color: bool)
     return fit_text(rendered, budget, unicode, painted=True)
 
 
-def _pack(groups: Sequence[Cell], budget: int, max_lines: int) -> list[str] | None:
+def _pack(groups: Sequence[Cell], budget: int, max_lines: int, separator: str) -> list[str] | None:
     lines: list[str] = []
     occupied = 0
     for plain, rendered in groups:
         width = cell_width(plain)
         if width > budget:
             return None
-        if occupied and occupied + len(FIELD_SEP) + width <= budget:
-            lines[-1] += FIELD_SEP + rendered
-            occupied += len(FIELD_SEP) + width
+        if occupied and occupied + len(separator) + width <= budget:
+            lines[-1] += separator + rendered
+            occupied += len(separator) + width
         else:
             if len(lines) == max_lines:
                 return None
@@ -290,51 +289,67 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
     ordered = ordered_pools(list(rows), pending=True)
     if not ordered:
         return []
-    names = pool_display_names([row for row, _ in ordered])
-    entries: list[PoolEntry] = [
-        (row, depth, name, pool_needs_attention(row)) for (row, depth), name in zip(ordered, names, strict=True)
+    names = [_safe_text(name, unicode) for name in pool_display_names([row for row, _ in ordered])]
+    compact = [
+        name[:-3] if name.upper().endswith("-7D") else re.sub(r"-(\d+[a-z]+)$", r"\1", name, flags=re.IGNORECASE)
+        for name in names
     ]
+    if len(set(compact)) == len(compact):
+        names = compact
+    entries: list[_PoolEntry] = []
+    for (row, depth), name in zip(ordered, names, strict=True):
+        reset = row["health"]["state"] == "reset" or bool(row["reading"].get("_reset_passed"))
+        seconds = None if reset else finite_number(row.get("age_seconds"), overflow_is_missing=True)
+        age = f"~{compact_age(seconds)}" if seconds is not None else ""
+        entries.append(_PoolEntry(row, depth, name, age, pool_needs_attention(row), reset))
+    ages = {entry.age for entry in entries}
+    shared_age = next(iter(ages)) if len(ages) == 1 else ""
+    age_cell = (shared_age, paint_role(shared_age, "dim") if shared_age and color else shared_age)
     groups = pool_family_ranges(ordered)
     state = _PoolState()
-    # Healthy pools from the end, then attention pools from the end: a warning outlasts every healthy pool.
-    removal = sorted(range(len(entries)), key=lambda index: (entries[index][3], -index))
+    # A warning outlasts every healthy pool.
+    removal = sorted(range(len(entries)), key=lambda index: (entries[index].marked, -index))
 
-    def pack() -> list[str] | None:
+    def render_entries() -> list[Cell]:
+        return [
+            _render_pool_entry(entry, shared_age=shared_age, bar_cells=state.bar_cells, unicode=unicode, color=color)
+            for entry in entries
+        ]
+
+    def pack(cells: Sequence[Cell], line_limit: int = max_lines) -> list[str] | None:
         dropped = set(removal[:state.dropped])
         rendered: list[Cell] = []
         for start, stop in groups:
-            fields: list[Cell] = []
-            for index in range(start, stop):
-                if index in dropped:
-                    continue
-                row, depth, name, marked_entry = entries[index]
-                fields.append(_render_pool_entry(
-                    row, name, depth, show_bar=marked_entry and state.marked_bars, bar_cells=state.bar_cells,
-                    show_pace=state.marked_pace if marked_entry else state.unmarked_pace,
-                    unicode=unicode, color=color,
-                ))
+            fields = [cells[index] for index in range(start, stop) if index not in dropped]
             if fields:
-                rendered.append(_join(fields))
+                if shared_age and not rendered:
+                    fields.insert(0, age_cell)
+                rendered.append(_join(fields, state.separator))
         if state.dropped:
             count = f"+{state.dropped}"
             rendered.append((count, count))
-        return _pack(rendered, budget, max_lines)
+        return _pack(rendered, budget, line_limit, state.separator)
 
-    # Shorten every entry first; then remove pools.
-    steps = [
-        ("bar_cells", SHORT_BAR_CELLS),
-        ("unmarked_pace", False),
-        ("marked_bars", False),
-        ("marked_pace", False),
-        *(("dropped", count) for count in range(1, len(entries) + 1)),
-    ]
-    result = pack()
-    for attr, value in steps:
-        if result is not None:
-            return result
-        setattr(state, attr, value)
-        result = pack()
-    return result or []
+    cells = render_entries()
+    result = pack(cells)
+    if result is None:
+        state.separator = " "
+        result = pack(cells)
+    if result is None:
+        for count in range(1, len(entries) + 1):
+            state.dropped = count
+            result = pack(cells)
+            if result is not None:
+                return result
+        return []
+
+    if any(entry.marked for entry in entries):
+        for bar_cells in (BAR_CELLS, SHORT_BAR_CELLS):
+            state.bar_cells = bar_cells
+            with_bars = pack(render_entries(), len(result))
+            if with_bars is not None:
+                return with_bars
+    return result
 
 
 def render_statusline(
