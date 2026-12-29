@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.26] - 2026-12-29
+
+- Show compact LEFT and signed PACE together for each visible statusline pool, fitting the six-pool example on one quota row at 80 columns. (#1447)
+
 ## [0.47.25] - 2026-12-28
 
 - Make every `peerhub explain` Avoid message name an action to avoid and put positive instructions in the recovery steps where needed. (#1439)
