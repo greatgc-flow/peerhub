@@ -1,1 +1,0 @@
-- Read a Claude usage reset date that carries a year (`resets Jan 5, 2027, 10pm`), so the cc quota pools are measured again after a weekly reset whose next reset lies in the next year instead of failing with `claude_usage_unparseable`. (#1453)

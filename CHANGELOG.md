@@ -8,6 +8,10 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.27] - 2026-12-29
+
+- Read a Claude usage reset date that carries a year (`resets Jan 5, 2027, 10pm`), so the cc quota pools are measured again after a weekly reset whose next reset lies in the next year instead of failing with `claude_usage_unparseable`. (#1453)
+
 ## [0.47.26] - 2026-12-29
 
 - Show compact LEFT and signed PACE together for each visible statusline pool, fitting the six-pool example on one quota row at 80 columns. (#1447)
