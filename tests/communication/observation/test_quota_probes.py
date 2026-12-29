@@ -532,6 +532,48 @@ def test_parse_claude_usage_2_1_346_day_segment_and_no_session_row():
     assert {r["label"]: r["used_frac"] for r in rows} == {"C-7D": 0.56, "F-7D": 0.29}
 
 
+@pytest.mark.parametrize(("reset", "expected"), [
+    ("Feb 8, 9pm", "2033-02-08T21:00:00+00:00"),
+    ("Feb 8, 2033, 9pm", "2033-02-08T21:00:00+00:00"),
+    ("Dec 18, 9:25pm", "2032-12-18T21:25:00+00:00"),
+    ("Dec 18, 2033, 9:25pm", "2033-12-18T21:25:00+00:00"),
+    ("Feb 8, 2032, 9:25pm", "2032-02-08T21:25:00+00:00"),
+    ("Feb 29, 2036, 9pm", "2036-02-29T21:00:00+00:00"),
+    ("Feb 29, 2033, 9pm", None),
+    ("9pm", "2032-12-19T21:00:00+00:00"),
+    ("9:25pm", "2032-12-19T21:25:00+00:00"),
+    ("2033, 9pm", None),
+    ("2033, 9:25pm", None),
+])
+def test_parse_claude_usage_reset_optional_year(reset, expected):
+    from datetime import datetime, timezone
+
+    now = datetime(2032, 12, 18, 23, tzinfo=timezone.utc)
+
+    parsed = claude._parse_claude_usage_reset(reset, now)
+
+    assert (parsed.isoformat() if parsed is not None else None) == expected
+
+
+def test_parse_claude_usage_measures_both_weekly_pools_with_reset_year():
+    from datetime import datetime, timedelta, timezone
+
+    usage = """\
+Current week (all models): 16% used · day 3 of 7 · resets Jan 3, 2033, 8pm (Asia/Seoul)
+Current week (Fable): 23% used · resets Jan 3, 2033, 8:35pm (Asia/Seoul)
+"""
+    now = datetime(2032, 12, 30, tzinfo=timezone.utc)
+
+    rows, complete, tz_error = claude._parse_claude_usage(usage, now)
+
+    assert tz_error is None and complete
+    seoul = timezone(timedelta(hours=9))
+    assert {row["label"]: (row["used_frac"], row["reset_at"]) for row in rows} == {
+        "C-7D": (0.16, datetime(2033, 1, 3, 20, tzinfo=seoul)),
+        "F-7D": (0.23, datetime(2033, 1, 3, 20, 35, tzinfo=seoul)),
+    }
+
+
 def test_poll_claude_usage_2_1_346_measures_weekly_and_marks_missing_session_absent(monkeypatch):
     class FakeProc:
         pid = 9999
