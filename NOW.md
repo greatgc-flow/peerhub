@@ -2,14 +2,14 @@
 
 Read this first for current state and next steps. Release history is in CHANGELOG.md. Keep this file at most 30 lines (`test_now_handoff_contract`).
 
-Updated: 2026-12-28
+Updated: 2026-12-29
 
 ## State
 
-- Released [v0.47.25](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.25) on 2026-12-28 via release-prep #1445 (PyPI run 52262365743): every `explain` Avoid text names what not to do (#1439), `profile stats` survives stored values of the wrong shape (#1392), host-upgrade resume commands pin the published commit (#1440). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
-- Venvs: each host moves to 0.47.25 when it has no running ask or open monitor. Event-shape probe for 0.47.25 on 2026-12-28: cc 2.1.358 PASS, codex 0.180.0 PASS, ag 1.6.4 PASS.
+- Released [v0.47.26](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.26) on 2026-12-29 via release-prep #1449 (PyPI run 52480596111): the status line shows LEFT and pace of every pool on one line at 80 columns (#1447). [Status line](docs/statusline.md), open there: `--format`, `install --project`, `padding` in the width, and the minor points in the [design](docs/design/statusline-2026-12-25.md). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
+- Venvs: each host moves to 0.47.26 when it has no running ask or open monitor. Event-shape probe on 2026-12-29: codex 0.180.0 PASS, ag 1.6.5 PASS (read-only probe too; the ag bypass check is measured up to 1.6.4); cc 2.1.358 PASS on 2026-12-28, not repeated.
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). Probe event shapes before adopting a new version: [upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
-- On main for the next release: nothing yet.
+- On main for the next release: the agy 1.6.5 command surface (#1450, documents only).
 - Open limits: a big folder is still refused (#1366). Killing only the ask does not stop a writable turn (#1362).
 - Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released).
 
