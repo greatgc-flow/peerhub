@@ -1,1 +1,0 @@
-- Show compact LEFT and signed PACE together for each visible statusline pool, fitting the six-pool example on one quota row at 80 columns. (#1447)
