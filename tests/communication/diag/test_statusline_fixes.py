@@ -347,8 +347,8 @@ assert not bad, bad
 def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.cli import monitor, monitor_format, monitor_view
-    from peerhub.cli.monitor_layout import paint_role
-    from peerhub.cli.quota_format import format_pool_left, format_pool_pace
+    from peerhub.cli.monitor_layout import compact_age, paint_role
+    from peerhub.core.quota_policy import format_pace
     from peerhub.extensions import monitor_read_model
     from tests.communication.diag.test_monitor_328 import Store
 
@@ -386,21 +386,22 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     names = monitor_format.pool_display_names(ordered)
     line = ANSI_ESCAPE.sub("", output).splitlines()[1]
     assert set(names) == {"F-5H", "F-7D", "Q-7D", "T-7D"}
-    assert [line.index(name) for name in names] == sorted(line.index(name) for name in names)
-    for name, row in zip(names, ordered, strict=True):
-        entry = next(cell for cell in line.split("  ") if name in cell)
+    labels = [name.removesuffix("-7D").replace("-", "") for name in names]
+    entries = line.split("  ")
+    assert [entry.split()[0].removeprefix("!") for entry in entries] == labels
+    for entry, row in zip(entries, ordered, strict=True):
         health = row["health"]
-        assert format_pool_left(health, None, unicode=False).removesuffix("!") in entry
-        if name == "T-7D":
-            assert health["stale"] and "~" in entry and "!" not in entry and "|" not in entry
+        pace = health["pace_pt"]
+        value = f"{int(health['left_pct'] + 0.5)}%" + ("?" if pace is None else format_pace(pace, precision=0))
+        if health["stale"]:
+            assert entry == f"T {value}* ~{compact_age(row['age_seconds'])}"
             assert paint_role(entry, "dim") in output
         else:
-            assert format_pool_pace(health["pace_pt"], unicode=False) in entry
-            assert "paced from" not in entry
+            assert entry.endswith(f" {value} ~{compact_age(row['age_seconds'])}")
     now += 31
     after = ANSI_ESCAPE.sub("", draw()).splitlines()[1]
-    reset = next(cell for cell in after.split("  ") if "F-5H" in cell)
-    assert reset == "F-5H ?"
+    reset = next(cell for cell in after.split("  ") if cell.startswith("F5H "))
+    assert reset == "F5H ?"
     assert reads == [["capacity", "activity"]] * 2
 
 

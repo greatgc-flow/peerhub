@@ -44,15 +44,14 @@ def format_left_percent(fraction: float) -> str:
     return f"{percent:.{QUOTA_PERCENT_DECIMALS}f}".rstrip("0").rstrip(".") + "%"
 
 
-def format_pace(pace: float) -> str:
-    """Signed PACE text in percentage points, to the nearest hundredth but never on the other side of a plan threshold
-    than the value itself (-9.996 is `hold`, so it reads -9.99, not -10.00); zero after rounding reads unsigned."""
+def format_pace(pace: float, *, precision: int = PACE_DECIMALS) -> str:
+    """Round pace in percentage points while preserving its side of each plan threshold."""
     exact = pace.exact if isinstance(pace, PaceValue) else Decimal(repr(float(pace)))
-    unit = Decimal(1).scaleb(-PACE_DECIMALS)
+    unit = Decimal(1).scaleb(-precision)
     shown = exact.quantize(unit, rounding=ROUND_HALF_UP)
     spend, rest = Decimal(repr(PLAN_SPEND_PACE_PT)), Decimal(repr(PLAN_REST_PACE_PT))
     if exact > -spend and shown <= -spend:
         shown = exact.quantize(unit, rounding=ROUND_DOWN)
     elif exact > rest and shown <= rest:
         shown = exact.quantize(unit, rounding=ROUND_UP)
-    return f"{shown:+.{PACE_DECIMALS}f}" if shown else f"{0:.{PACE_DECIMALS}f}"
+    return f"{shown:+.{precision}f}" if shown else f"{0:.{precision}f}"
