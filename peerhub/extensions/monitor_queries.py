@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from peerhub._reply_completeness import (BRIDGE_RESPONSE_KEY_PREFIX, linked_reply_proof_sql,
                                           record_reply_proof_sql, reply_proof_sql, safe_unknown_event_types)
+from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
 from peerhub.core.schema_version import SUPPORTED_SCHEMA_VERSION, SchemaVersionError, future_schema_message
 from peerhub.extensions.delivery_reads import invocation_marker_join, invocation_process_fields
 from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS, QUOTA_PROJECTION_SAMPLE_COUNT_SQL
@@ -572,20 +573,57 @@ def activity_rows(conn: sqlite3.Connection, now: float, generation: str | None, 
         return []  # no Bridge activity was ever recorded in this store
 
 
-def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) -> list[sqlite3.Row]:
+# A committed capture shares its completeness flag and ID across rows. The last row orders the report.
+_QUOTA_OMISSION_JOIN = f"""
+LEFT JOIN observations report ON o.kind='quota' AND o.resource_pool_ref IS NOT NULL
+AND CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.account_scope') END
+    LIKE '{QUOTA_ACCOUNT_SCOPE_PREFIX}%'
+AND report.capture_seq=(
+    SELECT s.capture_seq FROM observations s
+    WHERE s.subject_ref=o.subject_ref AND s.kind='quota' AND s.source=o.source
+      AND s.resource_pool_ref IS NOT NULL AND s.state IN ('MEASURED','ABSENT') AND s.effective_at_us<=?
+      AND (s.effective_at_us,s.capture_seq)>(COALESCE(m.effective_at_us,o.effective_at_us),COALESCE(m.capture_seq,o.capture_seq))
+      AND json_valid(s.payload_json) AND json_type(s.payload_json,'$.capture_complete')='true'
+      AND json_type(s.payload_json,'$.quota_capture_id')='text'
+      AND json_extract(s.payload_json,'$.quota_capture_id')<>''
+      AND json_extract(s.payload_json,'$.account_scope')=
+          CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.account_scope') END
+    ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1
+)
+AND NOT EXISTS (
+    SELECT 1 FROM observations member
+    WHERE member.subject_ref=o.subject_ref AND member.kind='quota' AND member.source=o.source
+      AND member.resource_pool_ref=o.resource_pool_ref
+      AND json_valid(member.payload_json)
+      AND json_extract(member.payload_json,'$.account_scope')=json_extract(report.payload_json,'$.account_scope')
+      AND json_extract(member.payload_json,'$.quota_capture_id')=json_extract(report.payload_json,'$.quota_capture_id')
+)
+"""
+
+
+def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float, *,
+                        scoped_history: bool = False) -> list[sqlite3.Row]:
+    history = ("AND json_extract(s.payload_json, '$.account_scope')="
+               "CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json, '$.account_scope') END "
+               if scoped_history else "AND s.effective_at_us>? ")
+    params = [round((now if scoped_history else now - QUOTA_MAX_AGE_SECONDS) * 1_000_000), *ids]
+    omission_cols = (", report.effective_at_us AS omitted_at_us, report.capture_seq AS omitted_capture_seq "
+                     if scoped_history else " ")
     return conn.execute(
         "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, m.state AS prior_state, "
-        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples, "
-        f"{quota_refill_sql('o')} AS pace_since, {quota_refill_sql('m')} AS prior_pace_since "
+        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, m.captured_at AS prior_captured_at, "
+        "m.capture_seq AS prior_capture_seq, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples, "
+        f"{quota_refill_sql('o')} AS pace_since, {quota_refill_sql('m')} AS prior_pace_since" + omission_cols +
         "FROM observations o LEFT JOIN observations m ON m.capture_seq=(SELECT s.capture_seq FROM observations s "
         "WHERE o.state IN ('ERROR','UNKNOWN') AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
         "AND s.subject_ref=o.subject_ref AND s.resource_pool_ref=o.resource_pool_ref AND s.kind='quota' "
         "AND s.state IN ('MEASURED','ABSENT') AND json_valid(s.payload_json) "
-        "AND s.effective_at_us>? "
+        + history +
         "AND (s.effective_at_us,s.capture_seq)<(o.effective_at_us,o.capture_seq) "
-        "ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1) "
+        "ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1) " +
+        (_QUOTA_OMISSION_JOIN if scoped_history else "") +
         "WHERE o.observation_id IN (" + ",".join("?" for _ in ids) + ")",
-        [round((now - QUOTA_MAX_AGE_SECONDS) * 1_000_000), *ids],
+        params,
     ).fetchall()
 
 

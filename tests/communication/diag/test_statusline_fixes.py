@@ -280,6 +280,7 @@ def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("state", [
     "closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render", "late-collection",
+    "stalled-stdin", "narrow", "tiny", "tiny-ascii",
 ])
 def test_draw_deadline_and_stdout_failures_exit_zero(state: str) -> None:
     code = _SUBPROCESS_PREAMBLE + """
@@ -291,6 +292,8 @@ def stall(*args, **kwargs):
     time.sleep(30)
 if state == "closed":
     sys.stdout.close()
+elif state == "stalled-stdin":
+    sys.stdin = SimpleNamespace(isatty=lambda: False, read=stall)
 elif state in ("stalled", "stalled-reconfigure"):
     class Output:
         encoding = "utf-8"
@@ -303,6 +306,7 @@ elif state == "stalled-render":
     statusline_view.render_statusline = stall
 else:
     statusline_cmd._default_frame_reader = stall
+os.environ["COLUMNS"] = {"narrow": "8", "tiny": "6", "tiny-ascii": "6"}.get(state, "80")
 if state == "late-collection":
     draw = statusline_cmd._draw_with_status
     def start_late(*args, **kwargs):
@@ -310,15 +314,73 @@ if state == "late-collection":
         statusline_cmd.time = SimpleNamespace(monotonic=lambda: time.monotonic() + 1)
         return draw(*args, **kwargs)
     statusline_cmd._draw_with_status = start_late
-raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unicode"]))
+glyphs = "ascii" if state == "tiny-ascii" else "unicode"
+raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", glyphs]))
 """
     started = time.monotonic()
     proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b'{"model":{"id":"Example"}}',
                           capture_output=True, timeout=8)
     assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
-    expected = b"peerhub" if state in ("stalled-store", "stalled-render", "late-collection") else b""
+    expected = {"narrow": b"busy", "tiny": "b…".encode(), "tiny-ascii": b"b~", "closed": b"", "stalled": b"",
+                "stalled-reconfigure": b""}.get(state, b"peerhub: busy")
     assert proc.stdout.strip() == expected
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("state", ["import-lock", "late-result"])
+def test_busy_cue_does_not_reenter_collection_imports(state: str) -> None:
+    code = _SUBPROCESS_PREAMBLE + """
+import threading
+from types import SimpleNamespace
+os.environ["COLUMNS"] = "80"
+statusline_cmd.DRAW_DEADLINE_SECONDS = .25
+if sys.argv[1] == "import-lock":
+    class StallImport:
+        def find_spec(self, name, path=None, target=None):
+            if name == "peerhub.cli.statusline_view":
+                threading.Event().wait(2)
+                os.write(2, b"collector import resumed")
+    sys.meta_path.insert(0, StallImport())
+else:
+    collect = statusline_cmd._draw_with_status
+    def late(*args, **kwargs):
+        rendered, stalled = collect(*args, **kwargs)
+        assert not stalled
+        statusline_cmd.time = SimpleNamespace(monotonic=lambda: time.monotonic() + 1)
+        def forbidden(*args, **kwargs):
+            os._exit(92)
+        statusline_cmd._busy_cue = forbidden
+        return rendered, stalled
+    statusline_cmd._draw_with_status = late
+    statusline_cmd._collect = lambda *a, **kw: "obsolete frame"
+raise SystemExit(main(["statusline", "--glyphs", "ascii"]))
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b"{}",
+                          capture_output=True, timeout=8)
+    assert (proc.returncode, proc.stdout.strip(), proc.stderr) == (0, b"peerhub: busy", b"")
+
+
+def test_statusline_resolves_relative_config_in_session_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.core import peer_kinds
+    from peerhub.extensions import monitor_read_model
+
+    workspace = Path.cwd() / "fixture-session-workspace"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "fixture-login")
+    monkeypatch.setattr(monitor_system, "host_readings", dict)
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    monkeypatch.setattr(peer_kinds, "_quota_auth_identity", lambda _kind, root, **_: root.as_posix())
+    monkeypatch.setattr("peerhub.cli.monitor.store_profiles", lambda _: ([], None, None))
+    observed: list[str | None] = []
+
+    def frame(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        observed.append(kwargs["quota_scope"]("cc"))
+        return {}
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", frame)
+    args = build_parser().parse_args(["statusline"])
+    envelope = json.dumps({"workspace": {"current_dir": str(workspace)}})
+    statusline_cmd.draw_statusline(args, stdin=io.StringIO(envelope), store_selector=lambda _: Path(__file__))
+    assert observed == [peer_kinds.quota_account_scope("cc", config_root=workspace / "fixture-login")]
 
 
 def test_draw_does_not_load_validators_or_unrelated_commands() -> None:
@@ -344,6 +406,109 @@ assert not bad, bad
     assert proc.returncode == 0, proc.stderr.decode()
 
 
+def _draw_scoped_store_quota(glyphs: str, no_color: bool, failure: str = "", next_outcome: str = "") -> str:
+    code = _SUBPROCESS_PREAMBLE + """
+import sqlite3
+from datetime import datetime, timezone
+from peerhub.core import peer_kinds
+from peerhub.extensions import observation
+from peerhub.extensions.observation_model import EvidenceState, Observation
+
+now = 2000000000
+time.time = lambda: now
+os.environ["COLUMNS"] = "80"
+os.environ["CLAUDE_CONFIG_DIR"] = "fixture-login"
+if sys.argv[2] == "True":
+    os.environ["NO_COLOR"] = "1"
+else:
+    os.environ.pop("NO_COLOR", None)
+peer_kinds._quota_auth_identity = lambda *a, **kw: "synthetic-subscription"
+scope = peer_kinds.quota_account_scope("cc")
+conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+conn.executescript(observation._DDL)
+for trigger in observation._TRIGGERS:
+    conn.execute(trigger)
+for pool, reserve, age in [("C-7D", .06, 1200), ("C-5H", .72, 12)]:
+    ref = f"quota:cc:{pool}"
+    conn.execute("INSERT INTO resource_pools(resource_pool_id, provider, kind) VALUES(?,?,?)",
+                 (ref, "cc", "QUOTA"))
+    stamp = datetime.fromtimestamp(now - age, timezone.utc).isoformat()
+    observation.ObservationStore.append(conn, Observation(
+        observation_id=pool, subject_ref="cc", resource_pool_ref=ref, kind="quota", source="synthetic",
+        state=EvidenceState.MEASURED, observed_at=stamp, captured_at=stamp,
+        payload={"remaining_fraction": reserve, "account_scope": scope, "resets_at": now + 1000,
+                 "evidence_ref": "probe:cc:usage",
+                 "window_started_at": now - 1600}))
+if reason := sys.argv[3]:
+    stamp = datetime.fromtimestamp(now - 5, timezone.utc).isoformat()
+    observation.ObservationStore.append(conn, Observation(
+        observation_id="failure", subject_ref="cc", kind="quota", source="quota_probe:cc",
+        state=EvidenceState.ERROR, observed_at=stamp, captured_at=stamp,
+        payload={"condition": "probe_failed", "reason": reason, "account_scope": scope}))
+if outcome := sys.argv[4]:
+    foreign = outcome.startswith("foreign")
+    next_scope = "account-v1:" + "b" * 64 if foreign else scope
+    success = outcome.endswith("success")
+    stamp = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+    facts = ({"remaining_fraction": .82, "resets_at": now + 1000, "window_started_at": now - 1600,
+              "evidence_ref": "probe:cc:usage"} if success else {"condition": "probe_failed"})
+    observation.ObservationStore.append(conn, Observation(
+        observation_id="next", subject_ref="cc", kind="quota",
+        resource_pool_ref="quota:cc:C-5H" if success else None, source="synthetic" if success else "quota_probe:cc",
+        state=EvidenceState.MEASURED if success else EvidenceState.ERROR, observed_at=stamp, captured_at=stamp,
+        payload={**facts, "account_scope": next_scope}))
+sqlite3.connect = lambda *args, **kwargs: conn
+raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--peerhub-entry",
+                       "--glyphs", sys.argv[1], "--color", "always", "--max-lines", "1"]))
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color), failure, next_outcome], input=b"{}",
+                          capture_output=True, encoding=None, timeout=8)
+    assert proc.returncode == 0 and not proc.stderr
+    return proc.stdout.decode("utf-8")
+
+
+@pytest.mark.parametrize("glyphs", ["ascii", "unicode"])
+@pytest.mark.parametrize("no_color", [False, True])
+def test_draw_formats_verified_stale_store_warning(glyphs: str, no_color: bool) -> None:
+    text = _draw_scoped_store_quota(glyphs, no_color)
+    assert ("[" in text) is not no_color
+    from peerhub._console import ANSI_ESCAPE
+    from peerhub.cli.monitor_layout import cell_width
+
+    _, quota = ANSI_ESCAPE.sub("", text).splitlines()
+    assert cell_width(quota) <= 76 and quota.startswith("~12s  ")
+    assert "!C " in quota and "6%?* ~20m" in quota and "C5H 72%" in quota
+    assert quota.isascii() if glyphs == "ascii" else not quota.isascii()
+
+
+@pytest.mark.parametrize("load_delay", [False, True])
+def test_draw_peer_wide_failure_preserves_pool_age(load_delay: bool) -> None:
+    from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+
+    reason = QUOTA_PROBE_LOAD_DELAY if load_delay else "fixture_failure"
+    quota = _draw_scoped_store_quota("ascii", True, reason).splitlines()[1]
+    assert "6%?* ~20m" in quota
+    if load_delay:
+        assert quota.startswith("~12s  ") and "C5H 72%?*" not in quota
+    else:
+        assert not quota.startswith("~") and "C5H 72%?* ~12s" in quota
+
+
+@pytest.mark.parametrize("outcome", ["foreign-success", "foreign-failure", "local-success"])
+@pytest.mark.parametrize("load_delay", [False, True])
+def test_draw_other_login_cannot_supersede_local_peer_failure(outcome: str, load_delay: bool) -> None:
+    from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+
+    reason = QUOTA_PROBE_LOAD_DELAY if load_delay else "fixture_failure"
+    quota = _draw_scoped_store_quota("ascii", True, reason, outcome).splitlines()[1]
+    if outcome == "local-success":
+        assert quota.startswith("~1s  ") and "C5H 82%" in quota
+    elif load_delay:
+        assert quota.startswith("~12s  ") and "C5H 72%?*" not in quota
+    else:
+        assert "C5H 72%?* ~12s" in quota and not quota.startswith("~")
+
+
 def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,
                                                                monkeypatch: pytest.MonkeyPatch) -> None:
     from peerhub.cli import monitor, monitor_format, monitor_view
@@ -362,10 +527,11 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     reads: list[list[str]] = []
 
     def read_at(db: str, groups: list[str], *, human: bool, sample_system: bool,
-                activity_reader: Any = None) -> dict[str, Any]:
+                activity_reader: Any = None, quota_scope: Any = None) -> dict[str, Any]:
         reads.append(groups)
         assert human and not sample_system
-        return read(db, groups, read_at=now, human=human, sample_system=sample_system, activity_reader=activity_reader)
+        return read(db, groups, read_at=now, human=human, sample_system=sample_system,
+                    activity_reader=activity_reader, quota_scope=quota_scope)
 
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read_at)
     monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
@@ -387,17 +553,18 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     line = ANSI_ESCAPE.sub("", output).splitlines()[1]
     assert set(names) == {"F-5H", "F-7D", "Q-7D", "T-7D"}
     labels = [name.removesuffix("-7D").replace("-", "") for name in names]
-    entries = line.split("  ")
+    prefix, *entries = line.split("  ")
+    assert prefix == "~2s"
     assert [entry.split()[0].removeprefix("!") for entry in entries] == labels
     for entry, row in zip(entries, ordered, strict=True):
         health = row["health"]
         pace = health["pace_pt"]
         value = f"{int(health['left_pct'] + 0.5)}%" + ("?" if pace is None else format_pace(pace, precision=0))
         if health["stale"]:
-            assert entry == f"T {value}* ~{compact_age(row['age_seconds'])}"
-            assert paint_role(entry, "dim") in output
+            assert entry == f"T ?* ~{compact_age(row['age_seconds'])}"
+            assert paint_role(f"?* ~{compact_age(row['age_seconds'])}", "dim") in output
         else:
-            assert entry.endswith(f" {value} ~{compact_age(row['age_seconds'])}")
+            assert entry.endswith(f" {value}")
     now += 31
     after = ANSI_ESCAPE.sub("", draw()).splitlines()[1]
     reset = next(cell for cell in after.split("  ") if cell.startswith("F5H "))

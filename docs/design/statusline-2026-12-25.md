@@ -29,14 +29,16 @@ this terminal (model, effort, context), running asks, host load, and the quota p
   The pace is derived at read time.
 - **Attention** applies to a fresh pool with `reserve` of `low` or `out` or `pace_band` of `rest`.
   It gets a leading `!` and can get a bar with the monitor's even-burn tick.
-- **Freshness** follows the monitor's rule. Dim stale entries with color and add `*` to their value in both
-  color modes. Stale entries have neither warning marks nor bars.
+- **Freshness:** Dim stale values and ages in color mode and append `*` in both color modes. A stale reading
+  for a verified account and current window keeps its last-known low or exhausted warning and reserve-only bar
+  until reset, replacement or invalidation of the scope or window. At reset the pool shows `?`.
 - **Host:** `host_readings()` (psutil, its 0.25 s CPU sample) and `probe_gpus(timeout=0.5)` each run in a thread
   beside the store read. `probe_gpus` gets a new optional `timeout` (default: today's 2.0 s, so the monitor is
   unchanged) and kills its own child when it passes. The draw waits at most 0.6 s for it; a probe still draining
   then only loses the GPU section.
 - **One limit:** 2.5 s from the start of the command (after imports), 0.15 s of it kept for writing. If the rows
-  are not ready by 2.35 s the draw writes `peerhub` in the time kept. If writing itself stalls or fails, nothing
+  are not ready by 2.35 s the draw writes the fitted `peerhub: busy` cue in the time kept. The cue fits before
+  collection starts. If writing itself stalls or fails, nothing
   more is written to that pipe. Both end with `os._exit(0)`. It always exits 0 and prints no traceback.
 
 ## Width and lines
@@ -106,9 +108,9 @@ and preserves the spend and rest threshold decisions. The statusline displays ro
 Warning marks and colors use the original facts. Use `?` for missing pace in either glyph mode, and
 just one `?` when both facts are missing or the window has reset.
 
-If all displayed ages match, prefix the first group with that age. Otherwise append each known age to its
-own entry. An unknown age or pending reset prevents sharing. Make this choice before fitting the rows so
-omission cannot move an age. For example, a stale entry with its own age reads `C 6%?* ~15m`.
+Before fitting, find the oldest fresh reading's age. Show it once before the first displayed family if a
+fresh reading with a known age survives. An omitted fresh pool can still set the maximum. Each old reading
+shows its own age, as in `!C 6%?* ~15m`. A stale reading without a verified window shows `C ?* ~15m`.
 
 Invented quota rows in ASCII mode with `--max-lines 1`:
 
@@ -189,11 +191,28 @@ test shows that a test reaching one fails.
    round trip, changed-before-replace; status for a path that no longer exists.
 5. Compare compact labels, LEFT, PACE and ages to the same monitor facts on a seeded store. Cover shared,
    mixed and missing ages, a dimmed stale entry with `*`, and a reset entry showing `?`.
+   See `test_shared_oldest_age_at_80_columns` and `test_old_warning_and_reset_boundaries`.
+   [Renderer regressions](../../tests/communication/diag/test_statusline_view.py)
+6. Exercise the verified stale warning and fitted busy cue through the command.
+   See `test_draw_formats_verified_stale_store_warning` and `test_draw_deadline_and_stdout_failures_exit_zero`.
+   [Command regressions](../../tests/communication/diag/test_statusline_fixes.py)
 
 ## Follow-ups (not here)
 
 Other layouts (`--format`), `install --project`, `padding` in the width, `rate_limits`, reset
 times, links.
+
+## 2026-12-30 update
+
+Claude quota collection runs `/usage` and `--version` with `--setting-sources=` from a temporary directory
+outside project discovery. `auth status` tries the same flag and retries in that directory without it if the
+command explicitly rejects it. This release was verified on Windows. POSIX verification was not run.
+Status-line draws and `diag --plan` read stored quota.
+
+The status line displays the oldest fresh quota age once and leaves each stale entry with its own age. A verified
+current window keeps its last-known low warning and reserve bar until reset, replacement, or invalidation. A draw
+that misses its collection deadline prints the fitted `peerhub: busy` cue. Runtime account selection governs
+the stored quota view. Passive recording and replay remain deferred pending a trusted session-to-account binding.
 
 ## Review
 

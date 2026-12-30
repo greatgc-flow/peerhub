@@ -10,7 +10,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from shutil import which
 from threading import Event, Lock
+from time import monotonic, sleep
 from typing import Any, Mapping, Optional, Sequence, TypeGuard, cast
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import peerhub.extensions.win_job as win_job
@@ -82,7 +84,7 @@ def _real_binary(peer: str, sys_dir: Optional[Path] = None) -> Optional[str]:
     cli_dir = (resolve_sys_dir(sys_dir) / "cli").resolve()
     if resolved == cli_dir or cli_dir in resolved.parents:
         raise RuntimeError(f"refusing wrapper binary for {peer}: {resolved}")
-    return str(cand)  # keep literal paths: resolved junction targets may contain cmd.exe metacharacters
+    return str(cand.absolute())  # keep literal paths: resolved junction targets may contain cmd.exe metacharacters
 
 
 def real_command(peer: str, sys_dir: Optional[Path] = None) -> Optional[list[str]]:
@@ -126,6 +128,10 @@ PROBE_EXIT_WAIT_SECONDS = .25
 _POPEN_TYPE = subprocess.Popen
 
 
+class ProbeTreeExitUnconfirmed(OSError):
+    """The owner could not confirm that a strict probe tree exited."""
+
+
 class ProbeCancellation:
     """Own the subprocesses of one cancellable collection, including account probes."""
 
@@ -134,6 +140,8 @@ class ProbeCancellation:
         self._lock = Lock()
         self._closed = False
         self._processes: dict[subprocess.Popen[str], win_job.Job | None] = {}
+        self._strict_trees: set[subprocess.Popen[str]] = set()
+        self._tree_exits: WeakKeyDictionary[subprocess.Popen[str], bool] = WeakKeyDictionary()
         self._warnings: list[str] = []
 
     def cancelled(self) -> bool:
@@ -144,22 +152,28 @@ class ProbeCancellation:
             warnings, self._warnings = self._warnings, []
             return warnings
 
-    def spawn(self, command: Sequence[str], **options: Any) -> subprocess.Popen[str]:
+    def spawn(self, command: Sequence[str], *, require_tree: bool = False, **options: Any) -> subprocess.Popen[str]:
         with self._lock:
             if self._closed or self.cancelled():
                 raise OSError("quota collection cancelled")
             if os.name == "nt":
                 try:
-                    return self._spawn_windows(command, options)
+                    proc = self._spawn_windows(command, options, require_tree=require_tree)
+                    if require_tree and self._processes[proc] is not None:
+                        self._strict_trees.add(proc)
+                    return proc
                 except win_job.ProbeResumeError as exc:
                     self._warnings.append(str(exc))
                     raise
             options["start_new_session"] = True
             proc: subprocess.Popen[str] = subprocess.Popen(command, **options)
             self._processes[proc] = None
+            if require_tree and is_native_probe(proc):
+                self._strict_trees.add(proc)
             return proc
 
-    def _spawn_windows(self, command: Sequence[str], options: dict[str, Any]) -> subprocess.Popen[str]:
+    def _spawn_windows(self, command: Sequence[str], options: dict[str, Any], *,
+                       require_tree: bool = False) -> subprocess.Popen[str]:
         resume = win_job.resolve_resume_process()
         no_window: int = getattr(subprocess, "CREATE_NO_WINDOW")
         options["creationflags"] = options.get("creationflags", 0) | no_window | win_job.CREATE_SUSPENDED
@@ -168,7 +182,7 @@ class ProbeCancellation:
         job = None
         try:
             # A substituted launcher can return a process double that was never suspended.
-            if not isinstance(cast(object, proc), _POPEN_TYPE) and not hasattr(proc, "_handle"):
+            if not is_native_probe(proc) and not hasattr(proc, "_handle"):
                 self._processes[proc] = None
                 return proc
             try:
@@ -180,6 +194,8 @@ class ProbeCancellation:
             try:
                 job = win_job.Job(handle)
             except OSError as exc:
+                if require_tree:
+                    raise win_job.ProbeResumeError("Windows probe job assignment failed") from exc
                 self._warnings.append(f"Windows quota probe has no tree containment ({exc})")
             if self.cancelled():  # stop() sets the event before it takes the lock this spawn holds: never start a cancelled probe
                 raise OSError("quota collection cancelled")
@@ -187,20 +203,37 @@ class ProbeCancellation:
             self._processes[proc] = job
             return proc
         except BaseException:
-            with suppress(Exception):
-                proc.kill()
-            if job is not None:
-                job.terminate_and_close()
-            with suppress(Exception):
-                proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
+            try:
+                if require_tree:
+                    try:
+                        if job is not None:
+                            exited = self._finish_strict_job(proc, job)
+                        else:  # Job setup failed before resume, so only the suspended process can exist.
+                            with suppress(OSError):
+                                proc.kill()
+                            proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+                            exited = True
+                    except Exception as exc:
+                        raise ProbeTreeExitUnconfirmed("Windows probe tree exit could not be confirmed") from exc
+                    if not exited:
+                        raise ProbeTreeExitUnconfirmed("Windows probe tree exit could not be confirmed")
+                else:
                     with suppress(Exception):
-                        pipe.close()
+                        proc.kill()
+                    if job is not None:
+                        job.terminate_and_close()
+                    with suppress(Exception):
+                        proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+            finally:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        with suppress(Exception):
+                            pipe.close()
             raise
 
     @staticmethod
-    def _terminate(proc: subprocess.Popen[str], job: win_job.Job | None) -> None:
+    def _terminate(proc: subprocess.Popen[str], job: win_job.Job | None, *,
+                   confirm_group: bool = False) -> bool | None:
         if os.name == "nt":
             with suppress(Exception):
                 if job is not None:
@@ -208,28 +241,76 @@ class ProbeCancellation:
                 elif proc.poll() is None:
                     proc.kill()
                 else:
-                    return
+                    return None
             with suppress(Exception):
                 proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
-            return
+            return None
         import psutil
 
         # An exited leader can leave children in its group. poll() reaps it, so a live process under its pid is
         # someone else's: the id was reused and the group is not ours to signal.
-        if proc.poll() is not None and psutil.pid_exists(proc.pid):
-            return
+        poll = getattr(proc, "poll", None)
+        if not callable(poll) or (poll() is not None and psutil.pid_exists(proc.pid)):
+            return False if confirm_group else None
+        deadline = monotonic() + PROBE_EXIT_WAIT_SECONDS
         try:
             if not kill_process_tree(proc, timeout=PROBE_TREE_KILL_TIMEOUT_SECONDS):
                 with suppress(OSError):
                     proc.kill()
         finally:
-            with suppress(OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+            with suppress(AttributeError, OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=max(0.0, deadline - monotonic()) if confirm_group else PROBE_EXIT_WAIT_SECONDS)
+        if not confirm_group:
+            return None
+        while True:
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                return False
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            sleep(min(.01, remaining))
 
-    def finish(self, proc: subprocess.Popen[str]) -> None:
+    @staticmethod
+    def _finish_strict_job(proc: subprocess.Popen[str], job: win_job.Job) -> bool:
+        deadline = monotonic() + PROBE_EXIT_WAIT_SECONDS
+        try:
+            if job.active():
+                job.terminate()
+            while job.active():
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return False
+                sleep(min(.01, remaining))
+            proc.wait(timeout=max(0.0, deadline - monotonic()))
+            return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        finally:
+            job.close()  # Kill-on-close remains in force if confirmation failed.
+
+    def _finish(self, proc: subprocess.Popen[str]) -> bool | None:
+        if proc in self._processes:
+            if proc in self._strict_trees:
+                self._tree_exits[proc] = False
+            job = self._processes.pop(proc)
+            if proc in self._strict_trees:
+                self._strict_trees.remove(proc)
+                if job is not None:
+                    self._tree_exits[proc] = self._finish_strict_job(proc, job)
+                else:
+                    self._tree_exits[proc] = self._terminate(proc, None, confirm_group=True) is True
+            else:
+                self._terminate(proc, job)
+        return self._tree_exits.get(proc)
+
+    def finish(self, proc: subprocess.Popen[str]) -> bool | None:
+        """Finish ownership and return exit evidence for a strict job or process group."""
         with self._lock:
-            if proc in self._processes:
-                self._terminate(proc, self._processes.pop(proc))
+            return self._finish(proc)
 
     def stop(self) -> None:
         self._stopped.set()
@@ -239,11 +320,14 @@ class ProbeCancellation:
         with self._lock:
             self._closed = True
             while self._processes:
-                proc, job = self._processes.popitem()
-                self._terminate(proc, job)
+                self._finish(next(iter(self._processes)))
 
 
 _synchronous_probe_owners: dict[subprocess.Popen[str], ProbeCancellation] = {}
+
+
+def is_native_probe(proc: object) -> bool:
+    return isinstance(proc, _POPEN_TYPE)
 
 
 _PEER_MARKERS = {"PEERHUB_PEER", "PEERHUB_STREAM"}  # #514: a probe is not a peer process
@@ -256,13 +340,14 @@ def _probe_options(options: dict[str, Any]) -> dict[str, Any]:
             "env": {k: v for k, v in source.items() if k.upper() not in _PEER_MARKERS}}
 
 
-def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], **options: Any) -> subprocess.Popen[str]:
+def spawn_probe(cancellation: ProbeCancellation | None, command: Sequence[str], *, require_tree: bool = False,
+                **options: Any) -> subprocess.Popen[str]:
     options = _probe_options(options)
     if cancellation is not None:
-        return cancellation.spawn(command, **options)
-    if os.name == "nt":
+        return cancellation.spawn(command, **({"require_tree": True} if require_tree else {}), **options)
+    if os.name == "nt" or require_tree:
         owner = ProbeCancellation()
-        proc = owner.spawn(command, **options)
+        proc = owner.spawn(command, require_tree=require_tree, **options)
         _synchronous_probe_owners[proc] = owner
         return proc
     return subprocess.Popen(command, **options)
@@ -299,13 +384,13 @@ def _run_owned_text_probe(cancellation: ProbeCancellation, command: Sequence[str
                     pipe.close()
 
 
-def finish_probe(proc: subprocess.Popen[str], cancellation: ProbeCancellation | None) -> None:
-    if cancellation is None and os.name == "nt":
+def finish_probe(proc: subprocess.Popen[str], cancellation: ProbeCancellation | None) -> bool | None:
+    if cancellation is None:
         cancellation = _synchronous_probe_owners.pop(proc, None)
     if cancellation is None:
         _cleanup_probe(proc)
-    else:
-        cancellation.finish(proc)
+        return None
+    return cancellation.finish(proc)
 
 
 def _cleanup_probe(proc: subprocess.Popen[str]) -> None:

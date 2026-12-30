@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -30,7 +31,7 @@ from peerhub.extensions.observation_model import (
 from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved
 
 if TYPE_CHECKING:
-    from peerhub.extensions.quota_probes import AccountObserved, ProbeCancellation
+    from peerhub.extensions.quota_probes import AccountObserved, ClaudeProbeLauncher, ProbeCancellation
 
 VERSION_PROBE_TIMEOUT_SECONDS = 3.0
 QUOTA_LOCK_WAIT_SECONDS = 3.0
@@ -158,43 +159,54 @@ class AccountCollection:
 
 
 def default_account_pollers(sys_dir: Path | None, deadline_sec: float,
-                            cancellation: ProbeCancellation | None = None) -> dict[str, Callable[[], Any]]:
+                            cancellation: ProbeCancellation | None = None) -> dict[str, Callable[..., Any]]:
     """The real account probes, bounded by the refresh deadline; only the builtin default accounts are collected."""
     from peerhub.extensions.quota_probes import poll_agy_account, poll_claude_account, poll_codex_account
-    options: dict[str, Any] = {"cancellation": cancellation} if cancellation is not None else {}
-    return {"cc": lambda: poll_claude_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options),
-            "cx": lambda: poll_codex_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options),
-            "ag": lambda: poll_agy_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options)}
+    options: dict[str, Any] = {"sys_dir": sys_dir, "deadline_sec": deadline_sec}
+    if cancellation is not None:
+        options["cancellation"] = cancellation
+    return {"cc": partial(poll_claude_account, **options), "cx": partial(poll_codex_account, **options),
+            "ag": partial(poll_agy_account, **options)}
 
 
 def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERSION_PROBE_TIMEOUT_SECONDS,
-                       cancellation: ProbeCancellation | None = None) -> str | None:
+                       cancellation: ProbeCancellation | None = None,
+                       launcher: ClaudeProbeLauncher | None = None) -> str | None:
     """Read a CLI version on a best-effort basis, propagating cancellation."""
     from peerhub.extensions.adapters.common import CliVersion, cached_cli_version, parse_cli_version, provider_text
     from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-    from peerhub.extensions.quota_probes import launch_args, launch_env, real_command, resolve_sys_dir, run_text_probe
+    from peerhub.extensions.quota_probes import (
+        launch_args, launch_env, real_command, resolve_sys_dir, restricted_version_launcher, run_text_probe,
+    )
 
     _check_cancelled(cancellation)
     peer = ALIASES.get(kind, kind)
     try:
-        cmd = real_command(peer, resolve_sys_dir(sys_dir))
-        if not cmd:
-            return None
-        launch = [*cmd, *launch_args(peer), "--version"]
-        env = launch_env(peer)
+        with ExitStack() as cleanup:
+            if launcher is None:
+                launcher = restricted_version_launcher(peer, sys_dir)
+                if launcher is not None:
+                    cleanup.callback(launcher.close)
+            cmd = launcher.command if launcher is not None else real_command(peer, resolve_sys_dir(sys_dir))
+            if not cmd:
+                return None
+            env = launcher.env if launcher is not None else launch_env(peer)
 
-        def probe() -> CliVersion:
-            _check_cancelled(cancellation)
-            try:
-                proc = run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env)
-            except (subprocess.TimeoutExpired, TimeoutError):
-                return CliVersion(failure="timed_out", timeout_s=timeout)
-            if proc.returncode != 0:
-                return CliVersion(failure=f"exit {proc.returncode}")
-            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), None))
+            def probe() -> CliVersion:
+                _check_cancelled(cancellation)
+                try:
+                    proc = (launcher.run_version(timeout, cancellation)
+                            if launcher is not None else
+                            run_text_probe([*cmd, *launch_args(peer), "--version"],
+                                           timeout=timeout, cancellation=cancellation, env=env))
+                except (subprocess.TimeoutExpired, TimeoutError):
+                    return CliVersion(failure="timed_out", timeout_s=timeout)
+                if proc.returncode != 0:
+                    return CliVersion(failure=f"exit {proc.returncode}")
+                return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), None))
 
-        observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
-                                      cancelled=cancellation.cancelled if cancellation is not None else None)
+            observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
+                                          cancelled=cancellation.cancelled if cancellation is not None else None)
     except Exception:
         _check_cancelled(cancellation)
         return None
@@ -323,10 +335,6 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
 
     probe_workspace = common.resolve_workspace_root(common.resolve_sys_dir(sys_dir))
     injected_pollers = pollers is not None
-    if pollers is None:
-        from peerhub.extensions.quota_probes import poll_agy_usage, poll_claude_usage, poll_codex_usage
-        pollers = {"cx": poll_codex_usage, "cc": poll_claude_usage, "ag": poll_agy_usage}
-
     positions: dict[str, list[int]] = {}
     for i, kind in enumerate(kinds):
         positions.setdefault(kind, []).append(i)
@@ -334,6 +342,21 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
     store = ObservationStore(db_path, require_existing=True)
     owns_cancellation = parallel and cancellation is None and not injected_pollers
     with ExitStack() as cleanup:
+        launchers: dict[str, ClaudeProbeLauncher] = {}
+        if pollers is None:
+            from peerhub.extensions.quota_probes import ClaudeProbeLauncher, poll_agy_usage, poll_claude_usage, poll_codex_usage
+
+            usage_probes = {"cx": (poll_codex_usage, None), "cc": (poll_claude_usage, ClaudeProbeLauncher),
+                            "ag": (poll_agy_usage, None)}
+            pollers = {}
+            for kind in positions:
+                poll, make_launcher = usage_probes[kind]
+                if make_launcher is not None:
+                    launcher = make_launcher(sys_dir)
+                    cleanup.callback(launcher.close)
+                    launchers[kind] = launcher
+                    poll = partial(poll, launcher=launcher)
+                pollers[kind] = poll
         if owns_cancellation:
             from peerhub.extensions.quota_probes import ProbeCancellation
 
@@ -341,18 +364,30 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             cleanup.callback(cancellation.close)
         probe_options: dict[str, Any] = {"cancellation": cancellation} if cancellation is not None else {}
         if account_pollers is None:
-            account_pollers = {} if injected_pollers else default_account_pollers(sys_dir, deadline_sec, **probe_options)
+            default_polls = {} if injected_pollers else default_account_pollers(sys_dir, deadline_sec, cancellation)
+            for kind, launcher in launchers.items():
+                if kind in default_polls:
+                    default_polls[kind] = partial(default_polls[kind], launcher=launcher)
+            account_pollers = default_polls
+        initial_scopes = {kind: launcher.account_scope() for kind, launcher in launchers.items()}
         accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, deadline_sec)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
-            account_scope = _probe_account_scope(kind, workspace=probe_workspace)
+            launcher = launchers.get(kind)
+
+            def current_scope() -> str | None:
+                return (launcher.account_scope() if launcher is not None
+                        else _probe_account_scope(kind, workspace=probe_workspace))
+
+            account_scope = initial_scopes[kind] if launcher is not None else current_scope()
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadline_sec, timeout)
             try:
+                version_options = {"launcher": launchers[kind]} if kind in launchers else {}
                 version = (version_checker(kind) if version_checker is not None else
-                           _probe_cli_version(kind, sys_dir, timeout=timeout, cancellation=cancellation))
+                           _probe_cli_version(kind, sys_dir, timeout=timeout, cancellation=cancellation, **version_options))
             except Exception:
                 version = None
             readings: dict[int, _QuotaReadings] = {}
@@ -370,7 +405,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                     readings[i] = exc
             account_readings = accounts.finish(kind)
             _check_cancelled(cancellation)
-            if account_scope != _probe_account_scope(kind, workspace=probe_workspace):
+            if account_scope != current_scope() or (launcher is not None and not launcher.login_path_matches()):
                 failure = RuntimeError("quota account changed during collection")
                 failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
                 return _ProviderResult(version, failed, {}, None)
@@ -426,8 +461,14 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             if owns_cancellation and cancellation is not None and not isinstance(exc, Exception):
                 cancellation.stop()
             raise
+
+        def cleanup_warnings() -> list[str]:
+            return [warning for launcher in launchers.values() if (warning := launcher.close()) is not None]
+
         if not incremental:
             result = commit({kind: results[kind] for kind in positions})
+            if warnings := cleanup_warnings():
+                result["warnings"].extend(warnings)
             if cancellation is not None:
                 result["warnings"].extend(cancellation.take_warnings())
             return result
@@ -435,6 +476,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
         statuses = {result["status"] for result in committed.values()}
         status = "OK" if statuses == {"OK"} else "FAILED" if statuses == {"FAILED"} else "PARTIAL"
         warnings = [warning for kind in positions for warning in committed[kind].get("warnings", [])]
+        warnings.extend(cleanup_warnings())
         if cancellation is not None:
             warnings.extend(cancellation.take_warnings())
         return {"status": status, "observations": [obs for kind in positions for obs in committed[kind].get("observations", [])],

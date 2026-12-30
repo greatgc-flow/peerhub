@@ -22,7 +22,8 @@ With `--cycles N` and `N > 0`, scripted runs keep synchronous refresh and the sa
 On Windows, background quota refresh puts each probe in a Job Object before it can start children.
 Synchronous `peerhub observation refresh` also uses Job Objects for Claude and Codex account and quota probes (#453).
 Cancellation, timeouts and normal completion clean up each job even if its wrapper has already exited.
-If Windows refuses containment, the probe still runs and cleanup uses the wrapper's process handle to stop it.
+If Windows refuses containment, Claude quota refresh fails before the probe can run. Other probes may still run
+and cleanup uses the wrapper's process handle to stop them.
 Background refresh includes a warning with the API and WinError in its result.
 
 Continuous watch, automatic collection in scripted watch and ask dispatch share the PID lock

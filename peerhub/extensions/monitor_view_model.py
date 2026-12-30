@@ -8,7 +8,8 @@ from typing import Any, cast
 from peerhub.core.monitor_groups import GROUP_IDS
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text
-from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
+from peerhub.extensions.observation_model import ABSENT_FACT_REASONS, QUOTA_PROBE_LOAD_DELAY
 from peerhub.extensions.pool_health import parent_strictness
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, monitor_reading, project_pool_rows
 from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, WEEK_SECONDS, parse_window, pool_family
@@ -111,7 +112,7 @@ def persisted_refresh(observations: list[dict[str, Any]]) -> dict[str, dict[str,
 
 
 def _pool_rows(observations: list[dict[str, Any]], profiles: Mapping[str, list[str]],
-               source_at: float, read_at: float) -> list[PoolRow]:
+               source_at: float, read_at: float, *, scoped_statusline: bool = False) -> list[PoolRow]:
     readings: list[PoolReading] = []
     elapsed = max(0.0, read_at - source_at)
     for item in observations:
@@ -129,7 +130,9 @@ def _pool_rows(observations: list[dict[str, Any]], profiles: Mapping[str, list[s
     # Account-scoped aliases can establish a dependency even when one reporter supplies the stricter reading.
     selected: dict[str, tuple[tuple[Any, ...], PoolRow]] = {}
     consumers: dict[str, set[str]] = {}
-    for row in project_pool_rows(readings, read_at, exclude_unavailable=True):
+    if scoped_statusline:
+        readings = _newest_scoped_readings(readings)
+    for row in project_pool_rows(readings, read_at, exclude_unavailable=True, scoped_statusline=scoped_statusline):
         reading = row.source["reading"]
         ref = row.source["pool_ref"]
         consumers.setdefault(ref, set()).update(row.source["profiles"])
@@ -141,6 +144,29 @@ def _pool_rows(observations: list[dict[str, Any]], profiles: Mapping[str, list[s
             selected[ref] = rank, row
     return [replace(row, source={**row.source, "profiles": tuple(sorted(consumers[ref]))})
             for ref, (_, row) in selected.items()]
+
+
+def _newest_scoped_readings(readings: list[PoolReading]) -> list[PoolReading]:
+    selected: dict[tuple[str, str], tuple[tuple[bool, float, float], PoolReading]] = {}
+    merged: dict[tuple[str, str], set[str]] = {}
+    unscoped: list[PoolReading] = []
+    for row in readings:
+        reading = row["reading"]
+        raw = _mapping(reading.get("payload"))
+        scope = raw.get("account_scope") or reading.get("account_scope")
+        if not isinstance(scope, str) or not scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX):
+            unscoped.append(row)
+            continue
+        key = row["pool_ref"], scope
+        merged.setdefault(key, set()).update(row["profiles"])
+        reserve = finite_number(raw.get("remaining_fraction"))
+        conclusive = (reading.get("state") in ("MEASURED", "STALE") and reserve is not None and 0 <= reserve <= 1
+                      or reading.get("stored_state", reading.get("state")) == "ABSENT" and
+                      (row["retired"] or str(reading.get("reason", "")).startswith(ABSENT_FACT_REASONS)))
+        rank = conclusive, finite_number(reading.get("effective_at_us")) or 0, finite_number(reading.get("_capture_seq")) or 0
+        if key not in selected or rank > selected[key][0]:
+            selected[key] = rank, row
+    return [*unscoped, *({**row, "profiles": tuple(sorted(merged[key]))} for key, (_, row) in selected.items())]
 
 
 def _pool_decision(row: PoolRow, now: float) -> dict[str, Any]:
@@ -175,7 +201,7 @@ class MonitorViewModel:
 
 def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
                              profile_inputs: Mapping[str, list[str]], store_selection: Mapping[str, Any],
-                             refresh: Mapping[str, Any] | None = None) -> MonitorViewModel:
+                             refresh: Mapping[str, Any] | None = None, scoped_statusline: bool = False) -> MonitorViewModel:
     """Project sanitized monitor evidence at a single clock. The caller supplies scoped quota observations."""
     db_read, coverage = monitor_read_state(snapshot)
     groups = _mapping(snapshot.get("groups"))
@@ -191,7 +217,7 @@ def build_monitor_view_model(snapshot: Mapping[str, Any], *, read_at: float,
     observations = snapshot.get("_human_observations", capacity.get("observations", []))
     source_at = finite_number(snapshot.get("read_at"))
     source_at = read_at if source_at is None else source_at
-    pools = _pool_rows(observations, profile_inputs, source_at, read_at)
+    pools = _pool_rows(observations, profile_inputs, source_at, read_at, scoped_statusline=scoped_statusline)
     weeks = {row.source["pool_ref"] for row in pools if row.health["state"] != "n/a"}
     visible = [row for row in pools if row.health["state"] != "n/a" or (_reset_pending(row) and
                row.source["pool_ref"].rsplit(":", 1)[0] + f":{pool_family(row.source['pool'])}-7D" in weeks)]

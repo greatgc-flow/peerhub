@@ -35,6 +35,12 @@ def pool_family(pool: str) -> str:
     return family if family in FAMILIES and re.fullmatch(r"[0-9]+[HD]", window) else "?"
 
 
+def quota_reset_is_anchored(reading: Mapping[str, object], payload: Mapping[str, object]) -> bool:
+    return finite_number(payload.get("resets_at"), overflow_is_missing=True) is not None or (
+        isinstance(reading.get("observed_at"), str)
+        and finite_number(payload.get("reset_in_seconds"), overflow_is_missing=True) is not None)
+
+
 def quota_reset_at(reading: Mapping[str, object], payload: Mapping[str, object], frame_time: float) -> float | None:
     """Resolve the reset instant from an absolute time or an anchored duration."""
     absolute = finite_number(reading.get("resets_at"), overflow_is_missing=True)
@@ -131,16 +137,42 @@ def _row_scope(item: Mapping[str, Any]) -> str:
     return scope if isinstance(scope, str) else ""
 
 
+def _scoped_plan_omissions(observations: list[dict[str, Any]],
+                           plans: Mapping[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+    replacements: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in observations:
+        peer, pool = str(item.get("peer_id")), item.get("pool_ref")
+        capture = item.get("_omitting_capture")
+        if (not pool or capture is None or item.get("state") != "STALE"
+                or item.get("stored_state") != "MEASURED"):
+            continue
+        at = finite_number(item.get("effective_at_us"))
+        if at is None or (at, item.get("_capture_seq") or 0) >= capture:
+            continue
+        plan = plans.get(peer)
+        reason = f"{NOT_REPORTED_REASON}; plan={plan}" if plan else NOT_REPORTED_REASON
+        replacements[peer, str(pool)] = {**item, "state": "ABSENT", "stored_state": "ABSENT",
+            "reason": reason, "display_plan": plan, "display_retired": True,
+            "effective_at_us": capture[0], "_capture_seq": capture[1], "age_seconds": None,
+            "account_scope": _row_scope({"payload": item.get("last_measurements")}),
+            "measurements": None, "last_measurements": None, "projection": {}, "resets_at": None, "reset_in_seconds": None}
+    return replacements
+
+
 def omitted_plan_windows(observations: list[dict[str, Any]],
-                         plans: Mapping[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+                         plans: Mapping[str, str], *, scoped_only: bool = False) -> dict[tuple[str, str], dict[str, Any]]:
     """Retire stale windows behind a newer successful quota report from the same account and source.
 
     The newer report counts by its stored outcome, also after it ages or a later probe fails: a window the plan
     stopped reporting stays retired until a later report brings it back. Reports compare within one account scope:
     another config root's newer report does not retire this one's windows (#852); an unscoped (pre-B09) row compares
     with the newest report of any scope."""
+    if scoped_only:
+        return _scoped_plan_omissions(observations, plans)
+
     def account_key(item: dict[str, Any], *, reader: bool = True) -> tuple[str, str, str | None]:
-        ref, scope = str(item.get("pool_ref") or ""), _row_scope(item)
+        scope = _row_scope(item)
+        ref = str(item.get("pool_ref") or "")
         return str(item.get("peer_id")), ref.rpartition(":")[0], None if reader and not scope else scope
 
     latest: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
@@ -174,7 +206,8 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
             continue
         replacements[(peer, str(item["pool_ref"]))] = {**item, "state": "ABSENT", "stored_state": "ABSENT",
             "reason": f"{NOT_REPORTED_REASON}; plan={plans[peer]}", "display_plan": plans[peer], "display_retired": True,
-            "age_seconds": report[0].get("age_seconds"), "ttl_seconds": report[0].get("ttl_seconds"), "account_scope": _row_scope(item),
+            "age_seconds": report[0].get("age_seconds"), "ttl_seconds": report[0].get("ttl_seconds"),
+            "account_scope": account_key(item, reader=False)[2],
             "measurements": None, "last_measurements": None, "projection": {}, "resets_at": None, "reset_in_seconds": None}
     return replacements
 

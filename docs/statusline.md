@@ -2,6 +2,10 @@
 
 Line 1 shows the Claude Code model, effort and context, running asks, CPU, free RAM, and GPU load and VRAM.
 The command reads Claude Code's session JSON on stdin and uses the monitor's read-only store view.
+To refresh stale Claude quota, run `peerhub observation refresh --peers cc`. Its `/usage` probe runs outside project
+settings discovery. The status line reads the session's account from its runtime Claude configuration.
+`PEERHUB_CLAUDE_CONFIG_DIR` can select a different login for refresh. Refresh using the displayed account
+to update its quota.
 It discovers the store from the session folder. An explicit `peerhub --db DB statusline` takes precedence.
 `RUN 7 (mine 2)` means seven asks are running across the store and two are attributed to the session on
 stdin. When the session is unknown, the line shows the store and per-peer counts.
@@ -19,10 +23,12 @@ An unknown pace gives `X 83%?`. When both values are unavailable, including afte
 one question mark, as in `G5H ?`.
 
 A fresh pool with low or exhausted reserve or a rest pace gets a leading `!`. A warning bar includes the
-even-burn tick when space permits. Stale entries are dimmed in color mode, append `*` to the value, and
-carry neither a warning mark nor a bar. When all pools have the same displayed age, the age appears once
-before the first group. Otherwise each known age follows its entry, as in `C 6%?* ~15m`. An unknown age or
-pending reset prevents a shared age. The decision uses all pools before any are omitted.
+even-burn tick when space permits. The oldest fresh reading's age appears once before the first displayed family,
+even when the reading that set it was omitted to fit. Each stale entry shows its own age.
+A stale reading for a verified account and current window keeps its last-known reserve, `*`, and any low or
+exhausted warning until the reset, a newer reading, or invalidation of the scope or window. The stale bar shows
+reserve only. Stale values and ages are dimmed in color mode. A stale reading with an unverified window shows
+`?*` with its age. An elapsed reset shows `?`.
 
 `--max-lines N` sets the maximum number of quota rows (default 2, minimum 1). Related pools wrap as a group.
 The width is `COLUMNS - 4`, or the detected terminal width minus four, with a 76-column fallback. Claude Code's custom
@@ -53,7 +59,9 @@ then five-cell bars, within the same row count and spacing.
 CPU and RAM are sampled directly. The status line uses the [monitor's NVIDIA GPU reader](monitor.md#system).
 Its 0.5-second budget covers both the in-process NVML read and any `nvidia-smi` fallback. The draw leaves
 out late or unavailable GPU readings. The draw targets 2.5 seconds including output. If collection runs
-late, the draw gives the `peerhub` fallback up to 150 ms to write, even if the collection wait has overrun.
+late, the draw gives the `peerhub: busy` cue up to 150 ms to write, even if the collection wait has overrun.
+Narrow terminals show `busy` or a fitted truncation. The draw reads committed quota using the runtime account
+selection. It does not write quota from stdin or replay a prior frame.
 A closed or stalled output pipe ends the draw with exit 0.
 
 Use `--color auto|always|never` to control ANSI color. `NO_COLOR` always disables it.

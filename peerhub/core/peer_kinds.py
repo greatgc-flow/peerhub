@@ -76,9 +76,10 @@ def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool =
     return (env.get(runtime_var) if runtime_var else None) or default
 
 
-def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str) -> Path | None:
+def _absolute_quota_path(root: Path, env: Mapping[str, str] | None, *, os_name: str,
+                         workspace: Path | None = None) -> Path | None:
     if env is None:
-        return root.expanduser().resolve()
+        return root.expanduser().absolute()
     if root.parts[:1] == ("~",):
         if os_name == "nt":
             windows_env = {name.upper(): value for name, value in env.items()}
@@ -91,10 +92,20 @@ def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str)
         if home is None or not Path(home).is_absolute():
             return None
         root = Path(home).joinpath(*root.parts[1:])
-    return root.resolve() if root.is_absolute() else None
+    if not root.is_absolute() and workspace is not None:
+        root = workspace / root
+    return root if root.is_absolute() else None
 
 
-def _quota_auth_identity(kind: str, root: Path, *, default_root: bool, env: Mapping[str, str]) -> str | None:
+def quota_config_path(kind: str, env: Mapping[str, str], *, workspace: Path,
+                      probe: bool = False, os_name: str = os.name) -> Path | None:
+    """Resolve the selected quota config in the original launch workspace."""
+    selected = quota_config_root(kind, env, probe=probe)
+    root = None if selected is None else _absolute_quota_path(Path(selected), env, os_name=os_name, workspace=workspace)
+    return root.resolve() if root is not None else None
+
+
+def _quota_auth_identity(kind: str, root: Path, *, default_home: Path | None, env: Mapping[str, str]) -> str | None:
     fields = _QUOTA_AUTH_FIELDS.get(kind)
     if fields is None:
         return None
@@ -106,8 +117,8 @@ def _quota_auth_identity(kind: str, root: Path, *, default_root: bool, env: Mapp
     filename, section, key = fields
     try:
         path = root / filename
-        if default_root:
-            home_file = root.parent / filename  # Claude's default state file may live beside ~/.claude.
+        if default_home is not None:
+            home_file = default_home / filename  # Claude looks beside ~/.claude, even if the directory is a junction.
             if home_file.exists():
                 path = home_file
         with path.open("rb") as handle:
@@ -140,14 +151,19 @@ def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
         selected = quota_config_root(kind, active_env, probe=probe)
         if kind is None or selected is None:
             return None
-        root = _quota_root_path(Path(config_root or selected), env, os_name=os_name)
-        if root is None:
+        path = _absolute_quota_path(Path(config_root or selected), env, os_name=os_name)
+        if path is None:
             return None
+        root = path.resolve()
         try:
-            default = _QUOTA_CONFIG_ROOTS[kind][0]
-            default_root = kind == "cc" and selected == default and (
-                config_root is None or root == _quota_root_path(Path(default), env, os_name=os_name))
-            identity = _quota_auth_identity(kind, root, default_root=default_root, env=active_env)
+            default, runtime_var, probe_var = _QUOTA_CONFIG_ROOTS[kind]
+            default_home = None
+            if (kind == "cc" and not (runtime_var and active_env.get(runtime_var))
+                    and not (probe and probe_var and active_env.get(probe_var))):
+                implicit = _absolute_quota_path(Path(default), env, os_name=os_name)
+                if implicit is not None and (config_root is None or root == implicit.resolve()):
+                    default_home = implicit.parent
+            identity = _quota_auth_identity(kind, root, default_home=default_home, env=active_env)
         except (OSError, RuntimeError, ValueError):
             identity = None
         value = os.path.normcase(str(root)) if identity is None else identity

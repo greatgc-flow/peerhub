@@ -369,6 +369,11 @@ Bare `diag --json` preserves the observation payload's reporting step and relati
 | `observation` | Collect provider evidence. |
 | `observation refresh` | Write refreshed quota and account evidence. This may contact providers. |
 
+Claude quota collection isolates `/usage` from project start hooks and keeps the selected login. When
+`diag --plan` recommends a refresh for stale Claude quota, run `peerhub observation refresh --peers cc`
+to collect it. `PEERHUB_CLAUDE_CONFIG_DIR` can select a different login from the session's
+`CLAUDE_CONFIG_DIR`. Refresh using the displayed account to update its quota.
+
 Observation refresh defaults to `cx`, `cc`, and `ag`. Refresh only the stale pool that would change your decision. Use the refresh command printed in the plan, such as `peerhub observation refresh --peers <peer>`, then reread `peerhub diag --plan`. A pool marked `not reported by the last refresh` has no refresh command: the newest refresh answered without it, so another would most likely omit it again. `--system-dir PATH` points to a portable provider installation. The probe timeout defaults to 15 seconds and doubles at 80% CPU load or higher. See [what each probe consumes](implementation/OBSERVATION_PROBES.md).
 
 ### For scripts

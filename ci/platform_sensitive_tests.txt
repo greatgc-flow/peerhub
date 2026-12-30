@@ -36,3 +36,4 @@ tests.communication.integration.test_followup_delivery
 tests.communication.integration.test_run_delivery
 tests.communication.adapters.test_ag_grant_effects
 tests.communication.adapters.test_read_breadth_grant
+tests.communication.diag.test_statusline_live
