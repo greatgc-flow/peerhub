@@ -168,11 +168,21 @@ def _probe_source(payload: dict[str, Any], source: str) -> str:
 
 
 def _superseded(item: dict[str, Any], newest_success_us: int) -> bool:
-    """A peer-level (pool-less) quota failure is superseded by a strictly newer MEASURED pool row of the same peer (the account
-    key: quota rows are stored per peer) and probe source. Successful probes write pool rows only, so they never replace the
-    failure row themselves. Other sources, other peers and same-instant rows of one partial run never hide it; history is kept."""
-    return (item["kind"] == "quota" and item["pool_ref"] is None and item["stored_state"] != "MEASURED"
+    """A newer success from the same probe supersedes a pool-less failure without replacing its stored row."""
+    return (item["kind"] == "quota" and item["pool_ref"] is None
+            and item.get("stored_state", item.get("state")) != "MEASURED"
             and newest_success_us > int(item["effective_at_us"]))
+
+
+def _without_superseded_failures(
+    staged: list[tuple[tuple[str, str, str], dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    newest_success: dict[tuple[str, str, str], int] = {}
+    for probe, item in staged:
+        if (item["kind"] == "quota" and item["pool_ref"] is not None
+                and item.get("stored_state", item.get("state")) == "MEASURED"):
+            newest_success[probe] = max(newest_success.get(probe, 0), int(item["effective_at_us"]))
+    return [item for probe, item in staged if not _superseded(item, newest_success.get(probe, 0))]
 
 
 _ACCOUNT_ORDER = {"cc": 0, "cx": 1, "ag": 2}  # builtin peers first in the documented order, then the rest by id
@@ -347,8 +357,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                       quota_scope: Callable[[str], str | None] | None = None) -> QuotaSnapshot:
     """Read quota and account evidence needed by the capacity and peers groups."""
     observations: list[dict[str, Any]] = []
-    staged: list[tuple[tuple[str, str], dict[str, Any]]] = []  # (peer, probe source) with its row, in query order
-    newest_success: dict[tuple[str, str], int] = {}  # newest MEASURED pool row per (peer, probe source)
+    staged: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
     reset_credits: list[dict[str, Any]] = []
     accounts: list[dict[str, Any]] = []
     latest_facts_report: dict[str, Any] | None = None
@@ -416,9 +425,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                         measured["pace_since"] = payload["pace_since"]
                     measurements = measured
                 pool_ref = observation.resource_pool_ref
-                probe = (str(observation.subject_ref), _probe_source(observation.payload, observation.source))  # account key = peer id
-                if observation.kind == "quota" and pool_ref is not None and freshness.stored_state.value == "MEASURED":
-                    newest_success[probe] = max(newest_success.get(probe, 0), int(row["effective_at_us"]))
+                probe = (str(observation.subject_ref), _probe_source(observation.payload, observation.source), "")
                 staged.append((probe, {
                     "observation_id": observation.observation_id,
                     "peer_id": observation.subject_ref,
@@ -442,7 +449,9 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                     "reset_in_seconds": reset_in_seconds,
                     "reason": observation.payload.get("reason") or observation.payload.get("condition"),
                 }))
-            observations = [item for probe, item in staged if not _superseded(item, newest_success.get(probe, 0))]
+            visible = _without_superseded_failures(staged)
+            # The scoped reader recovers account-specific rollups before suppressing any failure.
+            observations = [item for _, item in staged] if quota_scope is not None else visible
             capacity_truncated, accounts_truncated = len(rows) > 100, len(account_rows) > ACCOUNT_ROW_CAP
             accounts = _read_accounts(conn, account_rows[:ACCOUNT_ROW_CAP], now, quota_scope)
             _fill_unknown_plans(observations, accounts)
@@ -451,7 +460,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                     event for row in rows[:100] if row["early_restarts"]
                     for event in early_restarts_from_sql(row["subject_ref"], row["resource_pool_ref"], row["early_restarts"])
                 )
-                output["capacity"] = {"status": "OK", "data": {"observations": observations,
+                output["capacity"] = {"status": "OK", "data": {"observations": visible,
                     "reset_credits": reset_credits, "early_restarts": early_restarts,
                     **({"accounts": accounts} if accounts else {}),
                     **({"accounts_truncated": True} if len(account_rows) > ACCOUNT_ROW_CAP else {}),
@@ -518,20 +527,21 @@ def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], ev
     from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
 
     scopes: dict[str, str | None] = {}
-    requests: list[tuple[str, str, str, str]] = []
+    requests: list[tuple[str, str, str | None, str]] = []
     for item in originals:
         row = evidence.get(item["observation_id"])
-        if row is None or not item.get("pool_ref") or item.get("kind") != "quota":
+        pool = item.get("pool_ref")
+        if row is None or item.get("kind") != "quota" or (not pool and quota_scope is None):
             continue
         payload: object = json.loads(row["payload_json"])
         facts = cast(dict[str, Any], payload) if isinstance(payload, dict) else {}
-        if not facts.get("account_scope"):
+        if not facts.get("account_scope") and pool is not None:
             continue
         peer = item["peer_id"]
         if peer not in scopes:
             scopes[peer] = (quota_scope or probe_quota_scope)(peer)
-        if (scope := scopes[peer]) and foreign_scope(facts, scope):
-            requests.append((item["observation_id"], peer, item["pool_ref"], scope))
+        if (scope := scopes[peer]) and (foreign_scope(facts, scope) or (pool is None and not facts.get("account_scope"))):
+            requests.append((item["observation_id"], peer, pool, scope))
     if not requests:
         return {}
     return {row["replaced"]: row for row in conn.execute(
@@ -539,9 +549,10 @@ def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], ev
         + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples "
         "FROM json_each(?) request JOIN observations o ON o.capture_seq=(SELECT s.capture_seq "
         "FROM observations s WHERE s.kind='quota' AND s.subject_ref=json_extract(request.value,'$[1]') "
-        "AND s.resource_pool_ref=json_extract(request.value,'$[2]') AND s.effective_at_us<=? "
+        "AND s.resource_pool_ref IS json_extract(request.value,'$[2]') AND s.effective_at_us<=? "
         "AND (CASE WHEN json_valid(s.payload_json) THEN COALESCE(json_extract(s.payload_json,'$.account_scope'),'') END) "
-        "IN ('',json_extract(request.value,'$[3]')) ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1)",
+        "IN (CASE WHEN s.resource_pool_ref IS NOT NULL THEN '' END,json_extract(request.value,'$[3]')) "
+        "ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1)",
         (json.dumps(requests), round(now * 1_000_000)),
     )}
 
@@ -551,6 +562,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                      ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Read the display-only quota evidence in the same transaction as the public snapshot."""
     human_observations: list[dict[str, Any]] = []
+    scoped_items: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
     quota_age: dict[str, list[dict[str, Any]]] = {}
     if not set(groups) & {"capacity", "peers"}:
         try:
@@ -581,7 +593,8 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                         "observed_at": observation.observed_at, "captured_at": observation.captured_at,
                         "effective_at_us": local["effective_at_us"], "age_seconds": freshness.age_seconds,
                         "ttl_seconds": freshness.ttl_seconds, "freshness_basis": freshness.basis,
-                        "skew_seconds": freshness.skew_seconds, "reason": observation.payload.get("reason"),
+                        "skew_seconds": freshness.skew_seconds,
+                        "reason": observation.payload.get("reason") or observation.payload.get("condition"),
                         "measurements": None, "projection": {}, "reset_in_seconds": None}
                 row = local_evidence.get(observation.observation_id)
             raw: dict[str, Any] = json.loads(row["payload_json"]) if row is not None else {}
@@ -606,4 +619,10 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
                             display["_prior_captured_at"] = row["prior_captured_at"]
                             display["_prior_capture_seq"] = row["prior_capture_seq"]
             human_observations.append(display)
+            if quota_scope is not None:
+                probe = (str(item["peer_id"]), _probe_source(raw, str(item.get("source") or "")),
+                         str(raw.get("account_scope") or ""))
+                scoped_items.append((probe, display))
+    if quota_scope is not None:
+        human_observations = _without_superseded_failures(scoped_items)
     return human_observations, quota_age

@@ -426,12 +426,13 @@ def test_statusline_scoped_parent_caps_reserve_past_ttl() -> None:
     assert "F ?* ~6m" in render_statusline(StatuslineData(pools=frame), unicode=False)
 
 
-def _review_history_frame(rows: list[dict[str, Any]], now: int, *, plan: bool = False) -> list[dict[str, Any]]:
+def _review_history_frame(rows: list[dict[str, Any]], now: int, *, plan: bool = False,
+                          account_error: bool = False) -> list[dict[str, Any]]:
     import sqlite3
     from contextlib import closing
     from datetime import datetime, timezone
 
-    from peerhub.extensions.monitor_quota import read_human_quota
+    from peerhub.extensions.monitor_quota import _read_accounts, read_human_quota
     from peerhub.extensions.observation import ObservationStore, _DDL
     from peerhub.extensions.observation_model import EvidenceState, FreshnessPolicy, Observation, evaluate
 
@@ -456,13 +457,27 @@ def _review_history_frame(rows: list[dict[str, Any]], now: int, *, plan: bool = 
         human, _ = read_human_quota(conn, ["capacity"], list(latest.values()), now, quota_scope=lambda _: _REVIEW_SCOPE)
         from peerhub.cli.monitor_view import frame_facts, prepare_payload
 
-        accounts = [{"peer_id": "cc", "plan": "max", "state": "MEASURED"}] if plan else []
+        accounts: list[dict[str, Any]] = []
+        if plan:
+            latest_auth = [(now - 20, EvidenceState.MEASURED, {"plan": "max", "plan_status": "reported"})]
+            if account_error:
+                latest_auth.append((now - 5, EvidenceState.ERROR, {"condition": "probe_failed", "reason": "timeout"}))
+            for at, state, auth in latest_auth:
+                stamp = datetime.fromtimestamp(at, timezone.utc).isoformat()
+                ObservationStore.append(conn, Observation(
+                    observation_id=f"auth-{at}", subject_ref="cc", kind="account", source="claude_auth_status",
+                    state=state, observed_at=stamp, captured_at=stamp, payload={**auth, "account_scope": _REVIEW_SCOPE}))
+            latest_row = conn.execute("SELECT * FROM observations WHERE kind='account' ORDER BY capture_seq DESC LIMIT 1").fetchall()
+            accounts = _read_accounts(conn, latest_row, now, quota_scope=lambda _: _REVIEW_SCOPE)
+            assert accounts[0]["plan"] == "max"
+            assert accounts[0]["probe_error"] == ("timeout" if account_error else None)
         return frame_facts(prepare_payload({"read_at": now, "_human_observations": human,
                                            "_human_quota_accounts": accounts}, view="plain", links=False,
                                           quota_scope=lambda _: _REVIEW_SCOPE)).pools
 
 
-def test_statusline_omission_survives_partial_capture_until_replaced() -> None:
+@pytest.mark.parametrize("account_error", [False, True])
+def test_statusline_omission_survives_partial_capture_until_replaced(account_error: bool) -> None:
     old = _review_reading("C-7D", .06, 100)
     complete = _review_reading("F-7D", .52, 800)
     partial = _review_reading("F-7D", .61, 900)
@@ -476,7 +491,8 @@ def test_statusline_omission_survives_partial_capture_until_replaced() -> None:
     replacement["last_measurements"]["capture_complete"] = False
 
     def child(*rows: dict[str, Any]) -> dict[str, Any]:
-        return next(row for row in _review_history_frame(list(rows), 1050, plan=True) if row["pool"] == "C-7D")
+        frame = _review_history_frame(list(rows), 1050, plan=True, account_error=account_error and len(rows) > 2)
+        return next(row for row in frame if row["pool"] == "C-7D")
 
     assert child(old)["health"]["left_pct"] == 6
     assert child(old, complete)["state"] == "n/a"

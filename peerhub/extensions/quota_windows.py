@@ -143,14 +143,16 @@ def _scoped_plan_omissions(observations: list[dict[str, Any]],
     for item in observations:
         peer, pool = str(item.get("peer_id")), item.get("pool_ref")
         capture = item.get("_omitting_capture")
-        if (peer not in plans or not pool or capture is None or item.get("state") != "STALE"
+        if (not pool or capture is None or item.get("state") != "STALE"
                 or item.get("stored_state") != "MEASURED"):
             continue
         at = finite_number(item.get("effective_at_us"))
         if at is None or (at, item.get("_capture_seq") or 0) >= capture:
             continue
+        plan = plans.get(peer)
+        reason = f"{NOT_REPORTED_REASON}; plan={plan}" if plan else NOT_REPORTED_REASON
         replacements[peer, str(pool)] = {**item, "state": "ABSENT", "stored_state": "ABSENT",
-            "reason": f"{NOT_REPORTED_REASON}; plan={plans[peer]}", "display_plan": plans[peer], "display_retired": True,
+            "reason": reason, "display_plan": plan, "display_retired": True,
             "effective_at_us": capture[0], "_capture_seq": capture[1], "age_seconds": None,
             "account_scope": _row_scope({"payload": item.get("last_measurements")}),
             "measurements": None, "last_measurements": None, "projection": {}, "resets_at": None, "reset_in_seconds": None}

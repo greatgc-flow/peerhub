@@ -128,6 +128,68 @@ def test_claude_launcher_expands_login_home_in_original_context(monkeypatch):
     assert Path(launcher.env["CLAUDE_CONFIG_DIR"]) == home / "other-login"
 
 
+def _assert_default_claude_home_scope(monkeypatch, home: Path) -> None:
+    import hashlib
+    from unittest.mock import Mock
+
+    from peerhub.core import peer_kinds
+    from peerhub.extensions import diag_quota, quota_capture, quota_probes
+
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(home))
+    for key in ("PEERHUB_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+        monkeypatch.delenv(key, raising=False)
+    expected = "account-v1:" + hashlib.sha256(b'["cc","synthetic-home"]').hexdigest()
+    store = Mock()
+    monkeypatch.setattr(quota_capture, "ObservationStore", lambda *_a, **_k: store)
+    monkeypatch.setattr(quota_capture, "_read_latest_facts_report", lambda _: None)
+
+    def poll(**kwargs):
+        launcher = kwargs["launcher"]
+        assert "CLAUDE_CONFIG_DIR" not in launcher.env
+        monkeypatch.setattr(launcher, "run", lambda *_: subprocess.CompletedProcess(
+            [], 0, "Current session: 50% used resets 12:00pm", ""))
+        monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+        return poll_claude_usage(**kwargs)
+
+    monkeypatch.setattr(quota_probes, "poll_claude_usage", poll)
+    quota_capture.refresh_quota(__file__, ["cc"], version_checker=lambda _: None, account_pollers={}, cc_pools=[])
+    observation = store.persist.call_args.args[0]
+    assert observation.state == EvidenceState.MEASURED
+    assert observation.payload["account_scope"] == expected
+    env = dict(os.environ)
+    root = peer_kinds.quota_config_path("cc", env, workspace=Path.cwd())
+    assert diag_quota.runtime_quota_scope("cc", config_root=root, env=env) == expected
+
+
+def test_claude_default_home_scope_ignores_resolved_junction_parent(monkeypatch):
+    from io import BytesIO
+
+    home = Path.cwd() / "fixture-home"
+    target = Path.cwd() / "fixture-other-parent" / "config"
+    files = {home / ".claude.json": b'{"oauthAccount":{"accountUuid":"synthetic-home"}}',
+             target.parent / ".claude.json": b'{"oauthAccount":{"accountUuid":"synthetic-target"}}'}
+    resolve, exists, open_file = Path.resolve, Path.exists, Path.open
+    monkeypatch.setattr(Path, "resolve", lambda path, *a, **k: target if path == home / ".claude" else resolve(path, *a, **k))
+    monkeypatch.setattr(Path, "exists", lambda path, *a, **k: path in files or exists(path, *a, **k))
+    monkeypatch.setattr(Path, "open", lambda path, *a, **k: BytesIO(files[path]) if path in files else open_file(path, *a, **k))
+    _assert_default_claude_home_scope(monkeypatch, home)
+
+
+def test_claude_default_home_scope_with_native_directory_link(tmp_path, monkeypatch):
+    from tests.communication.test_accounts_registry import link_dir
+
+    home = tmp_path / "home"
+    target = tmp_path / "other-parent" / "config"
+    home.mkdir()
+    target.mkdir(parents=True)
+    (home / ".claude.json").write_text('{"oauthAccount":{"accountUuid":"synthetic-home"}}', encoding="utf-8")
+    (target.parent / ".claude.json").write_text('{"oauthAccount":{"accountUuid":"synthetic-target"}}', encoding="utf-8")
+    link_dir(home / ".claude", target)
+    _assert_default_claude_home_scope(monkeypatch, home)
+
+
 def test_strict_probe_job_observes_empty_tree_before_close():
     from types import SimpleNamespace
 

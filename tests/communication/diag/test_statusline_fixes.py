@@ -406,7 +406,7 @@ assert not bad, bad
     assert proc.returncode == 0, proc.stderr.decode()
 
 
-def _draw_scoped_store_quota(glyphs: str, no_color: bool, failure: str = "") -> str:
+def _draw_scoped_store_quota(glyphs: str, no_color: bool, failure: str = "", next_outcome: str = "") -> str:
     code = _SUBPROCESS_PREAMBLE + """
 import sqlite3
 from datetime import datetime, timezone
@@ -437,18 +437,31 @@ for pool, reserve, age in [("C-7D", .06, 1200), ("C-5H", .72, 12)]:
         observation_id=pool, subject_ref="cc", resource_pool_ref=ref, kind="quota", source="synthetic",
         state=EvidenceState.MEASURED, observed_at=stamp, captured_at=stamp,
         payload={"remaining_fraction": reserve, "account_scope": scope, "resets_at": now + 1000,
+                 "evidence_ref": "probe:cc:usage",
                  "window_started_at": now - 1600}))
 if reason := sys.argv[3]:
-    stamp = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+    stamp = datetime.fromtimestamp(now - 5, timezone.utc).isoformat()
     observation.ObservationStore.append(conn, Observation(
         observation_id="failure", subject_ref="cc", kind="quota", source="quota_probe:cc",
         state=EvidenceState.ERROR, observed_at=stamp, captured_at=stamp,
         payload={"condition": "probe_failed", "reason": reason, "account_scope": scope}))
+if outcome := sys.argv[4]:
+    foreign = outcome.startswith("foreign")
+    next_scope = "account-v1:" + "b" * 64 if foreign else scope
+    success = outcome.endswith("success")
+    stamp = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+    facts = ({"remaining_fraction": .82, "resets_at": now + 1000, "window_started_at": now - 1600,
+              "evidence_ref": "probe:cc:usage"} if success else {"condition": "probe_failed"})
+    observation.ObservationStore.append(conn, Observation(
+        observation_id="next", subject_ref="cc", kind="quota",
+        resource_pool_ref="quota:cc:C-5H" if success else None, source="synthetic" if success else "quota_probe:cc",
+        state=EvidenceState.MEASURED if success else EvidenceState.ERROR, observed_at=stamp, captured_at=stamp,
+        payload={**facts, "account_scope": next_scope}))
 sqlite3.connect = lambda *args, **kwargs: conn
 raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--peerhub-entry",
                        "--glyphs", sys.argv[1], "--color", "always", "--max-lines", "1"]))
 """
-    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color), failure], input=b"{}",
+    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color), failure, next_outcome], input=b"{}",
                           capture_output=True, encoding=None, timeout=8)
     assert proc.returncode == 0 and not proc.stderr
     return proc.stdout.decode("utf-8")
@@ -479,6 +492,21 @@ def test_draw_peer_wide_failure_preserves_pool_age(load_delay: bool) -> None:
         assert quota.startswith("~12s  ") and "C5H 72%?*" not in quota
     else:
         assert not quota.startswith("~") and "C5H 72%?* ~12s" in quota
+
+
+@pytest.mark.parametrize("outcome", ["foreign-success", "foreign-failure", "local-success"])
+@pytest.mark.parametrize("load_delay", [False, True])
+def test_draw_other_login_cannot_supersede_local_peer_failure(outcome: str, load_delay: bool) -> None:
+    from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+
+    reason = QUOTA_PROBE_LOAD_DELAY if load_delay else "fixture_failure"
+    quota = _draw_scoped_store_quota("ascii", True, reason, outcome).splitlines()[1]
+    if outcome == "local-success":
+        assert quota.startswith("~1s  ") and "C5H 82%" in quota
+    elif load_delay:
+        assert quota.startswith("~12s  ") and "C5H 72%?*" not in quota
+    else:
+        assert "C5H 72%?* ~12s" in quota and not quota.startswith("~")
 
 
 def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,
