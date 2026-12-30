@@ -282,6 +282,7 @@ class ClaudeProbeLauncher:
                 self._cleanup()
 
     def run(self, args: list[str], timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
+        deadline = time.monotonic() + timeout
         if self._login_unresolved:
             raise OSError("Claude probe login path could not be resolved")
         command = self.command
@@ -289,12 +290,22 @@ class ClaudeProbeLauncher:
             raise FileNotFoundError("Claude launcher unavailable")
         argv = [*command, *args]
         with self._cwd() as cwd:
-            if not self.login_path_matches():
-                raise OSError("Claude probe login path changed")
             with self._lock:
-                self._lock.wait_for(lambda: not self._finishing or self._cleanup_unconfirmed)
+                ready = self._lock.wait_for(
+                    lambda: not self._finishing or self._cleanup_unconfirmed,
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
                 if self._cleanup_unconfirmed:
                     raise ProbeTreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
+                if not ready:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                if self._closed:
+                    raise OSError("Claude probe launcher is closed")
+                if not self.login_path_matches():
+                    raise OSError("Claude probe login path changed")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
                 try:
                     proc = common.spawn_probe(
                         cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
@@ -306,7 +317,7 @@ class ClaudeProbeLauncher:
                     raise
             try:
                 try:
-                    stdout, stderr = proc.communicate(timeout=timeout)
+                    stdout, stderr = proc.communicate(timeout=remaining)
                 finally:
                     # Defer new launches while confirming exit without holding the lock over a process wait.
                     with self._lock:

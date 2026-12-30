@@ -67,9 +67,10 @@ def test_claude_refresh_records_scope_from_the_frozen_login(monkeypatch):
     assert result["scopes"] == {"cc": expected}
 
 
-@pytest.mark.parametrize("retarget", ["before-launch", "after-launch"])
+@pytest.mark.parametrize("retarget", ["before-launch", "during-wait", "after-launch"])
 def test_claude_refresh_rejects_retargeted_default_login(monkeypatch, retarget):
     from contextlib import nullcontext
+    from threading import Condition
     from types import SimpleNamespace
 
     from peerhub.core import peer_kinds
@@ -95,6 +96,16 @@ def test_claude_refresh_rejects_retargeted_default_login(monkeypatch, retarget):
         monkeypatch.setattr(launcher, "_cwd", lambda: nullcontext("owned-fixture"))
         if retarget == "before-launch":
             target = new
+        if retarget == "during-wait":
+            class ExitConfirmation(Condition):
+                def wait(self, timeout=None):
+                    nonlocal target
+                    target = new
+                    launcher._finishing = 0
+                    return True
+
+            monkeypatch.setattr(launcher, "_lock", ExitConfirmation())
+            monkeypatch.setattr(launcher, "_finishing", 1)
         return launcher
 
     def spawn(*_a, env, **_k):
@@ -116,7 +127,7 @@ def test_claude_refresh_rejects_retargeted_default_login(monkeypatch, retarget):
     monkeypatch.setattr(quota_capture, "ObservationStore", lambda *_a, **_k: None)
     monkeypatch.setattr(quota_capture, "_commit_quota", commit)
     quota_capture.refresh_quota(__file__, ["cc"], version_checker=lambda _: None, account_pollers={})
-    assert launches == ([] if retarget == "before-launch" else [old])
+    assert launches == ([old] if retarget == "after-launch" else [])
 
 
 def test_claude_launcher_expands_login_home_in_original_context(monkeypatch):
@@ -251,6 +262,53 @@ def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monke
                      (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 9)]
 
 
+@pytest.mark.parametrize("retry", [False, True], ids=["initial-auth", "auth-retry"])
+def test_claude_auth_deadline_expires_during_companion_wait(monkeypatch, retry):
+    from contextlib import nullcontext
+    from threading import Condition
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    launcher = claude.ClaudeProbeLauncher(None)
+    monkeypatch.setattr(launcher, "_cwd", lambda: nullcontext("owned-fixture"))
+    now = 0.0
+    waits = []
+    launches = []
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+
+    class ExitConfirmation(Condition):
+        def wait(self, timeout=None):
+            nonlocal now
+            waits.append(timeout)
+            now = 10.0
+            launcher._finishing = 0
+            return True
+
+    monkeypatch.setattr(launcher, "_lock", ExitConfirmation())
+    monkeypatch.setattr(launcher, "_finishing", 0 if retry else 1)
+
+    def spawn(_cancellation, argv, **_options):
+        launches.append(argv[1:])
+        if "--setting-sources=" in argv:
+            return SimpleNamespace(communicate=lambda **_: ("", "unknown option --setting-sources"), returncode=2)
+        return SimpleNamespace(communicate=lambda **_: ('{"loggedIn":true}', ""), returncode=0)
+
+    def finish(_proc, _cancellation):
+        nonlocal now
+        if retry and len(launches) == 1:
+            now = 2.0
+            launcher._finishing += 1  # A companion is also confirming exit when auth reaches its retry.
+        return True
+
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", finish)
+    result = claude.poll_claude_account(launcher=launcher, deadline_sec=10)
+    assert launches == ([["--setting-sources=", "auth", "status"]] if retry else [])
+    assert waits == ([8.0] if retry else [10.0])
+    assert result.state == EvidenceState.ERROR
+    assert result.payload["reason"] == "timeout"
+
+
 def test_claude_refresh_reports_scratch_cleanup_failure_without_masking_commit(monkeypatch):
     from peerhub.extensions import quota_capture, quota_probes
 
@@ -327,6 +385,7 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
 @pytest.mark.parametrize("during_finish", [False, True], ids=["after-finish", "during-finish"])
 def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(monkeypatch, during_finish):
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
     from threading import Condition, Event
     from types import SimpleNamespace
 
@@ -342,11 +401,15 @@ def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(monke
             reached_launch_check.set()
             return super().wait(timeout)
 
-    def login_path_matches():
-        if not admitted.is_set():
-            admitted.set()
-            assert resume.wait(10), "companion launch was not resumed"
-        return True
+    original_cwd = launcher._cwd
+
+    @contextmanager
+    def cwd():
+        with original_cwd() as path:
+            if not admitted.is_set():
+                admitted.set()
+                assert resume.wait(10), "companion launch was not resumed"
+            yield path
 
     def spawn(_cancellation, argv, **_options):
         spawned.append(argv[-1])
@@ -361,7 +424,7 @@ def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(monke
         return False
 
     monkeypatch.setattr(launcher, "_lock", LaunchCondition())
-    monkeypatch.setattr(launcher, "login_path_matches", login_path_matches)
+    monkeypatch.setattr(launcher, "_cwd", cwd)
     monkeypatch.setattr(common, "spawn_probe", spawn)
     monkeypatch.setattr(common, "finish_probe", finish)
     try:
