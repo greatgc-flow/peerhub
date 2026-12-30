@@ -416,6 +416,20 @@ def test_platform_marker_inventory_is_exact_and_fails_closed(monkeypatch, tmp_pa
         ci_platform.verify_marker_inventory(inventory, repo=tmp_path)
 
 
+def test_platform_marker_inventory_ignores_pytest_addopts(monkeypatch, tmp_path):
+    inventory = tmp_path / "inventory.txt"
+    inventory.write_text("test_example\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\nmarkers = ["platform_sensitive: platform marker"]\n', encoding="utf-8",
+    )
+    (tmp_path / "test_example.py").write_text(
+        "import pytest\n\n@pytest.mark.platform_sensitive\ndef test_marked():\n    pass\n", encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+
+    assert ci_platform.verify_marker_inventory(inventory, repo=tmp_path) == 1
+
+
 def test_aggregate_ci_result_requires_expected_lanes_and_only_skips_for_full_matrix():
     shards = dict.fromkeys(("candidate-shard", "candidate-serial", "candidate-merge", "candidate-inventory"), "success")
     quick = {"compatibility-smoke": "success", "pytest-oracle-compat": "success"}

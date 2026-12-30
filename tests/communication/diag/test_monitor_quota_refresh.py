@@ -246,8 +246,12 @@ def test_newer_probe_failure_cannot_retain_a_relative_reading_past_its_reset(quo
 
 
 @pytest.mark.parametrize("scoped", [False, True])
-@pytest.mark.parametrize("captured", [False, True])
-def test_recovered_quota_absence_keeps_its_own_clocks(quota_age_connection, scoped, captured):
+@pytest.mark.parametrize(("captured", "observed_overflow"), [
+    pytest.param(False, False, id="observed"),
+    pytest.param(True, False, id="captured"),
+    pytest.param(True, True, id="observed-utc-overflow"),
+])
+def test_recovered_quota_absence_keeps_its_own_clocks(quota_age_connection, scoped, captured, observed_overflow):
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from peerhub.extensions.observation import ObservationStore
     from peerhub.extensions.observation_model import NOT_REPORTED_REASON, EvidenceState, Observation, epoch_to_iso
@@ -256,25 +260,31 @@ def test_recovered_quota_absence_keeps_its_own_clocks(quota_age_connection, scop
     pool = "quota:cc:C-7D"
     scope = "account-v1:" + "a" * 64
     facts = {"account_scope": scope} if scoped else {}
+    observed_at = "0001-01-01T00:00:00+01:00" if observed_overflow else epoch_to_iso(now - 67)
+    captured_at = epoch_to_iso(now - 60) if captured else None
     _store_quota(quota_age_connection, now, "cc", "C-7D", 0, None, {})
     for name, state, observed, recorded, detail in (
-        ("absence", EvidenceState.ABSENT, now - 67, now - 60 if captured else None,
+        ("absence", EvidenceState.ABSENT, observed_at, captured_at,
          {"reason": NOT_REPORTED_REASON}),
-        ("retry", EvidenceState.ERROR, now - 22, now - 10, {"condition": "fixture_failure"}),
+        ("retry", EvidenceState.ERROR, epoch_to_iso(now - 22), epoch_to_iso(now - 10),
+         {"condition": "fixture_failure"}),
     ):
         ObservationStore.append(quota_age_connection, Observation(
             observation_id=name, subject_ref="cc", resource_pool_ref=pool, kind="quota", source="fixture",
-            state=state, observed_at=epoch_to_iso(observed),
-            captured_at=epoch_to_iso(recorded) if recorded is not None else None, payload={**facts, **detail},
+            state=state, observed_at=observed, captured_at=recorded, payload={**facts, **detail},
         ))
 
     snapshot = render_monitor_frame(__file__, ["capacity"], human=True, read_at=now, sample_system=False,
                                     quota_scope=(lambda _: scope) if scoped else None)
     absence, = snapshot["_human_observations"]
     assert absence["state"] == "ABSENT"
-    assert absence["age_seconds"] == (60 if captured else 67)
+    age = 60 if captured else 67
+    assert absence["age_seconds"] == age
+    assert absence["observed_at"] == observed_at
+    assert absence["captured_at"] == captured_at
+    assert absence["effective_at_us"] == (now - age) * 1_000_000
     assert absence["freshness_basis"] == ("captured_at" if captured else "observed_at")
-    assert absence["skew_seconds"] == (-7 if captured else None)
+    assert absence["skew_seconds"] == (-7 if captured and not observed_overflow else None)
 
 
 @pytest.mark.parametrize("weekly_age, expected_age, expected_notice", [

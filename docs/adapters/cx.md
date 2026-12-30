@@ -254,12 +254,12 @@ probe fails, including when the CLI rejects the overrides, PeerHub withholds
 the grant and reports scratch unavailable; a `scratch_error` note records the
 error class when the probe could not start. The receipt names the reason
 (`scratch_unavailable` on the line, `test_scratch` in `--json`), and so does the
-notice given to the peer. In a writable lane, run tests that use `tmp_path` with
-`--basetemp` set to a disposable child of the lane's granted writable folder.
-Use the granted scratch directory outside the project when available and remove
-the pytest base folder afterward. On one Windows host, 259 of 260 `tmp_path`
-tests ran with this setup. PeerHub's own scratch guard blocked the remaining
-test because its temp folder was inside the project.
+notice given to the peer. In a writable lane with an eligible external
+`PEERHUB_TEST_SCRATCH` grant, the pytest fixtures select a per-run base directory
+under that grant, overriding any `--basetemp` option, and clean it up afterward.
+Without an eligible grant, run tests that use `tmp_path` with `--basetemp` set to
+a disposable child of the lane's granted writable folder. Remove that child
+after the run.
 
 Python 3.13 and later may create owner-only tempfile ACLs. A sandboxed child
 running as a different principal can still be denied access to `tmp_path`.

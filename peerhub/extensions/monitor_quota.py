@@ -513,17 +513,24 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
         return display
     if aged_disabled and not scoped_history:
         return display
+    skew_seconds: float | None = None
+    if captured_at is not None:
+        try:
+            skew_seconds = (instant_us(observed_at) - instant_us(captured_at)) / 1_000_000
+        except (OverflowError, ValueError):
+            # An imported observed clock can fall outside the UTC range while its capture clock still sets the age.
+            pass
     # The absence's own age, so a redraw ages a disabled bucket past its TTL exactly as a fresh read would.
     absence: dict[str, object] = {
         **display, "state": "STALE" if aged_disabled else "ABSENT", "stored_state": "ABSENT",
         "reason": reason, "measurements": None, "age_seconds": age, "last_measurements": None,
+        "observed_at": observed_at, "captured_at": captured_at, "effective_at_us": effective,
         "freshness_basis": "captured_at" if captured_at is not None else "observed_at",
-        "skew_seconds": (instant_us(observed_at) - instant_us(captured_at)) / 1_000_000 if captured_at is not None else None,
+        "skew_seconds": skew_seconds,
         "resets_at": None, "reset_in_seconds": None, "projection": {},
     }
     if scoped_history and history_row is not None:
-        absence.update(last_measurements=facts, effective_at_us=effective, _capture_seq=history_row["prior_capture_seq"],
-                       observed_at=observed_at, captured_at=captured_at)
+        absence.update(last_measurements=facts, _capture_seq=history_row["prior_capture_seq"])
     return absence
 
 

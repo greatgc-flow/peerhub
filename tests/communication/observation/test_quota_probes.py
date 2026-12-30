@@ -324,16 +324,23 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
     assert lease_released == []
 
 
-def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("during_finish", [False, True], ids=["after-finish", "during-finish"])
+def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(monkeypatch, during_finish):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
+    from threading import Condition, Event
     from types import SimpleNamespace
 
-    monkeypatch.setattr(claude, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
     launcher = claude.ClaudeProbeLauncher(None)
+    monkeypatch.setattr(launcher, "_directory", SimpleNamespace(name="owned-fixture", cleanup=lambda: None))
     admitted, resume = Event(), Event()
+    reached_launch_check = Event()
     spawned = []
+
+    class LaunchCondition(Condition):
+        def wait(self, timeout=None):
+            reached_launch_check.set()
+            return super().wait(timeout)
 
     def login_path_matches():
         if not admitted.is_set():
@@ -343,11 +350,20 @@ def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(tmp_p
 
     def spawn(_cancellation, argv, **_options):
         spawned.append(argv[-1])
-        return SimpleNamespace(communicate=lambda **_: ("", ""), returncode=0)
+        if argv[-1] == "--version":
+            reached_launch_check.set()
+        return SimpleNamespace(communicate=lambda **_: ("", ""), returncode=0, arg=argv[-1])
 
+    def finish(proc, _cancellation):
+        if during_finish and proc.arg == "/usage":
+            resume.set()
+            assert reached_launch_check.wait(10), "companion did not reach the spawn check during exit confirmation"
+        return False
+
+    monkeypatch.setattr(launcher, "_lock", LaunchCondition())
     monkeypatch.setattr(launcher, "login_path_matches", login_path_matches)
     monkeypatch.setattr(common, "spawn_probe", spawn)
-    monkeypatch.setattr(common, "finish_probe", lambda *_: False)
+    monkeypatch.setattr(common, "finish_probe", finish)
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
             companion = executor.submit(launcher.run_version, 1, None)

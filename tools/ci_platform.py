@@ -959,9 +959,11 @@ def verify_and_merge_shards(
 
 def verify_marker_inventory(inventory: Path, *, repo: Path | None = None) -> int:
     root = repo or Path.cwd()
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-c", "pyproject.toml", "--collect-only", "-q", "-m", "platform_sensitive", "-o", "addopts="],
-        cwd=root, check=False, capture_output=True, text=True, timeout=120,
+        cwd=root, env=env, check=False, capture_output=True, text=True, timeout=120,
     )
     if proc.returncode:
         raise ValueError(f"pytest collection failed: {proc.stderr.strip() or proc.stdout.strip()}")
