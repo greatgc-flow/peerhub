@@ -1,1 +1,1 @@
-- Deliver complete Codex replies after finished sub-agent activity and keep the activity in stream diagnostics. (#1460)
+- Treat Codex sub-agent activity like commands and withhold blank selected replies. (#1460)
