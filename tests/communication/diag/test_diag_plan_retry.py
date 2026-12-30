@@ -133,20 +133,41 @@ def test_pace_until_uses_the_pool_before_its_real_reset(monkeypatch, capsys, age
     _assert_wait(step, "ag:G-5H", until)
 
 
-def test_pace_until_does_not_forecast_a_reading_before_its_window(monkeypatch, capsys):
+@pytest.mark.parametrize("other_reporter", [False, True], ids=["single", "second-reporter"])
+def test_pace_until_waits_for_the_reset_of_a_used_late_start_window(monkeypatch, capsys, other_reporter):
     observed, start, until = (_at(clock) for clock in ("10:44:00", "10:46:00", "11:00:00"))
+    reset = start + SHORT
     profiles = {"ag.default": ["G-5H"]}
-    fresh = _five(.5, None, start=start, observed=until, age=0.0)
-    later = _data(monkeypatch, capsys, [fresh], profiles=profiles, read_at=until)
-    assert later["pools"][0]["action"] == "rest"
+    left = 0 if other_reporter else .5
+    items = [_five(left, None, start=start, observed=observed)]
+    if other_reporter:
+        items.append(_other_reporter(_five(.5, _at("13:00:00"), observed=observed)))
 
-    item = _five(.5, None, start=start, observed=observed)
-    plan = _data(monkeypatch, capsys, [item], *CEILING, "--pace-until", _iso(until), profiles=profiles)
+    plan = _data(monkeypatch, capsys, items, *CEILING, "--pace-until", _iso(until), profiles=profiles)
     assert plan["pick"] is None
-    assert plan["pools"][0]["left_pct"] == 50
+    assert plan["pools"][0]["left_pct"] == left * 100
     assert plan["pools"][0]["routing_pace_pt"] is None
-    step = plan["next"]
-    assert step["action"] == "unknown" and "not_before" not in step, step
+    _assert_wait(plan["next"], "ag:G-5H", reset, "resets ")
+
+    report = _report(*items)
+    for at, pickable in ((reset - 0.000001, False), (reset, True)):
+        replay = plan_report_after(report, at).sections["observations"].data["items"]
+        plan = _data(monkeypatch, capsys, replay, profiles=profiles)
+        assert (plan["pick"] is not None) == pickable
+        if pickable:
+            assert plan["pools"][0]["left_pct"] == 100
+
+
+def test_unused_late_start_window_is_pickable_now_and_in_replay(monkeypatch, capsys):
+    observed = NOW - AGE
+    item = _five(1., None, start=observed + 3, observed=observed)
+    profiles = {"ag.default": ["G-5H"]}
+    plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", profiles=profiles)
+    assert plan["pick"]["profile"] == "ag.default"
+    assert plan["pools"][0]["left_pct"] == 100
+    until = _at("11:00:00")
+    step = _next(monkeypatch, capsys, [item], "--max-pace-pp=-1", "--pace-until", _iso(until), profiles=profiles)
+    _assert_wait(step, "ag:G-5H", until)
 
 
 @pytest.mark.parametrize("expiry,clock", [
@@ -261,16 +282,24 @@ def test_summary_and_brief_json_carry_the_same_next(monkeypatch, capsys):
         assert len(out.encode()) <= limit and json.loads(out)["next"] == full
 
 
-def test_an_empty_window_with_a_late_start_only_shows_the_stored_reset(monkeypatch, capsys):
+def test_an_empty_window_with_a_late_start_retries_at_its_reset(monkeypatch, capsys):
     items = [_five(0, None, start=NOW - AGE + 60), _seven(.5, .5)]
     step = _next(monkeypatch, capsys, items)
-    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 4h57m (15:45Z)"}
+    _assert_wait(step, "ag:G-5H", _at("15:45:00"), "resets ")
 
 
-def test_a_late_start_window_is_not_forecast_from_either_reset(monkeypatch, capsys):
+def test_a_used_late_start_window_waits_past_its_siblings_reset(monkeypatch, capsys):
     items = [_five(), _seven(.95, start=NOW - AGE + 60)]
-    step = _next(monkeypatch, capsys, items, *CEILING)
-    assert step["action"] == "unknown" and "not_before" not in step, step
+    _assert_wait(_next(monkeypatch, capsys, items, *CEILING), "ag:G-7D", NOW - AGE + 60 + WEEK, "resets ")
+
+
+def test_fallback_reset_clock_rounds_up_without_a_window_start(monkeypatch, capsys):
+    item = _five(0, _at("15:45:30"))
+    del item["payload"]["window_started_at"]
+    profiles = {"ag.default": ["G-5H"]}
+    step = _next(monkeypatch, capsys, [item], profiles=profiles)
+    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 4h57m (15:46Z)"}
+    assert _run(monkeypatch, capsys, [item], profiles=profiles).splitlines()[-1].endswith(step["reason"])
 
 
 def test_the_pool_with_the_unknown_pace_is_named_under_a_ceiling(monkeypatch, capsys):

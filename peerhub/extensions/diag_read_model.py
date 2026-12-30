@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from peerhub.core.text import clean_text, strip_controls
 from peerhub.core.peer_kinds import ALIASES, peer_kind
@@ -119,6 +119,8 @@ def _better_reading(item: Obj, old: Obj) -> bool:
     """Which reading of one shared pool to show: a report that could not tell (UNKNOWN or ERROR, e.g. a partial probe) never
     displaces a known one (#498), two fresh measurements keep the stricter one (an alias reporter, #504), else the newer
     wins (a complete report that the window is ABSENT still displaces)."""
+    if item.get("_plan_reset_gate") != old.get("_plan_reset_gate"):
+        return item.get("_plan_reset_gate") is True
     known = item.get("state") not in INCONCLUSIVE_QUOTA_STATES
     old_known = old.get("state") not in INCONCLUSIVE_QUOTA_STATES
     if known != old_known:
@@ -872,8 +874,8 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
     return "eligible"
 
 
-def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float, PaceSince | None] | Literal["before_start"] | None:
-    """Accept a fresh measurement for replay only if it belongs to its window."""
+def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float | None, PaceSince | None, bool] | None:
+    """Return a fresh window and whether its usage can be replayed only at reset."""
     from peerhub.extensions.pool_health import pool_health
 
     if item.get("kind") != "quota":
@@ -885,12 +887,11 @@ def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float, PaceS
     if remaining is None or facts["stale"] or start is None:
         return None
     observed = observation_measured_at(item)
-    if observed is not None and observed < start:
-        return "before_start"
+    waits_for_reset = remaining != 1 and observed is not None and observed < start
     reset = quota_reset_at(item, payload, read_at)
-    if reset is None:
+    if reset is None and not waits_for_reset:
         return None
-    return remaining, start, reset, facts.get("pace_since")
+    return remaining, start, reset, facts.get("pace_since"), waits_for_reset
 
 
 def plan_reading_windows(report: DiagnosticReport) -> list[Obj]:
@@ -899,22 +900,24 @@ def plan_reading_windows(report: DiagnosticReport) -> list[Obj]:
     result: list[Obj] = []
     for item in own_scope_items(plan_observations(report)):
         window = _fresh_window(item, report.read_at)
-        if window is None or window == "before_start":
+        if window is None:
             continue
-        remaining, start, reset, baseline = window
+        remaining, start, reset, baseline, waits_for_reset = window
+        if reset is None:
+            continue
         result.append({"resource_pool_ref": strip_controls(item.get("resource_pool_ref") or "?"),
                        "remaining_fraction": remaining, "window_started_at": start, "resets_at": reset,
-                       "pace_since": baseline, "moves": baseline is not None or remaining != 1})
+                       "pace_since": baseline, "moves": not waits_for_reset and (baseline is not None or remaining != 1)})
     return result
 
 
 def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
-    """Replay fresh windows and treat measurements that predate their window as unknown."""
+    """Replay fresh windows, with inconsistent used readings gating their pool until reset."""
     if (window := _fresh_window(item, read_at)) is None:
         return item
-    if window == "before_start":
-        return {**item, "state": "UNKNOWN"}
-    remaining, start, reset, baseline = window
+    remaining, start, reset, baseline, waits_for_reset = window
+    if reset is None or (waits_for_reset and at < reset):
+        return {**item, "state": "UNKNOWN", "_plan_reset_gate": True}
     payload = dict(as_object(item.get("payload")))
     payload.pop("pace_since", None)
     if reset <= at:

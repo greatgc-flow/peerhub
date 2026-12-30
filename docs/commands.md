@@ -304,8 +304,9 @@ makes the real time later.
 `next.pool` names the pool waited for. The reason reads `resets ...` when that pool's
 reset is enough, and `not before ... if nothing more is used` otherwise. `diag` reads
 stored readings, so at that time run `peerhub observation refresh --peers PEER` and read
-the plan again. No retry time is predicted from aged, unknown or missing readings, or
-from a reading taken before its own window started. `not_before` is
+the plan again. No retry time is predicted from aged, unknown or missing readings.
+A reading that shows use before its window starts gates the account until reset,
+even across reporters. A full pool follows the usual PICK rules. `not_before` is
 about PeerHub's `PICK`; a caller's own limit can clear earlier. For example, a pace
 ceiling can clear in two hours while the forecast still calls for rest for 16 hours.
 

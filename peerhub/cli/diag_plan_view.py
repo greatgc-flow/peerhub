@@ -987,7 +987,9 @@ def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pic
     if not timed:
         return {"action": "unknown", "pool": None, "reason": empty_reason}
     soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
-    return {"action": "wait", "pool": soon["ref"], "reason": f"resets {_reset_text(read_at, soon['resets_in_s'])}"}
+    wait = soon["resets_in_s"]
+    _, clock = _not_before_times(read_at + wait, wait)
+    return {"action": "wait", "pool": soon["ref"], "reason": f"resets in {format_duration(wait)} ({clock})"}
 
 
 def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:

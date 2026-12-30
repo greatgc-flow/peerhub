@@ -14,7 +14,7 @@ from peerhub.extensions.monitor_read_model import render_monitor_frame
 from peerhub.extensions.observation_model import epoch_to_iso
 from peerhub.extensions.quota_projection import observation_projection
 from tests.communication.diag.test_diag_plan_339 import NOW
-from tests.communication.diag.test_diag_plan_retry import _window
+from tests.communication.diag.test_diag_plan_retry import _at, _data, _five, _iso, _window
 from tests.communication.diag.test_quota_views_one_truth import _cli, _patch, _plan, _row
 from tests.communication.observation.test_quota_refill import (
     AT, BASELINE, PACE, PEER, POOL, R, T, refill_store, reading, seed,
@@ -142,3 +142,17 @@ def test_pace_until_finds_the_crossing_of_the_shown_refill_pace(readers):
     assert plan["pick"] is None
     # The shown PACE reaches +2pp at 10% of the interval from the refill to reset.
     assert plan["next"]["not_before"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T + (R - T) // 10 + 60))
+
+
+def test_pace_until_waits_for_reset_of_a_refill_reading_before_its_window(monkeypatch, capsys):
+    observed, start, refill, until, reset = (
+        _at(clock) for clock in ("10:44:00", "10:46:00", "10:47:00", "14:00:00", "15:46:00")
+    )
+    item = _five(.5, reset, observed=observed)
+    assert item["payload"]["window_started_at"] == start
+    item["payload"]["pace_since"] = {"at": refill, "remaining_fraction": 1.0}
+    plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", "--pace-until", _iso(until),
+                 profiles={"ag.default": ["G-5H"]})
+    assert plan["pick"] is None
+    assert plan["pools"][0]["routing_pace_pt"] is None
+    assert plan["next"]["not_before"] == _iso(reset)
