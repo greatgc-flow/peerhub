@@ -13,6 +13,8 @@ from peerhub.cli.app import main
 from peerhub.cli.ask_capture_hint import incomplete_hint
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions.adapters import cli_runtime
+from peerhub.extensions.adapters.event_parser import parse_provider_events
+from peerhub.extensions.adapters.registry import CX_SPEC
 from tests.communication.helpers import drain_stdin
 from tests.communication.test_reply_past_cap import _item
 
@@ -74,6 +76,8 @@ class CaptureHarness:
         monkeypatch.setattr(cli_runtime, "BoundedProcess", CountedTurn)
         monkeypatch.setattr(self.target, "deliver", capture_terminal)
         monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *a, **kw: self.target)
+        # The detached reaper can still be reading the database at fixture teardown on Windows.
+        monkeypatch.setattr("peerhub.extensions.bridge_delivery.arm_ask_reaper", lambda *_: None)
         monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
 
     def deliver(self) -> dict:
@@ -130,6 +134,94 @@ def test_replay_after_capture(tmp_path, monkeypatch, capsysbinary):
         assert "reply_issue" not in result
         assert result["response_record_id"] == original["response_record_id"]
     assert harness.provider_starts == 1
+
+
+@pytest.mark.parametrize("item_type", ["command_execution", "sub_agent_activity"])
+@pytest.mark.parametrize(("case", "status", "complete", "response"), [
+    ("unphased-around", "delivered", True, "Draft\nOK"),
+    ("finals-around", "delivered", True, "Draft\nOK"),
+    ("late", "delivered", True, "OK"),
+    ("open", "delivered", True, "OK"),
+    ("after-turn-close", "uncertain", None, None),
+    ("two-turns", "delivered", False, None),
+    ("conflicting-thread", "uncertain", None, None),
+    ("blank-final", "delivered", True, " \t"),
+    ("tool-only", "delivered", True, ""),
+])
+def test_cx_tool_item_reply_parity(tmp_path, monkeypatch, capsysbinary, item_type, case, status, complete, response):
+    thread, turn, final, completed = cx_records(0, 0)
+    start = _line(_item("tool", item_type, "item.started", status="in_progress"))
+    end = _line(_item("tool", item_type, status="completed", exit_code=0))
+    draft = _line(_item("draft", "agent_message", text="Draft"))
+    answer = _line(_item("answer", "agent_message", text="OK"))
+    early_final = _line(_item("draft", "agent_message", text="Draft", phase="final_answer"))
+    blank = _line(_item("blank", "agent_message", text=" \t", phase="final_answer"))
+    events = {
+        "unphased-around": [draft, start, end, answer, completed],
+        "finals-around": [early_final, start, end, final, completed],
+        "late": [final, start, end, completed],
+        "open": [start, final, completed],
+        "after-turn-close": [final, completed, start, end],
+        "two-turns": [start, end, final, completed, turn, answer, completed],
+        "conflicting-thread": [start, end, final, _line({"type": "turn.completed", "thread_id": "other"})],
+        "blank-final": [start, end, answer, blank, completed],
+        "tool-only": [start, end, completed],
+    }[case]
+    harness = CaptureHarness(tmp_path, [thread, turn, *events], monkeypatch, capsysbinary)
+    output = harness.ask("r")
+    result = json.loads(output.stdout)
+    if item_type == "sub_agent_activity" and case in {"blank-final", "tool-only"}:
+        complete, response = False, None
+        assert result.get("reply_issue") == "unsupported_event"
+        assert result["unknown_event_types"] == ["item:sub_agent_activity"]
+    assert (result["status"], result.get("reply_complete"), result.get("response")) == (status, complete, response)
+    assert output.rc == (0 if complete else 1)
+
+
+@pytest.mark.parametrize(("case", "name", "complete", "tool_calls", "refusal_gap"), [
+    ("before", "item:sub_agent_activity", True, True, True),
+    ("unphased", "item:sub_agent_activity", True, True, True),
+    ("lifecycle", "item:sub_agent_activity", True, True, True),
+    ("unknown-event", "future.event", False, False, True),
+    ("unknown-phase", "phase:future", False, False, False),
+    ("unknown-text", "item:future_item", False, True, False),
+])
+def test_cx_sub_agent_activity_reply_proof(tmp_path, monkeypatch, capsysbinary, case, name, complete, tool_calls, refusal_gap):
+    thread, turn, final, completed = cx_records(0, 0)
+    activity = _line(_item("sub", "sub_agent_activity"))
+    start = _line(_item("sub", "sub_agent_activity", "item.started"))
+    middle = {
+        "before": [activity, final],
+        "unphased": [activity, _line(_item("final", "agent_message", text="OK"))],
+        "lifecycle": [start, _line(_item("sub", "sub_agent_activity", "item.updated")), activity, final],
+        "unknown-event": [_line({"type": "future.event"}), final],
+        "unknown-phase": [_line(_item("m", "agent_message", text="maybe part of the reply", phase="future")), final],
+        "unknown-text": [_line(_item("m", "future_item", text="maybe part of the reply")), final],
+    }[case]
+    records = [thread, turn, *middle, completed]
+    harness = CaptureHarness(tmp_path, records, monkeypatch, capsysbinary)
+    first, replay = harness.ask("r"), harness.ask("r")
+    original, repeated = json.loads(first.stdout), json.loads(replay.stdout)
+    assert original["status"] == "delivered" and repeated["status"] == "recovered_terminal"
+    for output, result in ((first, original), (replay, repeated)):
+        assert output.rc == (0 if complete else 1)
+        assert result["reply_complete"] is complete
+        assert result["unknown_event_types"] == [name]
+        assert result["response"] == ("OK" if complete else None)
+        if complete:
+            assert "reply_issue" not in result
+            assert original["response_record_id"]
+            assert result["response_record_id"] == original["response_record_id"]
+        else:
+            assert result["reply_issue"] == "unsupported_event"
+            assert result["next_action"] == "resume_report_only"
+    assert harness.provider_starts == 1
+    assert main(["--db", str(tmp_path / "core.db"), "monitor", "open", original["record_id"], "--json"]) == 0
+    assert json.loads(capsysbinary.readouterr().out)["unknown_event_types"] == [name]
+
+    parser = parse_provider_events(CX_SPEC, b"".join(records))
+    assert parser.has_tool_calls is tool_calls
+    assert parser.refusal_evidence_incomplete is refusal_gap
 
 
 @pytest.mark.parametrize(("prefix", "event", "issue", "names"), [

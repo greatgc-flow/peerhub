@@ -5,7 +5,12 @@
 - Executable: `codex.cmd` ([observed version](../../peerhub/config_data/model-defaults.toml))
 - Transport: process pipe; the UTF-8 prompt is written to standard input (`-`)
 - Output: JSON Lines events; completed `agent_message` items form canonical
-  text.
+  text. PeerHub records
+  `sub_agent_activity` in diagnostics and treats refusal evidence as incomplete.
+  With `sub_agent_activity`, PeerHub reports `unsupported_event` and names the
+  item type when the turn has no nonblank selected reply, withholds the reply
+  if the activity record exceeds the size cap, and cannot confirm a
+  sandbox-start failure for automatic retry.
 - Inline prompt limit: 1,000,000 UTF-8 bytes
 - Oversized evidence: rejected before spawn
 - Self-update: off on every launch PeerHub makes (ask, probes, catalog and quota reads) by `-c check_for_update_on_startup=false` placed before the subcommand (the exact top-level key appears in the installed Codex 0.173.0 Windows binary's `ConfigToml` field list). The override lives in argv (`CxSpec.launch_args`, R-cli-no-self-update). `peerhub update` checks the installed version and the owner runs the update by hand.

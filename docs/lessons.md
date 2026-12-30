@@ -269,10 +269,10 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
 
-- Updated: 0.47.22
+- Updated: unreleased
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
 - Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`.
-- Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
+- Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Codex `item:sub_agent_activity` does so only when the turn has no nonblank final reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
   When the original ask used --fresh, `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` is a replay without re-execution in the original scope. Match the original execution options. The replay shows only diagnostics for an incomplete reply, and withheld text stays hidden.
 - Issue: #1154
 
