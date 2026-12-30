@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -212,7 +213,8 @@ def _account_item(observation: Any, freshness: Any, last_good: tuple[Any, Any] |
     }
 
 
-def _read_accounts(conn: sqlite3.Connection, latest_rows: list[sqlite3.Row], now: float) -> list[dict[str, Any]]:
+def _read_accounts(conn: sqlite3.Connection, latest_rows: list[sqlite3.Row], now: float,
+                   quota_scope: Callable[[str], str | None] | None = None) -> list[dict[str, Any]]:
     """Account items, builtin peers first. For a peer whose latest probe failed, one extra query fetches its last MEASURED reading."""
     def parsed(row: sqlite3.Row) -> tuple[Any, Any]:
         try:
@@ -226,7 +228,9 @@ def _read_accounts(conn: sqlite3.Connection, latest_rows: list[sqlite3.Row], now
     latest: list[tuple[Any, Any]] = []
     scopes: dict[str, str | None] = {}
     for obs, view in map(parsed, latest_rows):
-        scope = scopes[obs.subject_ref] = probe_quota_scope(obs.subject_ref)
+        scope = scopes[obs.subject_ref] = (quota_scope or probe_quota_scope)(obs.subject_ref)
+        if quota_scope is not None and scope is None and obs.payload.get("account_scope"):
+            continue
         if foreign_scope(obs.payload, scope):  # another account's newest row: show this account's own, if any (#822)
             own = latest_scoped_row(conn, obs.subject_ref, "account", scope)
             if own is None:
@@ -339,7 +343,8 @@ class QuotaSnapshot:
 
 
 def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[str, Any],
-                      errors: dict[str, str], now: float) -> QuotaSnapshot:
+                      errors: dict[str, str], now: float, *,
+                      quota_scope: Callable[[str], str | None] | None = None) -> QuotaSnapshot:
     """Read quota and account evidence needed by the capacity and peers groups."""
     observations: list[dict[str, Any]] = []
     staged: list[tuple[tuple[str, str], dict[str, Any]]] = []  # (peer, probe source) with its row, in query order
@@ -439,7 +444,7 @@ def read_quota_groups(conn: sqlite3.Connection, groups: list[str], output: dict[
                 }))
             observations = [item for probe, item in staged if not _superseded(item, newest_success.get(probe, 0))]
             capacity_truncated, accounts_truncated = len(rows) > 100, len(account_rows) > ACCOUNT_ROW_CAP
-            accounts = _read_accounts(conn, account_rows[:ACCOUNT_ROW_CAP], now)
+            accounts = _read_accounts(conn, account_rows[:ACCOUNT_ROW_CAP], now, quota_scope)
             _fill_unknown_plans(observations, accounts)
             if "capacity" in groups:
                 early_restarts = latest_early_restarts(
@@ -492,7 +497,7 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
 
 
 def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], evidence: dict[str, sqlite3.Row],
-                   now: float) -> dict[str, sqlite3.Row]:
+                   now: float, quota_scope: Callable[[str], str | None] | None = None) -> dict[str, sqlite3.Row]:
     """Recover the reader's last quota reading when the newest rollup came from a different account."""
     from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
 
@@ -508,7 +513,7 @@ def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], ev
             continue
         peer = item["peer_id"]
         if peer not in scopes:
-            scopes[peer] = probe_quota_scope(peer)
+            scopes[peer] = (quota_scope or probe_quota_scope)(peer)
         if (scope := scopes[peer]) and foreign_scope(facts, scope):
             requests.append((item["observation_id"], peer, item["pool_ref"], scope))
     if not requests:
@@ -525,7 +530,8 @@ def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], ev
     )}
 
 
-def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: list[dict[str, Any]], now: float
+def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: list[dict[str, Any]], now: float, *,
+                     quota_scope: Callable[[str], str | None] | None = None,
                      ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """Read the display-only quota evidence in the same transaction as the public snapshot."""
     human_observations: list[dict[str, Any]] = []
@@ -541,7 +547,7 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
         ids = [item["observation_id"] for item in observations]
         evidence = quota_evidence_rows(conn, ids, now)
         by_id = {row["observation_id"]: row for row in evidence}
-        scoped = _local_rollups(conn, observations, by_id, now)
+        scoped = _local_rollups(conn, observations, by_id, now, quota_scope)
         local_evidence = ({row["observation_id"]: row for row in quota_evidence_rows(
             conn, [row["observation_id"] for row in scoped.values()], now)} if scoped else {})
         for original in observations:

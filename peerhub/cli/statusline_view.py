@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, cast
+from typing import Any
 
 from peerhub.cli.compact_units import format_compact
 from peerhub.cli.host_format import cpu_ram_fields, gpu_fields, gpu_readings, run_line
@@ -30,9 +30,10 @@ from peerhub.cli.monitor_leads_view import (
     paint_context_cell,
 )
 from peerhub.cli.monitor_system_view import running_counts
-from peerhub.cli.quota_format import BAR_CELLS
+from peerhub.cli.quota_format import BAR_CELLS, quota_bar
 from peerhub.cli.statusline_input import DEFAULT_COLUMNS, WIDTH_MARGIN, SessionInput
 from peerhub.core.quota_policy import format_pace
+from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
 from peerhub.core.scalars import finite_number, is_finite_number
 from peerhub.core.text import clean_text
 
@@ -103,14 +104,10 @@ def use_unicode(mode: str, *, stdout_encoding: str | None) -> bool:
 
 
 def pool_needs_attention(row: Mapping[str, Any]) -> bool:
-    """Return True when a non-stale pool is low, out, or on the rest pace band."""
-    raw_facts = row.get("health")
-    if not isinstance(raw_facts, Mapping):
+    """Whether the drawable reserve or fresh pace warrants a warning."""
+    if not isinstance(row.get("health"), Mapping):
         return False
-    facts = cast(Mapping[str, Any], raw_facts)
-    if facts.get("stale"):
-        return False
-    return bool(facts.get("reserve") in {"low", "out"} or facts.get("pace_band") == "rest")
+    return _pool_entry(dict(row), 0, "").marked
 
 
 def _safe_text(value: object, unicode: bool) -> str:
@@ -126,9 +123,48 @@ class _PoolEntry:
     row: dict[str, Any]
     depth: int
     name: str
-    age: str
+    seconds: float | None
+    left: float | None
+    stale: bool
     marked: bool
-    reset: bool
+    untimed: bool
+
+    @property
+    def shared(self) -> bool:
+        return self.left is not None and not self.stale and self.seconds is not None
+
+
+def _pool_entry(row: dict[str, Any], depth: int, name: str) -> _PoolEntry:
+    facts, reading = as_dict(row.get("health")), as_dict(row.get("reading"))
+    reserve_reading = as_dict(row.get("reserve_reading"))
+    if reserve_reading:
+        reading = reserve_reading
+    raw = as_dict(reading.get("payload"))
+    reset = finite_number(facts.get("reset_in_seconds"), overflow_is_missing=True)
+    if (facts.get("state") == "reset" or reading.get("_reset_passed") or (reset is not None and reset <= 0)
+            or reading.get("reason") in {"scope_mismatch", "legacy_scope"}):
+        return _PoolEntry(row, depth, name, None, None, False, False, False)
+    left = finite_number(facts.get("left_pct"), overflow_is_missing=True)
+    seconds = finite_number(row.get("age_seconds"), overflow_is_missing=True)
+    if reserve_reading:
+        parent_age = finite_number(reserve_reading.get("age_seconds"), overflow_is_missing=True)
+        seconds = max(seconds, parent_age) if seconds is not None and parent_age is not None else None
+    ttl = finite_number(reading.get("ttl_seconds"), overflow_is_missing=True)
+    stale = bool(facts.get("stale")) or (seconds is not None and ttl is not None and seconds >= ttl)
+    scope = raw.get("account_scope")
+    anchored_reset = finite_number(raw.get("resets_at")) is not None or (
+        isinstance(reading.get("observed_at"), str) and finite_number(raw.get("reset_in_seconds")) is not None)
+    window_known = (isinstance(scope, str) and scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX)
+                    and anchored_reset and reset is not None and reset > 0)
+    skew = finite_number(reading.get("skew_seconds"), overflow_is_missing=True)
+    future = seconds is not None and (seconds < 0 or (skew is not None and skew > seconds))
+    if seconds is None and reading.get("effective_at_us") is not None:
+        future = True  # Stored observations have a required clock. Missing evaluated age means it is ahead.
+    untimed = seconds is None and window_known and reading.get("observed_at") is None and not future
+    if future or left is None or not 0 <= left <= 100 or (stale and not window_known) or (seconds is None and not untimed):
+        return _PoolEntry(row, depth, name, seconds if stale and not future else None, None, stale and not future, False, False)
+    marked = not untimed and (facts.get("reserve") in {"low", "out"} or (not stale and facts.get("pace_band") == "rest"))
+    return _PoolEntry(row, depth, name, seconds, left, stale, marked, untimed)
 
 
 def _compact_left(left: float | None) -> str:
@@ -143,13 +179,12 @@ def _compact_left(left: float | None) -> str:
 
 
 def _render_pool_entry(
-    entry: _PoolEntry, *, shared_age: str, bar_cells: int, unicode: bool, color: bool,
+    entry: _PoolEntry, *, bar_cells: int, unicode: bool, color: bool,
 ) -> Cell:
     row = entry.row
     facts = row["health"]
-    stale = bool(facts["stale"])
-    left = None if entry.reset else finite_number(facts["left_pct"], overflow_is_missing=True)
-    pace = None if entry.reset else facts["pace_pt"]
+    stale, left = entry.stale, entry.left
+    pace = None if stale or entry.untimed or left is None else facts["pace_pt"]
     left_text = _compact_left(left)
     if is_finite_number(pace, overflow_is_missing=True):
         pace_text = format_pace(pace, precision=0)
@@ -158,16 +193,20 @@ def _render_pool_entry(
     else:
         pace_text = "?" if left is not None else ""
     mark = "!" if entry.marked else ""
-    bar = pool_bar(row, bar_cells, unicode, child=entry.depth > 0) if entry.marked and bar_cells else ""
-    age = "" if shared_age else entry.age
+    bar = ""
+    if entry.marked and bar_cells and left is not None:
+        bar = (quota_bar(left / 100, bar_cells, unicode, child=entry.depth > 0, fine=True)[1:-1] if stale
+               else pool_bar(row, bar_cells, unicode, child=entry.depth > 0))
+    age = "~?" if entry.untimed else (
+        f"~{compact_age(entry.seconds)}" if not entry.shared and entry.seconds is not None else "")
     value = left_text + pace_text + ("*" if stale else "")
     plain = " ".join(filter(None, (mark + entry.name, bar, value, age)))
     if not color:
         return plain, plain
+    mark_ink = paint_role(mark, "out" if facts["reserve"] == "out" or left == 0 else "warn") if mark else ""
     if stale:
-        return plain, paint_role(plain, "dim")
-
-    mark_ink = paint_role(mark, "out" if facts["reserve"] == "out" else "warn") if mark else ""
+        details = paint_role(" ".join(filter(None, (bar, value, age))), "dim")
+        return plain, f"{mark_ink}{entry.name} {details}"
     bar_ink = paint_pool_cell("BAR", bar, row) if bar else ""
     value_ink = paint_pool_cell("LEFT", left_text, row, highlight_left=True)
     if pace_text:
@@ -286,7 +325,9 @@ def _pack(groups: Sequence[Cell], budget: int, max_lines: int, separator: str) -
 
 def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
                unicode: bool, color: bool) -> list[str]:
-    ordered = ordered_pools(list(rows), pending=True)
+    # Unlike the monitor table, a compact quota line keeps elapsed-reset placeholders for every window.
+    visible = [{**row, "state": "reset"} if as_dict(row.get("reading")).get("_reset_passed") else row for row in rows]
+    ordered = ordered_pools(visible, pending=True)
     if not ordered:
         return []
     names = [_safe_text(name, unicode) for name in pool_display_names([row for row, _ in ordered])]
@@ -296,14 +337,9 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
     ]
     if len(set(compact)) == len(compact):
         names = compact
-    entries: list[_PoolEntry] = []
-    for (row, depth), name in zip(ordered, names, strict=True):
-        reset = row["health"]["state"] == "reset" or bool(row["reading"].get("_reset_passed"))
-        seconds = None if reset else finite_number(row.get("age_seconds"), overflow_is_missing=True)
-        age = f"~{compact_age(seconds)}" if seconds is not None else ""
-        entries.append(_PoolEntry(row, depth, name, age, pool_needs_attention(row), reset))
-    ages = {entry.age for entry in entries}
-    shared_age = next(iter(ages)) if len(ages) == 1 else ""
+    entries = [_pool_entry(row, depth, name) for (row, depth), name in zip(ordered, names, strict=True)]
+    oldest = max((entry.seconds for entry in entries if entry.shared and entry.seconds is not None), default=None)
+    shared_age = f"~{compact_age(oldest)}" if oldest is not None else ""
     age_cell = (shared_age, paint_role(shared_age, "dim") if shared_age and color else shared_age)
     groups = pool_family_ranges(ordered)
     state = _PoolState()
@@ -312,17 +348,18 @@ def _fit_pools(rows: Sequence[dict[str, Any]], budget: int, max_lines: int, *,
 
     def render_entries() -> list[Cell]:
         return [
-            _render_pool_entry(entry, shared_age=shared_age, bar_cells=state.bar_cells, unicode=unicode, color=color)
+            _render_pool_entry(entry, bar_cells=state.bar_cells, unicode=unicode, color=color)
             for entry in entries
         ]
 
     def pack(cells: Sequence[Cell], line_limit: int = max_lines) -> list[str] | None:
         dropped = set(removal[:state.dropped])
+        has_shared = any(entry.shared for index, entry in enumerate(entries) if index not in dropped)
         rendered: list[Cell] = []
         for start, stop in groups:
             fields = [cells[index] for index in range(start, stop) if index not in dropped]
             if fields:
-                if shared_age and not rendered:
+                if has_shared and not rendered:
                     fields.insert(0, age_cell)
                 rendered.append(_join(fields, state.separator))
         if state.dropped:

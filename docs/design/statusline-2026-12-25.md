@@ -200,6 +200,11 @@ times, links.
 Claude quota collection now runs `/usage` with empty settings sources from a temporary directory outside project
 discovery. Auth and version checks use the same isolation. Status-line draws and `diag --plan` read stored quota.
 
+The status line displays the oldest fresh quota age once and leaves each stale entry with its own age. A verified
+current window keeps its last-known low warning and reserve bar until reset, replacement, or invalidation. A draw
+that misses its collection deadline prints the fitted `peerhub: busy` cue. Runtime account selection governs
+the stored quota view. Passive recording and replay remain deferred pending a trusted session-to-account binding.
+
 ## Review
 
 Design: 78 and 86 (one major each round left to fix), then 92 with no major (reviewer: another model than the

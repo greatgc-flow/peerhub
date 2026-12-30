@@ -318,7 +318,7 @@ def test_stale_pool_shows_age_and_never_marked() -> None:
     stale = _pool("x", "K-30D", remaining=0.35, left_pct=35.0, pace_pt=None, reserve="ok", pace_band="rest", stale=True, age_seconds=3 * 86400)
     data = StatuslineData(pools=[stale])
     plain = render_statusline(data, budget=120, color=False, unicode=True)
-    assert plain == "peerhub\n~3d00h  K30D 35%?*"
+    assert plain == "peerhub\nK30D ?* ~3d00h"
     assert "!" not in plain
     colored = render_statusline(data, budget=120, color=True, unicode=True)
     assert "\x1b[" in colored and _strip(colored) == plain
@@ -369,6 +369,68 @@ def test_statusline_host_goldens(columns: int, expected: str) -> None:
 _WIDE_QUOTA_ROW = "~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45"
 
 
+def test_shared_oldest_age_at_80_columns() -> None:
+    rows = [
+        _pool("x", "X-7D", left_pct=83, pace_pt=12, age_seconds=60),
+        _pool("c", "C-7D", left_pct=6, pace_pt=17, reserve="low", age_seconds=51),
+        _pool("f", "F-7D", left_pct=3, pace_pt=20, reserve="low", age_seconds=58),
+        _pool("g", "G-7D", left_pct=16, pace_pt=65, pace_band="rest", age_seconds=54),
+        _pool("g", "G-5H", left_pct=80, pace_pt=-1, age_seconds=52),
+        _pool("p", "3P-7D", left_pct=0, pace_pt=45, reserve="out", state="out", age_seconds=59),
+    ]
+    data = StatuslineData(pools=rows)
+    expected = "~1m  X 83%+12  !C 6%+17  !F 3%+20  !G 16%+65  G5H 80%-1  !3P 0%+45"
+    assert render_statusline(data, budget=76, max_lines=1, unicode=False).splitlines()[1:] == [expected]
+    wrapped = render_statusline(data, budget=42, max_lines=2, unicode=False).splitlines()[1:]
+    assert len(wrapped) == 2 and " ".join(wrapped).count("~1m") == 1
+    rows[-1]["age_seconds"] = 180
+    rows[-1]["health"]["reserve"] = "ok"
+    trimmed = render_statusline(data, budget=32, max_lines=1, unicode=False).splitlines()[1]
+    assert trimmed.startswith("~3m ") and "3P" not in trimmed
+    assert render_statusline(data, budget=2, max_lines=1).splitlines()[1] == "+6"
+    old = _pool("c", "C-7D", left_pct=6, reserve="low", stale=True, age_seconds=900, pace_pt=-70)
+    old["reading"]["payload"] = {"account_scope": "account-v1:" + "b" * 64, "resets_at": 5000}
+    long_fresh = _pool("x", "wide-fixture-7D", age_seconds=60)
+    mixed = StatuslineData(pools=[old, long_fresh])
+    assert render_statusline(mixed, budget=80).splitlines()[1].startswith("~1m  !C ")
+    assert render_statusline(mixed, budget=16, max_lines=1).splitlines()[1] == "!C 6%?* ~15m +1"
+
+
+def test_old_warning_and_reset_boundaries() -> None:
+    row = _pool("c", "C-7D", remaining=.06, left_pct=6, reserve="low", age_seconds=29)
+    row["reading"].update(ttl_seconds=30, payload={"account_scope": "account-v1:" + "a" * 64,
+                                                    "window_started_at": 100, "resets_at": 260})
+
+    def render(age: int, reset: int, *, color: bool = False, budget: int = 76) -> str:
+        row["age_seconds"] = age
+        row["health"].update(reset_in_seconds=reset, stale=age >= 30)
+        return render_statusline(StatuslineData(pools=[row]), budget=budget, color=color, unicode=False).splitlines()[1]
+
+    assert render(29, 131).startswith("~29s  !C ")
+    stale = render(30, 130)
+    assert stale == "!C :....... 6%?* ~30s"
+    assert _strip(render(120, 40, color=True)) == "!C :....... 6%?* ~2m"
+    assert render(160, 0) == "C ?"
+    row["health"].update(left_pct=52, reserve="ok")
+    assert render(35, 125) == "C 52%?* ~35s"
+    row["reading"]["payload"].pop("resets_at")
+    assert render(120, 40) == "C ?* ~2m"
+    assert render(-1, 40) == "C ?"
+    row["reading"]["payload"]["resets_at"] = 260
+    row["age_seconds"] = None
+    assert render_statusline(StatuslineData(pools=[row])).splitlines()[1] == "C 52%? ~?"
+    row["reading"]["effective_at_us"] = 261_000_000
+    assert render_statusline(StatuslineData(pools=[row])).splitlines()[1] == "C ?"
+    row["reading"]["_reset_passed"] = True
+    assert render(120, 40) == "C ?"
+    row["reading"] = {}
+    row["reserve_reading"] = {"_reset_passed": True, "age_seconds": 55}
+    assert render(20, 40) == "C ?"
+    row.pop("reserve_reading")
+    row["reading"]["reason"] = "scope_mismatch"
+    assert render(30, 130) == "C ?"
+
+
 @pytest.mark.parametrize(("columns", "expected"), [
     (60, "~2m X 83%+12 !C 6%+17 !F 3%+20 !G 16%+65 !3P 0%+45 +1"),
     (80, "~2m  X 83%+12  !C 6%+17  !F 3%+20  !G 16%+65  G5H 80%-1  !3P 0%+45"),
@@ -404,21 +466,22 @@ def test_compact_warning_uses_five_cells_when_the_eight_cell_bar_cannot_fit() ->
     (None, None, "?"),
 ])
 def test_compact_quota_values(left: float | None, pace: float | None, expected: str) -> None:
-    data = StatuslineData(pools=[_pool("x", "X-7D", left_pct=left, pace_pt=pace, age_seconds=None)])
+    data = StatuslineData(pools=[_pool("x", "X-7D", left_pct=left, pace_pt=pace)])
     for unicode in (False, True):
-        assert render_statusline(data, unicode=unicode).splitlines()[1] == f"X {expected}"
+        prefix = "~1m  " if left is not None else ""
+        assert render_statusline(data, unicode=unicode).splitlines()[1] == f"{prefix}X {expected}"
 
 
 @pytest.mark.parametrize(("age", "reset", "expected"), [
-    (900, False, "C 6%?* ~15m"), (None, False, "C 6%?*"), (120, True, "C ?"),
+    (900, False, "C ?* ~15m"), (None, False, "C ?*"), (120, True, "C ?"),
 ])
 def test_mixed_missing_and_reset_ages(age: float | None, reset: bool, expected: str) -> None:
     data = StatuslineData(pools=[
         _pool("x", "X-7D", age_seconds=120),
         _pool("c", "C-7D", left_pct=6, pace_pt=None, age_seconds=age, stale=not reset, reset_passed=reset),
     ])
-    assert render_statusline(data).splitlines()[1] == f"X 50%+0 ~2m  {expected}"
-    assert render_statusline(data, budget=14, max_lines=1).splitlines()[1] == "X 50%+0 ~2m +1"
+    assert render_statusline(data).splitlines()[1] == f"~2m  X 50%+0  {expected}"
+    assert render_statusline(data, budget=14, max_lines=1).splitlines()[1] == "~2m X 50%+0 +1"
 
 
 def test_shortened_name_collision_keeps_monitor_names_at_every_width() -> None:

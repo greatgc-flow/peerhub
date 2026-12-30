@@ -1,7 +1,7 @@
 """Prepare monitor quota facts and render pools and accounts."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 
 from peerhub.core.text import clean_text
@@ -186,6 +186,8 @@ def compact_pool(row: PoolRow) -> dict[str, Any]:
             "needs_refresh": state != QUOTA_NA and (stale or age is None or state in {"?", "reset"}),
             "reason": clean_text(reading.get("reason") or ""), "display_plan": reading.get("display_plan"),
             "retired": source["retired"], "profiles": source["profiles"],
+            **({"reserve_reading": row.parent["reading"]}
+               if row.parent is not None and facts["limited_by"] and left != row.own_health["left_pct"] else {}),
             **({"depends_on": row.parent["pool"]} if row.parent is not None else {})}
 
 
@@ -247,7 +249,8 @@ def display_peer_quotas(payload: dict[str, Any], peers: list[dict[str, Any]],
                                         has_session=peer.get("session") is not None)} for peer in peers]
 
 
-def display_retired_windows(payload: dict[str, Any]) -> dict[str, Any]:
+def display_retired_windows(payload: dict[str, Any], *,
+                            quota_scope: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     """Mark omitted or expired quota windows on a copy of the monitor payload."""
     groups = as_dict(payload.get("groups"))
     cap = as_dict(groups.get("capacity"))
@@ -257,7 +260,7 @@ def display_retired_windows(payload: dict[str, Any]) -> dict[str, Any]:
                               payload.get("_human_observations", data.get("observations")))
     if "_human_observations" in payload and not age_only:
         original = observations
-        observations = _scoped_display_observations(original)
+        observations = _scoped_display_observations(original, quota_scope)
         if "capacity" in groups:
             original_ids = {id(item) for item in original}
             masked = {item["observation_id"]: item for item in observations if id(item) not in original_ids and item.get("observation_id")}
@@ -301,7 +304,8 @@ def display_retired_windows(payload: dict[str, Any]) -> dict[str, Any]:
     return display
 
 
-def _scoped_display_observations(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _scoped_display_observations(observations: list[dict[str, Any]],
+                                 quota_scope: Callable[[str], str | None] | None = None) -> list[dict[str, Any]]:
     scopes: dict[str, str | None] = {}
     rows: list[dict[str, Any]] = []
     for item in observations:
@@ -312,8 +316,9 @@ def _scoped_display_observations(observations: list[dict[str, Any]]) -> list[dic
             continue
         peer = str(item.get("peer_id") or "")
         if peer not in scopes:
-            scopes[peer] = probe_quota_scope(peer)
-        if not foreign_scope(capture, scopes[peer]):
+            scopes[peer] = (quota_scope or probe_quota_scope)(peer)
+        unresolved = quota_scope is not None and scopes[peer] is None
+        if not unresolved and not foreign_scope(capture, scopes[peer]):
             rows.append(item)
         elif item.get("pool_ref"):
             rows.append({**item, "state": "UNKNOWN", "stored_state": "UNKNOWN", "reason": "scope_mismatch",

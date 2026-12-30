@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from peerhub.cli.monitor_compact import (
@@ -28,9 +29,10 @@ from peerhub.core.scalars import finite_number
 from peerhub.extensions.monitor_view_model import build_monitor_view_model, persisted_refresh
 
 
-def project_monitor(payload: dict[str, Any]) -> dict[str, Any]:
+def project_monitor(payload: dict[str, Any], *,
+                    quota_scope: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     """Prepare quota once and attach the shared facts at the frame's current clock."""
-    display = display_retired_windows(payload)
+    display = display_retired_windows(payload, quota_scope=quota_scope)
     capacity = as_dict(as_dict(as_dict(display.get("groups")).get("capacity")).get("data"))
     observations = dict_items(display.get("_human_observations", capacity.get("observations")))
     display = with_retained_quota(display)
@@ -105,12 +107,13 @@ def render_frame(payload: dict[str, Any], *, view: str, color: bool, unicode: bo
                                          section_details=section_details, bounded=True))
 
 
-def prepare_payload(payload: dict[str, Any], *, view: str, links: bool) -> dict[str, Any]:
+def prepare_payload(payload: dict[str, Any], *, view: str, links: bool,
+                    quota_scope: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     """The payload as every human layout reads it."""
     enabled = view == "rich" and links and monitor_links_enabled(os.environ)
     guide_url = guide_link_url(os.environ) if enabled else None
     store = as_dict(payload.get("store_selection"))
-    return {**project_monitor(payload),
+    return {**project_monitor(payload, quota_scope=quota_scope),
             "_guide_url": guide_url,
             "_state_doc_url": guide_text_url({}) if enabled else None,
             "_db_url": file_link_url(store.get("path")) if enabled else None,

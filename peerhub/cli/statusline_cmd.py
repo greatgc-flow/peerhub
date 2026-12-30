@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO, cast
 
@@ -85,16 +86,23 @@ def _default_frame_reader(db_path: str, session_id: str | None) -> tuple[dict[st
     from peerhub.cli.monitor_layout import as_dict
     from peerhub.cli.monitor_view import frame_facts, prepare_payload
     from peerhub.extensions.caller import session_reader
+    from peerhub.extensions.diag_quota import runtime_quota_scope
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
+    environment = dict(os.environ)
+
+    @lru_cache(maxsize=None)
+    def scope_for(peer: str) -> str | None:
+        return runtime_quota_scope(peer, env=environment)
+
     payload = render_monitor_frame(db_path, ["capacity", "activity"], human=True, sample_system=False,
-                                   activity_reader=session_reader(session_id))
+                                   activity_reader=session_reader(session_id), quota_scope=scope_for)
     try:
         profiles, _, _ = store_profiles(db_path)
     except Exception:
         profiles = []
     payload["configured_profiles"] = profiles
-    prepared = prepare_payload(payload, view="plain", links=False)
+    prepared = prepare_payload(payload, view="plain", links=False, quota_scope=scope_for)
     facts = frame_facts(prepared)
     activity = as_dict(as_dict(facts.groups.get("activity")).get("data"))
     return activity, facts.pools
@@ -165,6 +173,19 @@ def _collect(
                              max_lines=args.max_lines, color=color, unicode=unicode)
 
 
+def _busy_cue(args: argparse.Namespace, env: Mapping[str, str] | None = None,
+             stdout_encoding: str | None = None) -> str:
+    from peerhub.cli.monitor_layout import fit_text
+    from peerhub.cli.statusline_input import resolve_budget
+    from peerhub.cli.statusline_view import use_unicode
+
+    budget = resolve_budget(env)
+    label = "peerhub: busy"
+    encoding = getattr(sys.stdout, "encoding", None) if stdout_encoding is None else stdout_encoding
+    return fit_text(label if budget >= len(label) else "busy", budget,
+                    use_unicode(args.glyphs, stdout_encoding=encoding))
+
+
 def _draw_with_status(
     args: argparse.Namespace,
     *,
@@ -176,7 +197,7 @@ def _draw_with_status(
     frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
 ) -> tuple[str, bool]:
     if time.monotonic() >= deadline_at:
-        return "peerhub", True
+        return _busy_cue(args, env, stdout_encoding), True
     result: list[str] = []
 
     def collect() -> None:
@@ -192,7 +213,7 @@ def _draw_with_status(
     worker = threading.Thread(target=collect, daemon=True)
     worker.start()
     worker.join(timeout=max(0.0, deadline_at - time.monotonic()))
-    return (result[0], False) if result else ("peerhub", True)
+    return (result[0], False) if result else (_busy_cue(args, env, stdout_encoding), True)
 
 
 def draw_statusline(
@@ -250,8 +271,9 @@ def run_statusline(args: argparse.Namespace) -> int:
     try:
         rendered, stalled = _draw_with_status(args, deadline_at=deadline_at - OUTPUT_RESERVE_SECONDS)
         output_start = time.monotonic()
-        if stalled or output_start >= deadline_at:
-            rendered, stalled = "peerhub", True
+        if not stalled and output_start >= deadline_at:
+            rendered, stalled = _busy_cue(args), True
+        if stalled:
             # A late wake-up can consume the reserve before output even starts.
             deadline_at = max(deadline_at, output_start + OUTPUT_RESERVE_SECONDS)
         written = threading.Event()

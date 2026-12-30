@@ -280,6 +280,7 @@ def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("state", [
     "closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render", "late-collection",
+    "stalled-stdin", "narrow", "tiny",
 ])
 def test_draw_deadline_and_stdout_failures_exit_zero(state: str) -> None:
     code = _SUBPROCESS_PREAMBLE + """
@@ -291,6 +292,8 @@ def stall(*args, **kwargs):
     time.sleep(30)
 if state == "closed":
     sys.stdout.close()
+elif state == "stalled-stdin":
+    sys.stdin = SimpleNamespace(isatty=lambda: False, read=stall)
 elif state in ("stalled", "stalled-reconfigure"):
     class Output:
         encoding = "utf-8"
@@ -303,6 +306,7 @@ elif state == "stalled-render":
     statusline_view.render_statusline = stall
 else:
     statusline_cmd._default_frame_reader = stall
+os.environ["COLUMNS"] = {"narrow": "8", "tiny": "6"}.get(state, "80")
 if state == "late-collection":
     draw = statusline_cmd._draw_with_status
     def start_late(*args, **kwargs):
@@ -316,7 +320,8 @@ raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unic
     proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b'{"model":{"id":"Example"}}',
                           capture_output=True, timeout=8)
     assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
-    expected = b"peerhub" if state in ("stalled-store", "stalled-render", "late-collection") else b""
+    expected = {"narrow": b"busy", "tiny": "b…".encode(), "closed": b"", "stalled": b"",
+                "stalled-reconfigure": b""}.get(state, b"peerhub: busy")
     assert proc.stdout.strip() == expected
     assert time.monotonic() - started < 5
 
@@ -362,10 +367,11 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     reads: list[list[str]] = []
 
     def read_at(db: str, groups: list[str], *, human: bool, sample_system: bool,
-                activity_reader: Any = None) -> dict[str, Any]:
+                activity_reader: Any = None, quota_scope: Any = None) -> dict[str, Any]:
         reads.append(groups)
         assert human and not sample_system
-        return read(db, groups, read_at=now, human=human, sample_system=sample_system, activity_reader=activity_reader)
+        return read(db, groups, read_at=now, human=human, sample_system=sample_system,
+                    activity_reader=activity_reader, quota_scope=quota_scope)
 
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read_at)
     monkeypatch.setattr(monitor_system, "host_readings", lambda: {})
@@ -387,17 +393,18 @@ def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path
     line = ANSI_ESCAPE.sub("", output).splitlines()[1]
     assert set(names) == {"F-5H", "F-7D", "Q-7D", "T-7D"}
     labels = [name.removesuffix("-7D").replace("-", "") for name in names]
-    entries = line.split("  ")
+    prefix, *entries = line.split("  ")
+    assert prefix == "~2s"
     assert [entry.split()[0].removeprefix("!") for entry in entries] == labels
     for entry, row in zip(entries, ordered, strict=True):
         health = row["health"]
         pace = health["pace_pt"]
         value = f"{int(health['left_pct'] + 0.5)}%" + ("?" if pace is None else format_pace(pace, precision=0))
         if health["stale"]:
-            assert entry == f"T {value}* ~{compact_age(row['age_seconds'])}"
-            assert paint_role(entry, "dim") in output
+            assert entry == f"T ?* ~{compact_age(row['age_seconds'])}"
+            assert paint_role(f"?* ~{compact_age(row['age_seconds'])}", "dim") in output
         else:
-            assert entry.endswith(f" {value} ~{compact_age(row['age_seconds'])}")
+            assert entry.endswith(f" {value}")
     now += 31
     after = ANSI_ESCAPE.sub("", draw()).splitlines()[1]
     reset = next(cell for cell in after.split("  ") if cell.startswith("F5H "))

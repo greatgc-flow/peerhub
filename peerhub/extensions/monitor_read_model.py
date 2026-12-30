@@ -458,6 +458,7 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                          observation_db: str | None = None, load: Mapping[str, object] | None = None,
                          decision_evidence: bool = False,
                          activity_reader: Mapping[str, object] | None = None,
+                         quota_scope: Callable[[str], str | None] | None = None,
                          ) -> dict[str, Any]:
     """Read grouped monitor facts using query-only SQLite transactions.
 
@@ -530,7 +531,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
                                                   now=now, receipt_deliveries=receipt_deliveries, active=active,
                                                   page=session_page, session_before=before)
         _read_scope_groups(conn, groups, output, errors, start_day, end_day)
-        quota = monitor_quota.read_quota_groups(quota_conn, groups, output, errors, now)
+        quota_options = {"quota_scope": quota_scope} if quota_scope is not None else {}
+        quota = monitor_quota.read_quota_groups(quota_conn, groups, output, errors, now, **quota_options)
         mapped_pools = (_assemble_peers(conn, db_path, workspace, peers, peer_sample_truncated, peers_total,
                                       sessions, truncated, quota, output, errors, now, quota_conn) if "peers" in groups else {})
         context_activity = activity_data
@@ -588,7 +590,8 @@ def render_monitor_frame(db_path: str, groups: list[str], *, read_at: float | No
         decision_errors: dict[str, str] = {}
         if human or decision_evidence and set(groups) & {"capacity", "peers"}:
             try:
-                human_observations, quota_age = monitor_quota.read_human_quota(quota_conn, groups, quota.observations, now)
+                human_observations, quota_age = monitor_quota.read_human_quota(
+                    quota_conn, groups, quota.observations, now, **quota_options)
             except sqlite3.Error as exc:
                 (errors if human else decision_errors)["capacity"] = type(exc).__name__
         scope = None
