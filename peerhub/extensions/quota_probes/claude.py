@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
-from threading import Lock
+from threading import Condition
 from typing import Any, Callable, Optional, Sequence, TypedDict
 
 from peerhub.core.peer_kinds import quota_account_scope, quota_config_path
@@ -210,8 +210,9 @@ class ClaudeProbeLauncher:
         if root and self._login_path is not None:
             self.env["CLAUDE_CONFIG_DIR"] = str(self._login_path)
         self._directory: TemporaryDirectory[str] | None = None
-        self._lock = Lock()
+        self._lock = Condition()
         self._active = 0
+        self._finishing = 0
         self._closed = False
         self._cleanup_unconfirmed = False
         self._cleanup_failed = False
@@ -281,6 +282,7 @@ class ClaudeProbeLauncher:
                 self._cleanup()
 
     def run(self, args: list[str], timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
+        deadline = time.monotonic() + timeout
         if self._login_unresolved:
             raise OSError("Claude probe login path could not be resolved")
         command = self.command
@@ -288,29 +290,47 @@ class ClaudeProbeLauncher:
             raise FileNotFoundError("Claude launcher unavailable")
         argv = [*command, *args]
         with self._cwd() as cwd:
-            if not self.login_path_matches():
-                raise OSError("Claude probe login path changed")
-            try:
-                proc = common.spawn_probe(
-                    cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, errors="replace", start_new_session=sys.platform != "win32",
+            with self._lock:
+                ready = self._lock.wait_for(
+                    lambda: not self._finishing or self._cleanup_unconfirmed,
+                    timeout=max(0.0, deadline - time.monotonic()),
                 )
-            except ProbeTreeExitUnconfirmed:
-                with self._lock:
+                if self._cleanup_unconfirmed:
+                    raise ProbeTreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
+                if not ready:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                if self._closed:
+                    raise OSError("Claude probe launcher is closed")
+                if not self.login_path_matches():
+                    raise OSError("Claude probe login path changed")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                try:
+                    proc = common.spawn_probe(
+                        cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, errors="replace", start_new_session=sys.platform != "win32",
+                    )
+                except ProbeTreeExitUnconfirmed:
                     self._cleanup_unconfirmed = True
-                raise
+                    raise
             try:
                 try:
-                    stdout, stderr = proc.communicate(timeout=timeout)
+                    stdout, stderr = proc.communicate(timeout=remaining)
                 finally:
+                    # Defer new launches while confirming exit without holding the lock over a process wait.
+                    with self._lock:
+                        self._finishing += 1
                     exited: bool | None = False
                     try:
                         exited = common.finish_probe(proc, cancellation)
                     finally:
-                        if exited is False:
-                            with self._lock:
+                        with self._lock:
+                            if exited is False:
                                 self._cleanup_unconfirmed = True
+                            self._finishing -= 1
+                            self._lock.notify_all()
                     if exited is False:
                         raise ProbeTreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
                 if not self.login_path_matches():

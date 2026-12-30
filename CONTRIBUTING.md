@@ -66,7 +66,8 @@ unstaged and untracked paths against the local base. For ordinary prose it check
 relative links. Check changed prose claims against source or recorded evidence
 and get one fresh reader.
 
-Both routes check tracked text for LF first. The normal route checks recovery
+Both routes check tracked text for LF first and verify the platform-sensitive
+marker inventory using the same command as CI. The normal route checks recovery
 and extension registrations, architecture and
 the provider-branch ratchet. It regenerates CLI help and explain snapshots, the
 command inventory, guidance and lessons references and model profile views.

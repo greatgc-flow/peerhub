@@ -31,6 +31,7 @@ from peerhub.extensions.observation_model import (
     account_text as _account_text,
     changed_account_plan,
     evaluate as evaluate_observation,
+    instant_us,
     row_to_observation,
     valid_epoch_seconds,
 )
@@ -486,13 +487,16 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
     if scoped_history:
         if history_row is None or history_row["prior_state"] != "ABSENT":
             return display
-        raw, captured = history_row["prior_payload"], history_row["prior_at_us"]
+        raw, effective = history_row["prior_payload"], history_row["prior_at_us"]
+        observed_at, captured_at = history_row["prior_observed_at"], history_row["prior_captured_at"]
     else:
-        row = conn.execute("SELECT o.state, o.payload_json, o.effective_at_us FROM observations o WHERE " + CONCLUSIVE_QUOTA_WHERE,
+        row = conn.execute("SELECT o.state, o.payload_json, o.effective_at_us, o.observed_at, o.captured_at "
+                           "FROM observations o WHERE " + CONCLUSIVE_QUOTA_WHERE,
                            (display["peer_id"], display["pool_ref"])).fetchone()
         if row is None or row["state"] != "ABSENT":
             return display
-        raw, captured = row["payload_json"], row["effective_at_us"]
+        raw, effective = row["payload_json"], row["effective_at_us"]
+        observed_at, captured_at = row["observed_at"], row["captured_at"]
     try:
         payload: object = json.loads(raw)
     except ValueError:
@@ -502,22 +506,31 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
     if capture.get("account_scope") != facts.get("account_scope"):
         return display
     reason = facts.get("reason")
-    age = max(0.0, now - int(captured) / 1_000_000)
+    age = max(0.0, now - int(effective) / 1_000_000)
     aged_disabled = (isinstance(reason, str) and reason.startswith(DISABLED_REASON)
                      and age >= FreshnessPolicy().ttl_for("quota"))
     if not isinstance(reason, str) or not reason.startswith((NOT_REPORTED_REASON, DISABLED_REASON)):
         return display
     if aged_disabled and not scoped_history:
         return display
+    skew_seconds: float | None = None
+    if captured_at is not None:
+        try:
+            skew_seconds = (instant_us(observed_at) - instant_us(captured_at)) / 1_000_000
+        except (OverflowError, ValueError):
+            # An imported observed clock can fall outside the UTC range while its capture clock still sets the age.
+            pass
     # The absence's own age, so a redraw ages a disabled bucket past its TTL exactly as a fresh read would.
     absence: dict[str, object] = {
         **display, "state": "STALE" if aged_disabled else "ABSENT", "stored_state": "ABSENT",
         "reason": reason, "measurements": None, "age_seconds": age, "last_measurements": None,
+        "observed_at": observed_at, "captured_at": captured_at, "effective_at_us": effective,
+        "freshness_basis": "captured_at" if captured_at is not None else "observed_at",
+        "skew_seconds": skew_seconds,
         "resets_at": None, "reset_in_seconds": None, "projection": {},
     }
     if scoped_history and history_row is not None:
-        absence.update(last_measurements=facts, effective_at_us=captured, _capture_seq=history_row["prior_capture_seq"],
-                       observed_at=history_row["prior_observed_at"], captured_at=history_row["prior_captured_at"])
+        absence.update(last_measurements=facts, _capture_seq=history_row["prior_capture_seq"])
     return absence
 
 
