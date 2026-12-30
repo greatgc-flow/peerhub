@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from math import floor
+from math import ceil, floor
 import time
 from typing import Any, Literal, TypedDict, cast
 
@@ -45,6 +45,12 @@ def _peer_rank(peer: str) -> int:
 
 def _utc(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _not_before_times(at: float, wait: float) -> tuple[str, str]:
+    exact = datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z")
+    minute = datetime.fromtimestamp(ceil(at / 60) * 60, timezone.utc)
+    return exact, minute.strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")
 
 
 def _reset_text(read_at: float, seconds: float | None) -> str:
@@ -436,6 +442,7 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
 def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
+    reset_at = None if reset is None else read_at + reset
     countdown = None if reset is None or reset <= 0 else int(reset)
     usable_reset = finite_number(cast(dict[str, Any], plan["health"]).get("effective_reset_in_seconds"))
     forecast = plan.get("forecast")
@@ -443,7 +450,7 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": row["pace_pt"],
             **({"pace_since": plan["pace_since"]} if "pace_since" in plan else {}),
-            "resets_at": None if reset is None else _utc(read_at + reset),
+            "resets_at": None if reset_at is None else _utc(reset_at), "_reset_at": reset_at,
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
             # Shown only: `next` and the refresh choice read the window's own `left_pct` and `resets_*` above.
             "effective_left_pct": plan.get("effective_left_pct"), "own_left_pct": plan.get("own_left_pct"),
@@ -581,6 +588,9 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     not_before = (_not_before(data, later, windows(), pools, deferred_kinds=deferred_kinds, include_top=include_top,
                               ceiling=ceiling)
                   if later is not None and reset_profiles else None)  # empty when something is pickable
+    next_step = _plan_next(pools, reset_profiles, pick, read_at, empty_reason, not_before)
+    for pool in pools:
+        del pool["_reset_at"]
     return {
         "read_at": read_at,
         "host": _host(frame, version),
@@ -603,7 +613,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
-        "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason, not_before),
+        "next": next_step,
         "candidates": candidates,
         "pick_candidate": best,
         "usable": [entry["profile"] for entry in candidates],
@@ -928,12 +938,12 @@ def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str
     pending = {ref for ref in blockers if not has_reset(ref)}
     named = min(instant_refs & blockers or pending or blockers or {winner["pool"]})
     wait = at - read_at
+    exact, clock = _not_before_times(at, wait)
     if _row_reset(raw[named][0], read_at) == at and all(map(has_reset, blockers - {named})):
-        reason = f"resets {_reset_text(read_at, wait)}"
+        reason = f"resets in {format_duration(wait)} ({clock})"
     else:
-        clock = datetime.fromtimestamp(at, timezone.utc).strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")
         reason = f"not before {clock} (in {format_duration(wait)}) if nothing more is used"
-    return {"action": "wait", "pool": named, "reason": reason, "not_before": _utc(at)}
+    return {"action": "wait", "pool": named, "reason": reason, "not_before": exact}
 
 
 def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -951,7 +961,7 @@ def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dic
              and by_ref[ref]["group"] in {"blocked", "rest"}]
     if len(timed) != len(blockers):
         return None
-    return min(timed, key=lambda pool: (-pool["resets_in_s"], pool["ref"]), default=None)
+    return min(timed, key=lambda pool: (-pool["_reset_at"], pool["ref"]), default=None)
 
 
 _AGED_REASON = "all pool readings aged"
@@ -980,8 +990,10 @@ def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pic
         return not_before
     if not timed:
         return {"action": "unknown", "pool": None, "reason": empty_reason}
-    soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
-    return {"action": "wait", "pool": soon["ref"], "reason": f"resets {_reset_text(read_at, soon['resets_in_s'])}"}
+    soon = min(timed, key=lambda pool: (pool["_reset_at"], pool["ref"]))
+    wait = soon["_reset_at"] - read_at
+    _, clock = _not_before_times(soon["_reset_at"], wait)
+    return {"action": "wait", "pool": soon["ref"], "reason": f"resets in {format_duration(wait)} ({clock})"}
 
 
 def _usable_line(decision: Mapping[str, Any], pools: list[dict[str, Any]]) -> str:

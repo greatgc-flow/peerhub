@@ -298,13 +298,15 @@ is active. A seat at the ceiling remains eligible under the usual rules.
 
 When `diag --plan` can pick nothing, `next` can say when to try again. `next.not_before`
 is the earliest time PeerHub's `PICK` rules would choose a profile if a fresh reading
-then shows the same use. It is not a promise: more use makes the real time later.
+then shows the same use. It is an ISO 8601 UTC timestamp with fractional seconds when
+needed. The text rounds the clock time up to the next minute when needed. More use
+makes the real time later.
 `next.pool` names the pool waited for. The reason reads `resets ...` when that pool's
 reset is enough, and `not before ... if nothing more is used` otherwise. `diag` reads
 stored readings, so at that time run `peerhub observation refresh --peers PEER` and read
-the plan again. No time is given from aged, unknown or missing readings. `not_before` is
-about PeerHub's `PICK`; a caller's own limit can clear earlier. For example, a pace
-ceiling can clear in two hours while the forecast still calls for rest for 16 hours.
+the plan again. No retry time is predicted from aged, unknown or missing readings.
+`not_before` follows PeerHub's `PICK` rules. A caller's pace ceiling can clear in
+two hours while the forecast still calls for rest for 16 hours.
 
 There is no wait command. A script that waits for quota runs this loop, here for
 Codex with a ceiling of 15:
