@@ -8,6 +8,13 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.28] - 2026-12-30
+
+- Isolate Claude Code quota refresh from project start hooks while preserving the selected login.
+- Windows live verification covered the default Claude launcher. Native POSIX and other live launcher variants were not run for this release.
+- Show the oldest fresh quota age once, keep verified stale low warnings until reset, replacement or invalidation, and show a busy cue when a status-line draw times out.
+- Keep retired quota windows hidden through partial refreshes, preserve confirmed absences across aliases, and show each stale quota reading with its original age.
+
 ## [0.47.27] - 2026-12-29
 
 - Read a Claude usage reset date that carries a year (`resets Jan 5, 2027, 10pm`), so the cc quota pools are measured again after a weekly reset whose next reset lies in the next year instead of failing with `claude_usage_unparseable`. (#1453)
