@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -180,25 +180,31 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
     _check_cancelled(cancellation)
     peer = ALIASES.get(kind, kind)
     try:
-        cmd = launcher.command if launcher is not None else real_command(peer, resolve_sys_dir(sys_dir))
-        if not cmd:
-            return None
-        launch = [*cmd, *launch_args(peer), "--version"]
-        env = launcher.env if launcher is not None else launch_env(peer)
+        with ExitStack() as cleanup:
+            if launcher is None and peer == "cc":
+                from peerhub.extensions.quota_probes import ClaudeProbeLauncher
 
-        def probe() -> CliVersion:
-            _check_cancelled(cancellation)
-            try:
-                proc = (launcher.run(["--version"], timeout, cancellation) if launcher is not None
-                        else run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env))
-            except (subprocess.TimeoutExpired, TimeoutError):
-                return CliVersion(failure="timed_out", timeout_s=timeout)
-            if proc.returncode != 0:
-                return CliVersion(failure=f"exit {proc.returncode}")
-            return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), None))
+                launcher = cleanup.enter_context(closing(ClaudeProbeLauncher(sys_dir)))
+            cmd = launcher.command if launcher is not None else real_command(peer, resolve_sys_dir(sys_dir))
+            if not cmd:
+                return None
+            launch = [*cmd, *launch_args(peer), "--version"]
+            env = launcher.env if launcher is not None else launch_env(peer)
 
-        observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
-                                      cancelled=cancellation.cancelled if cancellation is not None else None)
+            def probe() -> CliVersion:
+                _check_cancelled(cancellation)
+                try:
+                    proc = (launcher.run(["--setting-sources=", "--version"], timeout, cancellation)
+                            if launcher is not None else
+                            run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env))
+                except (subprocess.TimeoutExpired, TimeoutError):
+                    return CliVersion(failure="timed_out", timeout_s=timeout)
+                if proc.returncode != 0:
+                    return CliVersion(failure=f"exit {proc.returncode}")
+                return parse_cli_version(provider_text(proc.stdout or proc.stderr, Sanitizer(env_secrets(env)), None))
+
+            observed = cached_cli_version(cmd, env, probe, wait_s=timeout,
+                                          cancelled=cancellation.cancelled if cancellation is not None else None)
     except Exception:
         _check_cancelled(cancellation)
         return None
@@ -361,11 +367,18 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 if kind in default_polls:
                     default_polls[kind] = partial(default_polls[kind], launcher=launcher)
             account_pollers = default_polls
+        initial_scopes = {kind: launcher.account_scope() for kind, launcher in launchers.items()}
         accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, deadline_sec)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
-            account_scope = _probe_account_scope(kind, workspace=probe_workspace)
+            launcher = launchers.get(kind)
+
+            def current_scope() -> str | None:
+                return (launcher.account_scope() if launcher is not None
+                        else _probe_account_scope(kind, workspace=probe_workspace))
+
+            account_scope = initial_scopes[kind] if launcher is not None else current_scope()
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadline_sec, timeout)
@@ -390,7 +403,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                     readings[i] = exc
             account_readings = accounts.finish(kind)
             _check_cancelled(cancellation)
-            if account_scope != _probe_account_scope(kind, workspace=probe_workspace):
+            if account_scope != current_scope():
                 failure = RuntimeError("quota account changed during collection")
                 failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
                 return _ProviderResult(version, failed, {}, None)

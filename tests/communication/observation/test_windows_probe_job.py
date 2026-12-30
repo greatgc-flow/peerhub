@@ -139,6 +139,23 @@ def test_windows_probe_registers_a_process_double_without_a_handle(windows, monk
     assert cancellation.take_warnings() == []
 
 
+def test_windows_strict_probe_confirms_tree_after_wrapper_exit(windows):
+    counts = iter([1, 1, 0])
+
+    def query(_job, _kind, data, _size, _returned):
+        count = next(counts)
+        data._obj.ActiveProcesses = count
+        windows.events.append(f"active {count}")
+        return True
+
+    windows.kernel.QueryInformationJobObject = Mock(side_effect=query)
+    owner = ProbeCancellation()
+    proc = owner.spawn(COMMAND, require_tree=True)
+    proc.returncode = 0
+    assert owner.finish(proc) is True
+    assert windows.events[-6:] == ["active 1", "terminate", "active 1", "active 0", "wait", "close"]
+
+
 @pytest.mark.parametrize("api_name,attempted", [
     ("CreateJobObjectW", ["create"]),
     ("SetInformationJobObject", ["create", "set", "close"]),

@@ -76,7 +76,8 @@ def quota_config_root(kind: str | None, env: Mapping[str, str], *, probe: bool =
     return (env.get(runtime_var) if runtime_var else None) or default
 
 
-def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str) -> Path | None:
+def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str,
+                     workspace: Path | None = None) -> Path | None:
     if env is None:
         return root.expanduser().resolve()
     if root.parts[:1] == ("~",):
@@ -91,7 +92,16 @@ def _quota_root_path(root: Path, env: Mapping[str, str] | None, *, os_name: str)
         if home is None or not Path(home).is_absolute():
             return None
         root = Path(home).joinpath(*root.parts[1:])
+    if not root.is_absolute() and workspace is not None:
+        root = workspace / root
     return root.resolve() if root.is_absolute() else None
+
+
+def quota_config_path(kind: str, env: Mapping[str, str], *, workspace: Path,
+                      probe: bool = False, os_name: str = os.name) -> Path | None:
+    """Resolve the selected quota config in the original launch workspace."""
+    selected = quota_config_root(kind, env, probe=probe)
+    return None if selected is None else _quota_root_path(Path(selected), env, os_name=os_name, workspace=workspace)
 
 
 def _quota_auth_identity(kind: str, root: Path, *, default_root: bool, env: Mapping[str, str]) -> str | None:

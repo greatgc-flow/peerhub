@@ -109,13 +109,20 @@ def _run_owned(
 
 def _login(text: str) -> tuple[str, object]:
     payload = common.json_object_from_output(text)
-    assert payload is not None and payload.get("loggedIn") is True, (
-        "prerequisite failed: auth status did not confirm login")
+    if payload is None or payload.get("loggedIn") is not True:
+        pytest.fail("prerequisite failed: auth status did not confirm login", pytrace=False)
     for key in ("accountUuid", "email"):
         value = payload.get(key)
         if isinstance(value, str) and value:
             return key, value
     pytest.fail("prerequisite failed: auth status supplies no comparable login identity", pytrace=False)
+
+
+def test_cc_auth_failure_does_not_expose_payload() -> None:
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _login('{"loggedIn":false,"email":"synthetic-private@example.invalid"}')
+    assert failure.value.pytrace is False
+    assert "synthetic-private" not in str(failure.value)
 
 
 @pytest.mark.parametrize("live", [
@@ -158,19 +165,19 @@ def test_cc_project_start_hook_isolation(
             [*launch, "--setting-sources=", "--no-session-persistence", "/usage"], cwd, env, patch,
         )
         quotas, _, _ = claude._parse_claude_usage(stdout + "\n" + stderr, datetime.now().astimezone())
-        assert code == 0 and quotas, "prerequisite failed: restricted /usage gave no usable quota"
+        if code != 0 or not quotas:
+            pytest.fail("prerequisite failed: restricted /usage gave no usable quota", pytrace=False)
         assert not marker.exists(), "prerequisite failed: restricted /usage wrote the project marker"
 
         code, auth, diagnostic = _run_owned([*launch, "--setting-sources=", "auth", "status"], cwd, env, patch)
-        if code and "setting-sources" in diagnostic.lower() and any(
-            word in diagnostic.lower() for word in ("unknown", "unrecognized", "unexpected")
-        ):
+        if claude._settings_sources_rejected(subprocess.CompletedProcess([], code, auth, diagnostic)):
             code, auth, _ = _run_owned([*launch, "auth", "status"], cwd, env, patch)
         assert code == 0, "prerequisite failed: isolated auth status failed"
         if _login(auth) != original_login:
             pytest.fail("prerequisite failed: isolated launcher lost the original login", pytrace=False)
-        code, version, _ = _run_owned([*launch, "--version"], cwd, env, patch)
-        assert code == 0 and version.strip(), "prerequisite failed: isolated version lookup failed"
+        code, version, _ = _run_owned([*launch, "--setting-sources=", "--version"], cwd, env, patch)
+        if code != 0 or not version.strip():
+            pytest.fail("prerequisite failed: isolated version lookup failed", pytrace=False)
         assert not marker.exists(), "prerequisite failed: an isolated companion call wrote the project marker"
         assert not list(cwd.iterdir()), "prerequisite failed: launcher left files in its isolated cwd"
         cwd.rmdir()

@@ -9,10 +9,12 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
-from tempfile import TemporaryDirectory, gettempdir
+from shutil import rmtree
+from tempfile import gettempdir, mkdtemp
 from threading import Lock
 from typing import Any, Callable, Optional, Sequence, TypedDict
 
+from peerhub.core.peer_kinds import quota_account_scope, quota_config_path
 from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
 from peerhub.extensions.observation_model import EvidenceState, account_text, valid_epoch_seconds
 from peerhub.extensions.quota_types import (
@@ -197,20 +199,28 @@ class ClaudeProbeLauncher:
         self.workspace = common.resolve_workspace_root(self.sys_dir).resolve()
         self.env = common.launch_env("cc")
         root = self.env.get("PEERHUB_CLAUDE_CONFIG_DIR") or self.env.get("CLAUDE_CONFIG_DIR")
-        if root:
-            self.env["CLAUDE_CONFIG_DIR"] = str((self.workspace / root).resolve())
-        self._directory: TemporaryDirectory[str] | None = None
+        self._login_path = quota_config_path("cc", self.env, workspace=self.workspace, probe=True)
+        self._login_unresolved = bool(root) and self._login_path is None
+        if root and self._login_path is not None:
+            self.env["CLAUDE_CONFIG_DIR"] = str(self._login_path)
+        self._directory: str | None = None
         self._lock = Lock()
         self._active = 0
         self._closed = False
+        self._cleanup_unconfirmed = False
+
+    def account_scope(self) -> str | None:
+        """Read the identity used by this launch, including changes within a fixed config directory."""
+        return (quota_account_scope("cc", config_root=self._login_path, env=self.env)
+                if self._login_path is not None else None)
 
     @cached_property
     def command(self) -> list[str] | None:
         return common.launch_command("cc", self.sys_dir)
 
     def _cleanup(self) -> None:
-        if self._closed and not self._active and self._directory is not None:
-            self._directory.cleanup()
+        if self._closed and not self._active and not self._cleanup_unconfirmed and self._directory is not None:
+            rmtree(self._directory)
             self._directory = None
 
     def close(self) -> None:
@@ -221,7 +231,7 @@ class ClaudeProbeLauncher:
     @contextmanager
     def _cwd(self) -> Generator[str, None, None]:
         with self._lock:
-            if self._closed:
+            if self._closed or self._cleanup_unconfirmed:
                 raise OSError("Claude probe launcher is closed")
             if self._directory is None:
                 parent = Path(gettempdir()).resolve()
@@ -231,8 +241,8 @@ class ClaudeProbeLauncher:
                     for root in (parent, *parent.parents)
                 ):
                     raise OSError("Claude probe scratch is inside project discovery")
-                self._directory = TemporaryDirectory(prefix="peerhub-claude-probe-", dir=parent)
-            cwd = self._directory.name
+                self._directory = mkdtemp(prefix="peerhub-claude-probe-", dir=parent)
+            cwd = self._directory
             self._active += 1
         try:
             yield cwd
@@ -242,6 +252,8 @@ class ClaudeProbeLauncher:
                 self._cleanup()
 
     def run(self, args: list[str], timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
+        if self._login_unresolved:
+            raise OSError("Claude probe login path could not be resolved")
         command = self.command
         if not command:
             raise FileNotFoundError("Claude launcher unavailable")
@@ -256,7 +268,15 @@ class ClaudeProbeLauncher:
                 try:
                     stdout, stderr = proc.communicate(timeout=timeout)
                 finally:
-                    common.finish_probe(proc, cancellation)
+                    exited: bool | None = False
+                    try:
+                        exited = common.finish_probe(proc, cancellation)
+                    finally:
+                        if exited is False:
+                            with self._lock:
+                                self._cleanup_unconfirmed = True
+                    if exited is False:
+                        raise OSError("Claude probe tree exit could not be confirmed")
                 return subprocess.CompletedProcess(argv, getattr(proc, "returncode", -1), stdout, stderr)
             except subprocess.TimeoutExpired:
                 if common.is_native_probe(proc):
@@ -273,7 +293,7 @@ def _settings_sources_rejected(result: subprocess.CompletedProcess[str]) -> bool
     if not result.returncode:
         return False
     return any("setting-sources" in line and any(
-        reason in line for reason in ("unknown", "unrecognized", "unexpected", "unsupported", "invalid")
+        reason in line for reason in ("unknown", "unrecognized", "unexpected", "unsupported", "not supported", "invalid")
     ) for line in f"{result.stderr or ''}\n{result.stdout or ''}".lower().splitlines())
 
 
