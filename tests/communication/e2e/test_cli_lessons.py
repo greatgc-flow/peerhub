@@ -209,8 +209,9 @@ def test_new_and_moved_lesson_content():
     assert "tmp_path" in cx_fix and "NOT RUN" in cx_fix
     assert "docs/adapters/cx.md" in cx_fix
     cx_doc = " ".join(Path("docs/adapters/cx.md").read_text(encoding="utf-8").split())
-    for needle in ("Tests that use `tmp_path` cannot run", "`--basetemp`", "measured 2026-11-14 on Python 3.15",
-                   "Never add shims or temporary folders"):
+    for needle in ("Without an eligible grant, run tests that use `tmp_path` with `--basetemp`",
+                   "still blocked by scratch access or placement as NOT RUN",
+                   "Keep test shims out of the repository"):
         assert needle in cx_doc, needle
     assert "--basetemp=" not in cx_fix  # the measured workaround does not work
     assert {"pytest", "tmp_path", "acl", "basetemp"} <= set(by_id["cc-allow-rules"]["keywords"])
@@ -235,8 +236,8 @@ def test_new_and_moved_lesson_content():
 
 def test_ag_adapter_holds_the_full_recipe():
     doc = " ".join(Path("docs/adapters/ag.md").read_text(encoding="utf-8").split())
-    for needle in ("one task per ask", "Verify Flash-tier claims", "30,000 on Windows",
-                   "120,000 elsewhere", "use cc/cx on a separate stream", "new request ID",
+    for needle in ("one task per ask", "Verify Flash-tier claims", "28,000 UTF-8 bytes on Windows",
+                   "120,000 UTF-8 bytes elsewhere", "use cc/cx on a separate stream", "new request ID",
                    "temporary or scratch directory", "reviews and votes need no `--writable`", "workspace-wide edit approval",
                    "after an empty or `denied_partial` reply from a confirmed read-only denial",
                    "agy auto-denies", "three re-tests"):
