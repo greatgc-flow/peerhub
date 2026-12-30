@@ -1,2 +1,2 @@
 - Isolate Claude Code quota refresh from project start hooks while preserving the selected login.
-- Verified the status-line and Claude quota probe changes on Windows. POSIX verification was not run for this release.
+- Windows live verification covered the default Claude launcher. Native POSIX and other live launcher variants were not run for this release.

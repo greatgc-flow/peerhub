@@ -7,10 +7,11 @@ import shlex
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -157,9 +158,10 @@ def test_cc_project_start_hook_isolation(
     launch = common.launch_command("cc")
     assert launch, "prerequisite failed: no Claude launcher resolved"
     env = common.launch_env("cc")
-    config = env.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("PEERHUB_SL98_CC_CONFIG_DIR")
+    config = (env.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("PEERHUB_SL98_CC_CONFIG_DIR")
+              or env.get("CLAUDE_CONFIG_DIR"))
     if config:
-        env["CLAUDE_CONFIG_DIR"] = str((Path.cwd() / config).resolve())
+        env["CLAUDE_CONFIG_DIR"] = str((Path.cwd() / Path(config).expanduser()).resolve())
 
     code, _, _ = _run_owned([*launch, "--no-session-persistence", "-p", "Reply with OK."], project, env, monkeypatch)
     assert code == 0 and marker.is_file() and marker.read_bytes(), (
@@ -195,35 +197,47 @@ def test_cc_project_start_hook_isolation(
         assert not list(cwd.iterdir()), "prerequisite failed: launcher left files in its isolated cwd"
         cwd.rmdir()
 
-    _verify_live_refresh(project, marker, env, monkeypatch, capsys)
+    _verify_live_refresh(project, marker, env, original_login, monkeypatch, capsys)
 
 
 def _verify_live_refresh(
-    project: Path, marker: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    project: Path, marker: Path, env: dict[str, str], baseline_login: tuple[str, object],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     from peerhub.cli.app import main
     from peerhub.core import load_limits
-    from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
+    from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX, quota_account_scope
     from tests.communication.harness.observation import ObservationHarness
 
     harness = ObservationHarness(project)
     sys_dir = project / "_sys"
+    login_root = env.get("CLAUDE_CONFIG_DIR")
+    expected_scope = quota_account_scope("cc", config_root=login_root, env=env)
+    if not expected_scope or not expected_scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX):
+        pytest.fail("prerequisite failed: Claude login has no verified quota scope", pytrace=False)
+    auth_outputs: list[str] = []
+    run = claude.ClaudeProbeLauncher.run
+
+    def capture_auth(self, args, timeout, cancellation):
+        result = run(self, args, timeout, cancellation)
+        if args[-2:] == ["auth", "status"] and result.returncode == 0:
+            auth_outputs.append(result.stdout or "")
+        return result
+
     with monkeypatch.context() as patch:
         patch.chdir(project)
         patch.setattr(load_limits, "read_resources", load_limits.ResourceSample)
         patch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
-        if login_root := env.get("CLAUDE_CONFIG_DIR"):
+        if login_root:
             patch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", login_root)
-        launcher = claude.ClaudeProbeLauncher(sys_dir)
-        expected_scope = launcher.account_scope()
-        launcher.close()
-        if not expected_scope or not expected_scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX):
-            pytest.fail("prerequisite failed: Claude login has no verified quota scope", pytrace=False)
+        patch.setattr(claude.ClaudeProbeLauncher, "run", capture_auth)
         try:
             result = main(["--db", str(harness.db_path), "observation", "refresh",
                            "--peers", "cc", "--system-dir", str(sys_dir)])
         finally:
             capsys.readouterr()  # Keep live quota values and provider diagnostics out of failure reports.
+    if not auth_outputs or any(_login(output) != baseline_login for output in auth_outputs):
+        pytest.fail("production refresh used a different Claude login", pytrace=False)
     with harness.obs.read_tx() as conn:
         measurements = conn.execute(
             "SELECT payload_json FROM observations WHERE subject_ref = 'cc' AND kind = 'quota' AND state = 'MEASURED'"
@@ -234,6 +248,32 @@ def _verify_live_refresh(
         pytest.fail("production refresh did not store a measurement for the selected Claude login", pytrace=False)
     if marker.exists():
         pytest.fail("production refresh wrote the Claude project hook marker", pytrace=False)
+
+
+def test_live_refresh_rejects_wrong_auth_identity_with_matching_stored_scope(monkeypatch, capsys) -> None:
+    from peerhub.cli import app
+    from peerhub.core import peer_kinds
+    from tests.communication.harness import observation
+
+    scope = peer_kinds.QUOTA_ACCOUNT_SCOPE_PREFIX + "fixture-scope"
+    rows = [{"payload_json": json.dumps({"account_scope": scope})}]
+    connection = SimpleNamespace(execute=lambda _: SimpleNamespace(fetchall=lambda: rows))
+    harness = SimpleNamespace(db_path="fixture-db", obs=SimpleNamespace(read_tx=lambda: nullcontext(connection)))
+    monkeypatch.setattr(observation, "ObservationHarness", lambda _: harness)
+    monkeypatch.setattr(peer_kinds, "quota_account_scope", lambda *_a, **_k: scope)
+    monkeypatch.setattr(claude.ClaudeProbeLauncher, "run", lambda _self, args, *_a, **_k: subprocess.CompletedProcess(
+        args, 0, '{"loggedIn":true,"accountUuid":"synthetic-wrong-account"}', ""))
+
+    def refresh(_args):
+        claude.ClaudeProbeLauncher(None).run(["--setting-sources=", "auth", "status"], 1, None)
+        return 0
+
+    monkeypatch.setattr(app, "main", refresh)
+    project = Path.cwd()
+    with pytest.raises(pytest.fail.Exception, match="production refresh used a different Claude login") as failure:
+        _verify_live_refresh(project, project / "unused-marker", {}, ("accountUuid", "fixture-baseline"), monkeypatch, capsys)
+    assert failure.value.pytrace is False
+    assert "synthetic-wrong-account" not in str(failure.value)
 
 
 def _fake_refresh(
@@ -399,3 +439,26 @@ def test_cc_probe_timeout_cleans_owned_tree(tmp_path: Path, monkeypatch: pytest.
     assert len(drained) == 1 and "grandchild ready" in drained[0][1], "owned descendant pipe did not close"
     assert confirmed == [drained[0][0]], "launcher did not confirm the tree exited before removing scratch"
     assert not drained[0][0].exists(), "isolated cwd survived the cleaned-up tree"
+
+
+@pytest.mark.platform_sensitive
+def test_cc_probe_cleans_read_only_file_after_owned_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = (
+        "from pathlib import Path; import stat; "
+        "path = Path('read-only'); path.touch(); path.chmod(stat.S_IREAD); print(Path.cwd())"
+    )
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable, "-I", "-c", script])
+    launcher = claude.ClaudeProbeLauncher(tmp_path / "project" / "_sys")
+    result = launcher.run(["/usage"], 5, None)
+    assert result.returncode == 0
+    scratch = Path(result.stdout.strip())
+    assert (scratch / "read-only").is_file()
+    try:
+        launcher.close()
+        assert not scratch.exists()
+    finally:
+        if (read_only := scratch / "read-only").is_file():
+            from shutil import rmtree
+
+            read_only.chmod(0o600)
+            rmtree(scratch)

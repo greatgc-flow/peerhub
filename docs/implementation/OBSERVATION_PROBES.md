@@ -13,11 +13,15 @@ It runs `claude --setting-sources= --no-session-persistence /usage` and, on a ve
 `claude --setting-sources= --version`. It tries `claude --setting-sources= auth status` first. If that command
 explicitly rejects the flag, it retries `claude auth status` in the same isolated directory within the original
 auth timeout. The launcher preserves the selected login and resolves relative overrides from the original probe workspace.
+For an implicit default login, it rejects the sample if the default directory resolves to a different location before launch or after collection.
 A rejected `/usage` flag fails quota collection. A failed version lookup leaves the version unknown.
-Windows Job Object assignment failure prevents the probe from starting.
+Windows Job Object assignment failure prevents the probe from starting. The scratch directory stays in place until exit
+is confirmed, including after launch or cancellation errors.
 On POSIX, cleanup checks that the owned process group has exited before removing the scratch folder.
 Descendants that leave that group are outside this check. Unconfirmed cleanup or abrupt parent exit can leave
 a `peerhub-claude-probe-*` directory under the system temporary directory for system temporary-file cleanup.
+If deletion fails after confirmed exit, refresh adds `claude_probe_scratch_cleanup_failed` to its warnings and retains
+the probe result. The remaining files stay under the system temporary directory.
 
 ## agy slash-command guard
 

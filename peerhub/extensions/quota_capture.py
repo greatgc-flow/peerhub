@@ -405,7 +405,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                     readings[i] = exc
             account_readings = accounts.finish(kind)
             _check_cancelled(cancellation)
-            if account_scope != current_scope():
+            if account_scope != current_scope() or (launcher is not None and not launcher.login_path_matches()):
                 failure = RuntimeError("quota account changed during collection")
                 failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
                 return _ProviderResult(version, failed, {}, None)
@@ -461,8 +461,14 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             if owns_cancellation and cancellation is not None and not isinstance(exc, Exception):
                 cancellation.stop()
             raise
+
+        def cleanup_warnings() -> list[str]:
+            return [warning for launcher in launchers.values() if (warning := launcher.close()) is not None]
+
         if not incremental:
             result = commit({kind: results[kind] for kind in positions})
+            if warnings := cleanup_warnings():
+                result["warnings"].extend(warnings)
             if cancellation is not None:
                 result["warnings"].extend(cancellation.take_warnings())
             return result
@@ -470,6 +476,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
         statuses = {result["status"] for result in committed.values()}
         status = "OK" if statuses == {"OK"} else "FAILED" if statuses == {"FAILED"} else "PARTIAL"
         warnings = [warning for kind in positions for warning in committed[kind].get("warnings", [])]
+        warnings.extend(cleanup_warnings())
         if cancellation is not None:
             warnings.extend(cancellation.take_warnings())
         return {"status": status, "observations": [obs for kind in positions for obs in committed[kind].get("observations", [])],

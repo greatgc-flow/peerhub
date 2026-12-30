@@ -128,6 +128,10 @@ PROBE_EXIT_WAIT_SECONDS = .25
 _POPEN_TYPE = subprocess.Popen
 
 
+class ProbeTreeExitUnconfirmed(OSError):
+    """The owner could not confirm that a strict probe tree exited."""
+
+
 class ProbeCancellation:
     """Own the subprocesses of one cancellable collection, including account probes."""
 
@@ -199,16 +203,32 @@ class ProbeCancellation:
             self._processes[proc] = job
             return proc
         except BaseException:
-            with suppress(Exception):
-                proc.kill()
-            if job is not None:
-                job.terminate_and_close()
-            with suppress(Exception):
-                proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe is not None:
+            try:
+                if require_tree:
+                    try:
+                        if job is not None:
+                            exited = self._finish_strict_job(proc, job)
+                        else:  # Job setup failed before resume, so only the suspended process can exist.
+                            with suppress(OSError):
+                                proc.kill()
+                            proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+                            exited = True
+                    except Exception as exc:
+                        raise ProbeTreeExitUnconfirmed("Windows probe tree exit could not be confirmed") from exc
+                    if not exited:
+                        raise ProbeTreeExitUnconfirmed("Windows probe tree exit could not be confirmed")
+                else:
                     with suppress(Exception):
-                        pipe.close()
+                        proc.kill()
+                    if job is not None:
+                        job.terminate_and_close()
+                    with suppress(Exception):
+                        proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+            finally:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        with suppress(Exception):
+                            pipe.close()
             raise
 
     @staticmethod
@@ -274,6 +294,8 @@ class ProbeCancellation:
 
     def _finish(self, proc: subprocess.Popen[str]) -> bool | None:
         if proc in self._processes:
+            if proc in self._strict_trees:
+                self._tree_exits[proc] = False
             job = self._processes.pop(proc)
             if proc in self._strict_trees:
                 self._strict_trees.remove(proc)

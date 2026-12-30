@@ -156,6 +156,50 @@ def test_windows_strict_probe_confirms_tree_after_wrapper_exit(windows):
     assert windows.events[-6:] == ["active 1", "terminate", "active 1", "active 0", "wait", "close"]
 
 
+@pytest.mark.parametrize("failure", ["assignment", "resume", "stop"])
+def test_windows_strict_probe_retains_scratch_when_cleanup_cannot_confirm_exit(windows, monkeypatch, failure):
+    from contextlib import contextmanager
+
+    owner = ProbeCancellation()
+    launcher = claude.ClaudeProbeLauncher(None)
+    monkeypatch.setattr(common, "launch_command", lambda *_: COMMAND)
+    windows.kernel.QueryInformationJobObject = Mock(return_value=True)
+    if failure == "assignment":
+        windows.kernel.AssignProcessToJobObject.side_effect = None
+        windows.kernel.AssignProcessToJobObject.return_value = False
+    elif failure == "resume":
+        windows.resume.side_effect = None
+        windows.resume.return_value = RESUME_FAILURE
+    else:
+        windows.kernel.QueryInformationJobObject.side_effect = RuntimeError("job query failed")
+
+        def communicate(**_):
+            with pytest.raises(RuntimeError, match="job query failed"):
+                owner.stop()
+            return "", ""
+
+        windows.proc.communicate.side_effect = communicate
+    if failure != "stop":
+        windows.proc.wait.side_effect = subprocess.TimeoutExpired(COMMAND, WAIT_SECONDS)
+    released = []
+    directory = SimpleNamespace(name="owned-fixture", cleanup=lambda: released.append(True))
+
+    @contextmanager
+    def cwd():
+        yield directory.name
+
+    monkeypatch.setattr(launcher, "_cwd", cwd)
+    monkeypatch.setattr(launcher, "_directory", directory)
+    with pytest.raises(OSError, match="tree exit"):
+        launcher.run(["/usage"], 1, owner)
+    # Exercise the real admission check for the next call.
+    monkeypatch.delattr(launcher, "_cwd")
+    with pytest.raises(OSError, match="tree exit"):
+        launcher.run(["/usage"], 1, None)
+    launcher.close()
+    assert not released and windows.events.count("spawn") == 1
+
+
 @pytest.mark.parametrize("api_name,attempted", [
     ("CreateJobObjectW", ["create"]),
     ("SetInformationJobObject", ["create", "set", "close"]),
@@ -204,6 +248,7 @@ def test_windows_probe_resume_failure_kills_the_suspended_process(windows, monke
     else:
         windows.resume.side_effect = None
         windows.resume.return_value = RESUME_FAILURE
+        windows.kernel.QueryInformationJobObject = Mock(return_value=True)
     monkeypatch.setattr(common, "real_command", lambda *a: COMMAND)
     cancellation = ProbeCancellation()
     result = claude.poll_claude_account(cancellation=cancellation)
@@ -211,7 +256,8 @@ def test_windows_probe_resume_failure_kills_the_suspended_process(windows, monke
 
     assert result.state == EvidenceState.ERROR
     assert "communicate" not in windows.events
-    windows.proc.kill.assert_called_once_with()
+    assert windows.proc.kill.call_count == int(missing_handle)
+    windows.proc.wait.assert_called_once()
     assert windows.kernel.CloseHandle.call_count == (0 if missing_handle else 1)
     warning, = cancellation.take_warnings()
     assert "NtResumeProcess" in warning

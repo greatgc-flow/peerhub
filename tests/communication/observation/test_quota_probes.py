@@ -67,6 +67,58 @@ def test_claude_refresh_records_scope_from_the_frozen_login(monkeypatch):
     assert result["scopes"] == {"cc": expected}
 
 
+@pytest.mark.parametrize("retarget", ["before-launch", "after-launch"])
+def test_claude_refresh_rejects_retargeted_default_login(monkeypatch, retarget):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from peerhub.core import peer_kinds
+    from peerhub.extensions import quota_capture, quota_probes
+
+    home = Path.cwd() / "fixture-home"
+    default = home / ".claude"
+    old, new = home / "first-login", home / "second-login"
+    target = old
+    resolve = Path.resolve
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(home))
+    for key in ("PEERHUB_CLAUDE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(Path, "resolve", lambda path, *a, **k: target if path == default else resolve(path, *a, **k))
+    monkeypatch.setattr(peer_kinds, "_quota_auth_identity", lambda _kind, root, **_: root.name)
+    original = quota_probes.ClaudeProbeLauncher
+    launches = []
+
+    def make_launcher(sys_dir):
+        nonlocal target
+        launcher = original(sys_dir)
+        monkeypatch.setattr(launcher, "_cwd", lambda: nullcontext("owned-fixture"))
+        if retarget == "before-launch":
+            target = new
+        return launcher
+
+    def spawn(*_a, env, **_k):
+        nonlocal target
+        assert "CLAUDE_CONFIG_DIR" not in env
+        launches.append(target)
+        target = new
+        return SimpleNamespace(communicate=lambda **_: ("Current session: 50% used resets 12:00pm", ""), returncode=0)
+
+    def commit(_store, readings, *_a, account_scopes, **_k):
+        assert account_scopes == {"cc": None}
+        assert isinstance(readings[0][2], Exception)
+        return {"warnings": []}
+
+    monkeypatch.setattr(quota_probes, "ClaudeProbeLauncher", make_launcher)
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: True)
+    monkeypatch.setattr(quota_capture, "ObservationStore", lambda *_a, **_k: None)
+    monkeypatch.setattr(quota_capture, "_commit_quota", commit)
+    quota_capture.refresh_quota(__file__, ["cc"], version_checker=lambda _: None, account_pollers={})
+    assert launches == ([] if retarget == "before-launch" else [old])
+
+
 def test_claude_launcher_expands_login_home_in_original_context(monkeypatch):
     home = Path.cwd() / "fixture-home"
     monkeypatch.setenv("HOME", str(home))
@@ -112,15 +164,20 @@ def test_real_claude_version_lookup_uses_restricted_launcher(monkeypatch):
     assert called == [["--setting-sources=", "--version"]]
 
 
-def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monkeypatch):
+@pytest.mark.parametrize("diagnostic", ["option --setting-sources is not supported",
+                                        "--setting-sources: expected one argument",
+                                        "error: option '--setting-sources <sources>' argument missing"])
+def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monkeypatch, diagnostic):
     calls = []
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    times = iter([10.0, 11.0])
+    monkeypatch.setattr(claude, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(times))}))
 
     def run(_self, argv, _timeout, _cancellation):
-        calls.append(argv)
+        calls.append((argv, _timeout))
         if "--setting-sources=" in argv:
             return subprocess.CompletedProcess(argv, 2, "Current session: 50% used resets 12:00pm",
-                                               "option --setting-sources is not supported")
+                                               diagnostic)
         return subprocess.CompletedProcess(argv, 0, '{"loggedIn":true,"authMethod":"claude.ai"}', "")
 
     monkeypatch.setattr(claude.ClaudeProbeLauncher, "run", run)
@@ -128,8 +185,48 @@ def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monke
     assert rows[0].evidence.state == EvidenceState.ERROR
     assert rows[0].extra["reason"] == "claude_usage_settings_unsupported"
     assert claude.poll_claude_account().state == EvidenceState.MEASURED
-    assert calls == [["--setting-sources=", "--no-session-persistence", "/usage"],
-                     ["--setting-sources=", "auth", "status"], ["auth", "status"]]
+    assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 15),
+                     (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 9)]
+
+
+def test_claude_refresh_reports_scratch_cleanup_failure_without_masking_commit(monkeypatch):
+    from peerhub.extensions import quota_capture, quota_probes
+
+    events = []
+    launchers = []
+    original = quota_probes.ClaudeProbeLauncher
+
+    def denied():
+        events.append("cleanup")
+        raise PermissionError("fixture")
+
+    class Directory(str):
+        name = "owned-fixture"
+
+        def cleanup(self):
+            denied()
+
+    directory = Directory("owned-fixture")
+
+    def make_launcher(sys_dir):
+        launcher = original(sys_dir)
+        launcher._directory = directory
+        launchers.append(launcher)
+        return launcher
+
+    def commit(*_a, **_k):
+        events.append("commit")
+        return {"status": "OK", "warnings": []}
+
+    monkeypatch.setattr(quota_probes, "ClaudeProbeLauncher", make_launcher)
+    monkeypatch.setattr(claude, "rmtree", lambda _: denied(), raising=False)
+    monkeypatch.setattr(quota_probes, "poll_claude_usage", lambda **_: [])
+    monkeypatch.setattr(quota_capture, "ObservationStore", lambda *_a, **_k: None)
+    monkeypatch.setattr(quota_capture, "_commit_quota", commit)
+    result = quota_capture.refresh_quota(__file__, ["cc"], version_checker=lambda _: None, account_pollers={})
+    assert result == {"status": "OK", "warnings": ["claude_probe_scratch_cleanup_failed"]}
+    assert events == ["commit", "cleanup"]
+    assert launchers[0]._directory is directory
 
 
 @pytest.mark.parametrize("outcome", ["exit", "crash", "timeout", "exception"])
@@ -155,8 +252,8 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
             launcher.close()
 
     monkeypatch.setattr(launcher, "_cwd", cwd)
-    monkeypatch.setattr(launcher, "_directory", "owned-fixture")
-    monkeypatch.setattr(claude, "rmtree", lambda _: lease_released.append(True))
+    monkeypatch.setattr(launcher, "_directory", SimpleNamespace(
+        name="owned-fixture", cleanup=lambda: lease_released.append(True)))
     monkeypatch.setattr(common, "spawn_probe", lambda *_a, **_k: SimpleNamespace(
         communicate=communicate, returncode=1 if outcome == "crash" else 0))
     monkeypatch.setattr(common, "finish_probe", lambda *_: False)
