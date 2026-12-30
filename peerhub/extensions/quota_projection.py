@@ -132,19 +132,24 @@ def project_quota_payload(payload: Mapping[str, object], used_fraction: float | 
     )
 
 
-def observation_projection(item: Mapping[str, object], now: float) -> ExhaustionProjection:
-    """Project a reading that carries its measurement timestamp and raw payload."""
+def observation_measured_at(item: Mapping[str, object]) -> float | None:
+    """The projection timestamp, including a synthetic sample in a plan replay."""
     from peerhub.extensions.observation_model import instant_us
 
+    replay_at = item.get("_plan_measured_at")
+    if _is_finite_num(replay_at):
+        return float(replay_at)
+    try:
+        return instant_us(str(item["observed_at"])) / 1_000_000 if item.get("observed_at") else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def observation_projection(item: Mapping[str, object], now: float) -> ExhaustionProjection:
+    """Project a reading that carries its measurement timestamp and raw payload."""
     payload = cast("Mapping[str, object]", item["payload"])
-    measured_at = None
-    if item.get("observed_at"):
-        try:
-            measured_at = instant_us(str(item["observed_at"])) / 1_000_000
-        except (ValueError, OverflowError):
-            pass
     return project_quota_payload(payload, quota_used_fraction(payload.get("remaining_fraction")),
-                                 measured_at, now, evidence_state=item["state"])
+                                 observation_measured_at(item), now, evidence_state=item["state"])
 
 
 def project_exhaustion(

@@ -17,7 +17,9 @@ from peerhub.extensions.billing_port import billing_consumer
 from peerhub.extensions.observation_model import (
     BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us, is_peer_quota_load_delay,
 )
-from peerhub.extensions.quota_projection import ProjectionState, observation_projection, parse_pace_since
+from peerhub.extensions.quota_projection import (
+    ProjectionState, observation_measured_at, observation_projection, parse_pace_since, projection_baseline,
+)
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
 from peerhub.extensions.quota_windows import (
@@ -458,9 +460,9 @@ def _pace_inputs(row: QuotaRow, facts: PoolHealth, frame_time: float) -> Obj | N
     if facts["pace_pt"] is None:
         return None
     payload = as_object(row.item.get("payload"))
-    observed = instant_us(str(row.item["observed_at"])) / 1_000_000
+    observed = observation_measured_at(row.item)
     start = report_number(payload.get("window_started_at"))
-    if start is not None and facts["remaining_fraction"] == 1:
+    if start is not None and observed is not None and facts["remaining_fraction"] == 1:
         start = min(start, observed)  # An unused window can have a provisional start after the sample.
     return {"resource_pool_ref": row.ref, "remaining_fraction": facts["remaining_fraction"],
             "measured_at": observed, "window_started_at": start,
@@ -899,9 +901,11 @@ def plan_reading_windows(report: DiagnosticReport) -> list[Obj]:
         if (window := _fresh_window(item, report.read_at)) is None:
             continue
         remaining, start, reset = window
+        baseline = projection_baseline(as_object(item.get("payload")).get("pace_since"), start,
+                                       observation_measured_at(item), reset)
         result.append({"resource_pool_ref": strip_controls(item.get("resource_pool_ref") or "?"),
                        "remaining_fraction": remaining, "window_started_at": start, "resets_at": reset,
-                       "moves": _has_elapsed_share(item, remaining, start)})
+                       "pace_since": baseline, "moves": baseline is not None or _has_elapsed_share(item, remaining, start)})
     return result
 
 
@@ -916,7 +920,7 @@ def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
         remaining, start, reset = 1, read_at, read_at + (reset - start)
         payload.pop("pace_since", None)
     elif baseline is not None or _has_elapsed_share(item, remaining, start):
-        shift = at - instant_us(str(item["observed_at"])) / 1_000_000
+        shift = at - read_at
         start, reset = start - shift, reset - shift
         if baseline is not None:
             payload["pace_since"] = {**baseline, "at": baseline["at"] - shift}
@@ -924,14 +928,16 @@ def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
         return item
     moved = {**payload, "remaining_fraction": remaining, "window_started_at": start,
              "resets_at": reset}
-    return {**{key: value for key, value in item.items() if key != "resets_at"}, "payload": moved}
+    return {**{key: value for key, value in item.items() if key != "resets_at"},
+            "payload": moved, "_plan_measured_at": read_at}
 
 
 def plan_report_after(report: DiagnosticReport, at: float) -> DiagnosticReport:
     """#1283: the stored report as a fresh reading at `at` with the same use would show it to the plan rules.
 
-    Each window moves back by `at - observed_at`, so PACE at the reading's time equals PACE at `at`; reading age,
-    order and `read_at` stay. A window whose reset has passed by `at` is full again."""
+    Translate the window and synthetic sample by `at - read_at`. The sample lands at `read_at`, preserving both
+    PACE at `at` and the time left until reset. The stored reading's age and order stay. A window whose reset has
+    passed by `at` is full again."""
     section = report.sections.get("observations")
     if section is None:
         return report

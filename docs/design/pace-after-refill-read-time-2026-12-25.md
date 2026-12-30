@@ -64,7 +64,7 @@ The no-refill case runs today's arithmetic, not these expressions, so no float c
 - `diag --plan` text, under a pool row whose PACE comes from a baseline: `    paced from 03-20 01:20Z refill (100% left)`. The time and percent are those of the health that gave the row's PACE (the parent's when the row is `limited by` it).
 - `--json`, additive, present only after a refill: `pace_since`: `{"at": <epoch seconds>, "remaining_fraction": <0..1>}` at `diag --plan` `pools[].pace_since`, `diag quota` `pools[].items[].window.pace_since`, and in monitor capacity `measurements.pace_since` / `last_measurements.pace_since`.
 - Legend (`docs/monitor-fields.md`): "PACE(pp): percentage points ahead (+) or behind (-) even burn. After a refill inside the window the even line starts at the refill (`paced from`), not at the window start."
-- `--pace-until`: the replay moves a window back by `at - observed_at`; it moves `pace_since.at` with it and drops it when the reset has passed, so the replay agrees with the shown PACE.
+- `--pace-until` tests crossings using the refill time and the remaining share at the refill. The replay moves the window and `pace_since.at` back by `at - read_at` and evaluates the new sample at `read_at`. It drops the refill baseline once the real reset passes.
 - Unchanged: monitor layout and text, `--brief` columns and keys, stored data and schema, `tools/quota_report.py`.
 
 ## Limits and cut scope

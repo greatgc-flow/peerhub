@@ -1,0 +1,1 @@
+- `diag --plan` can recommend a time before the real quota reset even when the reading predates the plan. After a refill, the recommended time follows the same refill baseline as the displayed PACE.

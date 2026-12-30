@@ -10,6 +10,7 @@ import pytest
 from peerhub.cli import diag_cmd
 from peerhub.cli.app import main
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+from peerhub.extensions.diag_read_model import plan_pools, plan_report_after
 from peerhub.extensions.dispatch_policy import PACT_PATH_ENV
 from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, NOW, _report
 
@@ -103,12 +104,12 @@ def _assert_wait(step, ref, at, words="not before "):
 
 @pytest.mark.parametrize("items,argv,ref,at", [
     pytest.param([_five(), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="ceiling"),
-    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:08:00"),
-                 id="moved-window-reads-reset"),
+    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"),
+                 id="moved-window-still-open"),
     pytest.param([_five(0, _at("14:48:00")), _seven()], CEILING, "ag:G-5H", _at("14:48:00"), id="empty-short-later"),
     pytest.param([_five(0, _at("11:48:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="empty-short-sooner"),
     pytest.param([_five(), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-by-pace"),
-    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:08:00"), id="rest-gates-short"),
+    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-gates-short"),
     pytest.param([_five(), _issue_1283()], CEILING, "ag:G-7D", _at("03:16:00", 9), id="1283-ceiling"),
     pytest.param([_five(), _issue_1283()], (), "ag:G-7D", _at("03:16:00", 9), id="1283-forecast"),
     pytest.param([_five(), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"), "ag:G-7D",
@@ -120,6 +121,23 @@ def _assert_wait(step, ref, at, words="not before "):
 ])
 def test_next_waits_for_the_earliest_pickable_time(monkeypatch, capsys, items, argv, ref, at):
     _assert_wait(_next(monkeypatch, capsys, items, *argv), ref, at)
+
+
+@pytest.mark.parametrize("age", [AGE, 0.0], ids=["older-than-frame", "at-frame"])
+def test_pace_until_uses_the_pool_before_its_real_reset(monkeypatch, capsys, age):
+    until = NOW + HOUR
+    item = _five(.5, until + 60, observed=NOW - age, age=age)
+    step = _next(monkeypatch, capsys, [item], "--max-pace-pp=-60", "--pace-until", _iso(until),
+                 profiles={"ag.default": ["G-5H"]})
+    _assert_wait(step, "ag:G-5H", until)
+
+
+def test_replay_uses_a_full_pool_just_after_reset():
+    reset = NOW + HOUR
+    report = _report(_five(.5, reset))
+    (_, row, health), = plan_pools(plan_report_after(report, reset + 1))
+    assert row["left_pct"] == 100
+    assert health["state"] == "ok"
 
 
 def test_text_and_json_name_the_time_and_the_refresh(monkeypatch, capsys):
