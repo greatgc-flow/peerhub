@@ -144,15 +144,13 @@ def test_pace_until_finds_the_crossing_of_the_shown_refill_pace(readers):
     assert plan["next"]["not_before"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T + (R - T) // 10 + 60))
 
 
-def test_pace_until_waits_for_reset_of_a_refill_reading_before_its_window(monkeypatch, capsys):
-    observed, start, refill, until, reset = (
-        _at(clock) for clock in ("10:44:00", "10:46:00", "10:47:00", "14:00:00", "15:46:00")
-    )
-    item = _five(.5, reset, observed=observed)
-    assert item["payload"]["window_started_at"] == start
+def test_pace_until_replays_a_late_start_without_a_future_refill(monkeypatch, capsys):
+    observed, start, refill, until = (_at(clock) for clock in ("10:44:00", "10:46:00", "10:47:00", "14:00:00"))
+    item = _five(.5, None, start=start, observed=observed)
     item["payload"]["pace_since"] = {"at": refill, "remaining_fraction": 1.0}
     plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", "--pace-until", _iso(until),
                  profiles={"ag.default": ["G-5H"]})
     assert plan["pick"] is None
     assert plan["pools"][0]["routing_pace_pt"] is None
-    assert plan["next"]["not_before"] == _iso(reset)
+    # Half the clamped 302-minute window has elapsed at 13:15.
+    assert plan["next"]["not_before"] == _iso(_at("13:16:00"))

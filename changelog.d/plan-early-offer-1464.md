@@ -1,1 +1,1 @@
-- Keep `diag --plan` retries for quota readings that show use before their window starts gated until reset, including across reporters of the same account. Keep full pools eligible under the usual PICK rules, preserve fractional seconds in JSON and round retry clocks up in text. (#1464)
+- Calculate `diag --plan` retry PACE from the earlier of the reported window start and the measurement time. Preserve fractional seconds in JSON retry timestamps and round retry clocks up in text. (#1464)

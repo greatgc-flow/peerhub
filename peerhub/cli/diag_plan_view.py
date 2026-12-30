@@ -442,6 +442,7 @@ def _ordered(data: Mapping[str, object]) -> tuple[list[tuple[dict[str, Any], int
 def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     plan = cast(dict[str, Any], row["_plan"])
     reset = finite_number(plan.get("resets_in_seconds"))
+    reset_at = None if reset is None else read_at + reset
     countdown = None if reset is None or reset <= 0 else int(reset)
     usable_reset = finite_number(cast(dict[str, Any], plan["health"]).get("effective_reset_in_seconds"))
     forecast = plan.get("forecast")
@@ -449,7 +450,7 @@ def _design_pool(row: Mapping[str, Any], read_at: float) -> dict[str, Any]:
     return {"ref": row["pool_ref"], "peer": row["peer"], "parent": plan.get("parent"), "state": row["state"],
             "left_pct": plan["left_pct"], "pace_pp": row["pace_pt"],
             **({"pace_since": plan["pace_since"]} if "pace_since" in plan else {}),
-            "resets_at": None if reset is None else _utc(read_at + reset),
+            "resets_at": None if reset_at is None else _utc(reset_at), "_reset_at": reset_at,
             "resets_in_s": countdown, "action": PLAN_DO.get(str(plan["action"]), "wait"), "group": plan["group"],
             # Shown only: `next` and the refresh choice read the window's own `left_pct` and `resets_*` above.
             "effective_left_pct": plan.get("effective_left_pct"), "own_left_pct": plan.get("own_left_pct"),
@@ -587,6 +588,9 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
     not_before = (_not_before(data, later, windows(), pools, deferred_kinds=deferred_kinds, include_top=include_top,
                               ceiling=ceiling)
                   if later is not None and reset_profiles else None)  # empty when something is pickable
+    next_step = _plan_next(pools, reset_profiles, pick, read_at, empty_reason, not_before)
+    for pool in pools:
+        del pool["_reset_at"]
     return {
         "read_at": read_at,
         "host": _host(frame, version),
@@ -609,7 +613,7 @@ def plan_decision(data: Mapping[str, object], *, frame: Mapping[str, Any] | None
         "pick": pick,
         "no_pick_reason": empty_reason,
         "pick_blockers": skipped,
-        "next": _plan_next(pools, reset_profiles, pick, read_at, empty_reason, not_before),
+        "next": next_step,
         "candidates": candidates,
         "pick_candidate": best,
         "usable": [entry["profile"] for entry in candidates],
@@ -957,7 +961,7 @@ def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dic
              and by_ref[ref]["group"] in {"blocked", "rest"}]
     if len(timed) != len(blockers):
         return None
-    return min(timed, key=lambda pool: (-pool["resets_in_s"], pool["ref"]), default=None)
+    return min(timed, key=lambda pool: (-pool["_reset_at"], pool["ref"]), default=None)
 
 
 _AGED_REASON = "all pool readings aged"
@@ -986,9 +990,9 @@ def _plan_next(pools: list[dict[str, Any]], reset_profiles: list[list[str]], pic
         return not_before
     if not timed:
         return {"action": "unknown", "pool": None, "reason": empty_reason}
-    soon = min(timed, key=lambda pool: (pool["resets_in_s"], pool["ref"]))
-    wait = soon["resets_in_s"]
-    _, clock = _not_before_times(read_at + wait, wait)
+    soon = min(timed, key=lambda pool: (pool["_reset_at"], pool["ref"]))
+    wait = soon["_reset_at"] - read_at
+    _, clock = _not_before_times(soon["_reset_at"], wait)
     return {"action": "wait", "pool": soon["ref"], "reason": f"resets in {format_duration(wait)} ({clock})"}
 
 
