@@ -1,11 +1,16 @@
 """Claude usage and account probes."""
 import math
-import os
 import re
 import subprocess
 import sys
+import time
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
+from threading import Lock
 from typing import Any, Callable, Optional, Sequence, TypedDict
 
 from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
@@ -184,6 +189,94 @@ def _parse_claude_usage(
     return rows, complete and section is None, timezone_error
 
 
+class ClaudeProbeLauncher:
+    """Keep one isolated directory alive across the calls in a Claude refresh."""
+
+    def __init__(self, sys_dir: Path | None) -> None:
+        self.sys_dir = common.resolve_sys_dir(sys_dir)
+        self.workspace = common.resolve_workspace_root(self.sys_dir).resolve()
+        self.env = common.launch_env("cc")
+        root = self.env.get("PEERHUB_CLAUDE_CONFIG_DIR") or self.env.get("CLAUDE_CONFIG_DIR")
+        if root:
+            self.env["CLAUDE_CONFIG_DIR"] = str((self.workspace / root).resolve())
+        self._directory: TemporaryDirectory[str] | None = None
+        self._lock = Lock()
+        self._active = 0
+        self._closed = False
+
+    @cached_property
+    def command(self) -> list[str] | None:
+        return common.launch_command("cc", self.sys_dir)
+
+    def _cleanup(self) -> None:
+        if self._closed and not self._active and self._directory is not None:
+            self._directory.cleanup()
+            self._directory = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._cleanup()
+
+    @contextmanager
+    def _cwd(self) -> Generator[str, None, None]:
+        with self._lock:
+            if self._closed:
+                raise OSError("Claude probe launcher is closed")
+            if self._directory is None:
+                parent = Path(gettempdir()).resolve()
+                home = Path.home().resolve()
+                if parent.is_relative_to(self.workspace) or any(
+                    (root / ".git").exists() or (root != home and (root / ".claude").exists())
+                    for root in (parent, *parent.parents)
+                ):
+                    raise OSError("Claude probe scratch is inside project discovery")
+                self._directory = TemporaryDirectory(prefix="peerhub-claude-probe-", dir=parent)
+            cwd = self._directory.name
+            self._active += 1
+        try:
+            yield cwd
+        finally:
+            with self._lock:
+                self._active -= 1
+                self._cleanup()
+
+    def run(self, args: list[str], timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
+        command = self.command
+        if not command:
+            raise FileNotFoundError("Claude launcher unavailable")
+        argv = [*command, *args]
+        with self._cwd() as cwd:
+            proc = common.spawn_probe(
+                cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", start_new_session=sys.platform != "win32",
+            )
+            try:
+                try:
+                    stdout, stderr = proc.communicate(timeout=timeout)
+                finally:
+                    common.finish_probe(proc, cancellation)
+                return subprocess.CompletedProcess(argv, getattr(proc, "returncode", -1), stdout, stderr)
+            except subprocess.TimeoutExpired:
+                if common.is_native_probe(proc):
+                    proc.communicate(timeout=common.PROBE_EXIT_WAIT_SECONDS)
+                raise
+            finally:
+                for name in ("stdout", "stderr"):
+                    if (pipe := getattr(proc, name, None)) is not None:
+                        with suppress(OSError):
+                            pipe.close()
+
+
+def _settings_sources_rejected(result: subprocess.CompletedProcess[str]) -> bool:
+    if not result.returncode:
+        return False
+    return any("setting-sources" in line and any(
+        reason in line for reason in ("unknown", "unrecognized", "unexpected", "unsupported", "invalid")
+    ) for line in f"{result.stderr or ''}\n{result.stdout or ''}".lower().splitlines())
+
+
 def poll_claude_usage(
     ids: IdSource,
     instance_id: str,
@@ -194,58 +287,36 @@ def poll_claude_usage(
     sys_dir: Optional[Path] = None,
     configured_pools: Sequence[str] | None = None,
     cancellation: ProbeCancellation | None = None,
+    launcher: ClaudeProbeLauncher | None = None,
 ) -> Sequence[UsageObserved]:
     """Poll claude.cmd /usage and return observations for each quota pool.
 
     A fully parsed report supports ABSENT for an omitted declared pool.
     A partial report leaves its unmeasured declared pools UNKNOWN."""
-    resolved_sys = common.resolve_sys_dir(sys_dir)
-    workspace_root = common.resolve_workspace_root(resolved_sys)
     clock_fn = clock if clock else (lambda: datetime.now(timezone.utc).timestamp())
     observed_at = int(clock_fn())
 
-    claude_cmd = common.launch_command("cc", resolved_sys)
-    if not claude_cmd:
-        return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
-
-    env = common.launch_env("cc")
-    claude_cfg_dir = (
-        os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR")
-        or env.get("CLAUDE_CONFIG_DIR")
-    )
-    if claude_cfg_dir:
-        env["CLAUDE_CONFIG_DIR"] = claude_cfg_dir
-
-    # Direct binary invocation (bypassing claude.cmd wrapper per pattern a)
-    # avoids both cmd.exe '&' splitting and orphaned grandchild process leaks.
-    proc = None
     try:
-        proc = common.spawn_probe(
-            cancellation,
-            [*claude_cmd, "--no-session-persistence", "/usage"],
-            cwd=str(workspace_root),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            start_new_session=sys.platform != "win32",
-        )
+        probe = launcher if launcher is not None else ClaudeProbeLauncher(sys_dir)
         try:
-            stdout, stderr = proc.communicate(timeout=deadline_sec)
-            run_ok = getattr(proc, "returncode", None) == 0  # a failed/unfinished run may print partial usage
-        except subprocess.TimeoutExpired:
-            return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
-                                       extra={"reason": "claude_usage_timeout"}),)
+            if not probe.command:
+                return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
+            result = probe.run(["--setting-sources=", "--no-session-persistence", "/usage"], deadline_sec, cancellation)
+        finally:
+            if launcher is None:
+                probe.close()
+    except subprocess.TimeoutExpired:
+        return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
+                                   extra={"reason": "claude_usage_timeout"}),)
     except Exception as exc:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
                                    extra={"reason": f"claude_usage_spawn_failed:{type(exc).__name__}"}),)
-    finally:
-        if proc is not None:
-            common.finish_probe(proc, cancellation)
 
-    text = "\n".join(str(part) for part in (stdout, stderr) if part)
+    if _settings_sources_rejected(result):
+        return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
+                                   extra={"reason": "claude_usage_settings_unsupported"}),)
+    run_ok = result.returncode == 0
+    text = "\n".join(str(part) for part in (result.stdout, result.stderr) if part)
     dt_now = datetime.fromtimestamp(observed_at, tz=timezone.utc).astimezone()
     quotas, complete, timezone_error = _parse_claude_usage(text, dt_now)
     if not quotas:
@@ -363,33 +434,31 @@ def parse_claude_auth_status(text: str) -> Optional[dict[str, Any]]:
 
 
 def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline_sec: float = 10.0,
-                        sys_dir: Optional[Path] = None, cancellation: ProbeCancellation | None = None) -> AccountObserved:
+                        sys_dir: Optional[Path] = None, cancellation: ProbeCancellation | None = None,
+                        launcher: ClaudeProbeLauncher | None = None) -> AccountObserved:
     """`claude auth status` for the default account, with the quota probe's CLAUDE_CONFIG_DIR handling. No model turn."""
     ref, source = common.CLAUDE_ACCOUNT_REF, "claude_auth_status"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
-    resolved_sys = common.resolve_sys_dir(sys_dir)
-    command = common.launch_command("cc", resolved_sys)
-    if not command:
-        return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-    env = common.launch_env("cc")
-    root = os.environ.get("PEERHUB_CLAUDE_CONFIG_DIR") or env.get("CLAUDE_CONFIG_DIR")
-    if root:
-        env["CLAUDE_CONFIG_DIR"] = root
-    proc = None
     try:
-        proc = common.spawn_probe(cancellation, [*command, "auth", "status"], cwd=str(common.resolve_workspace_root(resolved_sys)), env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                errors="replace", start_new_session=sys.platform != "win32")
+        probe = launcher if launcher is not None else ClaudeProbeLauncher(sys_dir)
         try:
-            stdout, _stderr = proc.communicate(timeout=deadline_sec)  # a logged-out CLI exits 1 but still prints the JSON
-        except subprocess.TimeoutExpired:
-            return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+            if not probe.command:
+                return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
+            deadline = time.monotonic() + deadline_sec
+            result = probe.run(["--setting-sources=", "auth", "status"], deadline_sec, cancellation)
+            if _settings_sources_rejected(result):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+                result = probe.run(["auth", "status"], remaining, cancellation)
+        finally:
+            if launcher is None:
+                probe.close()
+    except subprocess.TimeoutExpired:
+        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
     except Exception:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "spawn_failed")
-    finally:
-        if proc is not None:
-            common.finish_probe(proc, cancellation)
-    payload = parse_claude_auth_status(str(stdout or ""))
+    payload = parse_claude_auth_status(result.stdout or "")  # Logged out can exit 1 with valid JSON.
     if payload is None:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "unparseable")
     return AccountObserved(ref, EvidenceState.MEASURED, source, observed_at, payload)

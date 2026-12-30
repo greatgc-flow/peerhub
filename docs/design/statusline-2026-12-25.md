@@ -195,6 +195,11 @@ test shows that a test reaching one fails.
 Other layouts (`--format`), `install --project`, `padding` in the width, `rate_limits`, reset
 times, links.
 
+## 2026-12-30 update
+
+Claude quota collection now runs `/usage` with empty settings sources from a temporary directory outside project
+discovery. Auth and version checks use the same isolation. Status-line draws and `diag --plan` read stored quota.
+
 ## Review
 
 Design: 78 and 86 (one major each round left to fix), then 92 with no major (reviewer: another model than the

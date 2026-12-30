@@ -2,6 +2,8 @@
 
 Line 1 shows the Claude Code model, effort and context, running asks, CPU, free RAM, and GPU load and VRAM.
 The command reads Claude Code's session JSON on stdin and uses the monitor's read-only store view.
+To refresh stale Claude quota, run `peerhub observation refresh --peers cc`. Its `/usage` probe runs outside project
+settings discovery with the selected Claude login.
 It discovers the store from the session folder. An explicit `peerhub --db DB statusline` takes precedence.
 `RUN 7 (mine 2)` means seven asks are running across the store and two are attributed to the session on
 stdin. When the session is unknown, the line shows the store and per-peer counts.

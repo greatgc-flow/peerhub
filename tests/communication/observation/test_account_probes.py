@@ -218,7 +218,8 @@ def test_cc_probe_runs_auth_status_without_a_model_turn(monkeypatch, tmp_path):
     seen = patch_cc(monkeypatch, Proc(json.dumps(CC_AUTH)))
     reading = poll_claude_account(clock=lambda: NOW, sys_dir=tmp_path / "_sys", deadline_sec=3)
     assert isinstance(reading, AccountObserved) and reading.state == EvidenceState.MEASURED
-    assert seen["argv"] == ["claude.exe", "auth", "status"] and seen["kw"]["stdin"] == subprocess.DEVNULL
+    assert seen["argv"] == ["claude.exe", "--setting-sources=", "auth", "status"]
+    assert seen["kw"]["stdin"] == subprocess.DEVNULL
     assert reading.observed_at == NOW and reading.evidence_ref == "probe:cc:auth-status"
     assert_clean(reading.payload)
 

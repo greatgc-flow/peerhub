@@ -13,6 +13,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from queue import Queue
 from threading import Thread
@@ -31,6 +32,7 @@ from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_probes import AccountObserved, ProbeCancellation
+    from peerhub.extensions.quota_probes.claude import ClaudeProbeLauncher
 
 VERSION_PROBE_TIMEOUT_SECONDS = 3.0
 QUOTA_LOCK_WAIT_SECONDS = 3.0
@@ -158,17 +160,19 @@ class AccountCollection:
 
 
 def default_account_pollers(sys_dir: Path | None, deadline_sec: float,
-                            cancellation: ProbeCancellation | None = None) -> dict[str, Callable[[], Any]]:
+                            cancellation: ProbeCancellation | None = None,
+                            cc_launcher: ClaudeProbeLauncher | None = None) -> dict[str, Callable[[], Any]]:
     """The real account probes, bounded by the refresh deadline; only the builtin default accounts are collected."""
     from peerhub.extensions.quota_probes import poll_agy_account, poll_claude_account, poll_codex_account
     options: dict[str, Any] = {"cancellation": cancellation} if cancellation is not None else {}
-    return {"cc": lambda: poll_claude_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options),
+    return {"cc": lambda: poll_claude_account(sys_dir=sys_dir, deadline_sec=deadline_sec, launcher=cc_launcher, **options),
             "cx": lambda: poll_codex_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options),
             "ag": lambda: poll_agy_account(sys_dir=sys_dir, deadline_sec=deadline_sec, **options)}
 
 
 def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERSION_PROBE_TIMEOUT_SECONDS,
-                       cancellation: ProbeCancellation | None = None) -> str | None:
+                       cancellation: ProbeCancellation | None = None,
+                       cc_launcher: ClaudeProbeLauncher | None = None) -> str | None:
     """Read a CLI version on a best-effort basis, propagating cancellation."""
     from peerhub.extensions.adapters.common import CliVersion, cached_cli_version, parse_cli_version, provider_text
     from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
@@ -177,16 +181,17 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
     _check_cancelled(cancellation)
     peer = ALIASES.get(kind, kind)
     try:
-        cmd = real_command(peer, resolve_sys_dir(sys_dir))
+        cmd = cc_launcher.command if cc_launcher is not None else real_command(peer, resolve_sys_dir(sys_dir))
         if not cmd:
             return None
         launch = [*cmd, *launch_args(peer), "--version"]
-        env = launch_env(peer)
+        env = cc_launcher.env if cc_launcher is not None else launch_env(peer)
 
         def probe() -> CliVersion:
             _check_cancelled(cancellation)
             try:
-                proc = run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env)
+                proc = (cc_launcher.run(["--version"], timeout, cancellation) if cc_launcher is not None
+                        else run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env))
             except (subprocess.TimeoutExpired, TimeoutError):
                 return CliVersion(failure="timed_out", timeout_s=timeout)
             if proc.returncode != 0:
@@ -334,6 +339,13 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
     store = ObservationStore(db_path, require_existing=True)
     owns_cancellation = parallel and cancellation is None and not injected_pollers
     with ExitStack() as cleanup:
+        cc_launcher = None
+        if "cc" in positions and not injected_pollers:
+            from peerhub.extensions.quota_probes.claude import ClaudeProbeLauncher
+
+            cc_launcher = ClaudeProbeLauncher(sys_dir)
+            cleanup.callback(cc_launcher.close)
+            pollers["cc"] = partial(pollers["cc"], launcher=cc_launcher)
         if owns_cancellation:
             from peerhub.extensions.quota_probes import ProbeCancellation
 
@@ -341,7 +353,9 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             cleanup.callback(cancellation.close)
         probe_options: dict[str, Any] = {"cancellation": cancellation} if cancellation is not None else {}
         if account_pollers is None:
-            account_pollers = {} if injected_pollers else default_account_pollers(sys_dir, deadline_sec, **probe_options)
+            account_pollers = ({} if injected_pollers else
+                               default_account_pollers(sys_dir, deadline_sec, cancellation=cancellation,
+                                                       cc_launcher=cc_launcher))
         accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, deadline_sec)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
@@ -351,8 +365,9 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadline_sec, timeout)
             try:
+                version_options = {"cc_launcher": cc_launcher} if kind == "cc" and cc_launcher is not None else {}
                 version = (version_checker(kind) if version_checker is not None else
-                           _probe_cli_version(kind, sys_dir, timeout=timeout, cancellation=cancellation))
+                           _probe_cli_version(kind, sys_dir, timeout=timeout, cancellation=cancellation, **version_options))
             except Exception:
                 version = None
             readings: dict[int, _QuotaReadings] = {}

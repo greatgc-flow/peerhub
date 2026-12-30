@@ -4,9 +4,15 @@ Explicit collection uses `peerhub observation refresh`. Automatic collection use
 
 | Peer | Probe | Consumes model quota? |
 |------|-------|-----------------------|
-| cc | `claude --no-session-persistence /usage` (printed text; the option keeps the probe from leaving a transcript file, #1344) | No model turn |
+| cc | `claude --setting-sources= --no-session-persistence /usage` (printed text) | No model turn |
 | cx | Codex app-server JSON-RPC `initialize` + `account/rateLimits/read` | No model turn; the same response also carries `rateLimitResetCredits` (see below) |
 | ag | `agy -p /usage` for quota and `agy -p /credits` for account status, both with `--output-format json --print-timeout Ns` from the workspace root | No model turn when agy recognises the slash command |
+
+Claude quota refresh uses an empty temporary working directory outside project settings discovery.
+The quota command disables settings sources and preserves the selected login. Relative login overrides resolve from the
+original probe workspace. Version and auth checks use the same temporary directory. If `auth status` rejects the
+settings-source option, it runs from that directory without the option.
+Claude quota refresh fails if the required `/usage` flag is rejected or Windows refuses probe tree containment.
 
 ## agy slash-command guard
 
@@ -37,4 +43,7 @@ The `reset_credit` kind extends the Observation kind list of the frozen M1 contr
 
 ## Claude Code quota probe failures
 
-A Claude probe failure records `claude_usage_timeout`, `claude_usage_spawn_failed:<ExceptionType>` or `claude_usage_unparseable`. At 80% CPU load or higher, PeerHub doubles the probe timeout and records `quota_probe_delayed_by_load` if it still times out. Unparseable output can indicate a CLI output change.
+A Claude probe failure can record `claude_usage_timeout`, `claude_usage_settings_unsupported`,
+`claude_usage_spawn_failed:<ExceptionType>` or `claude_usage_unparseable`. At 80% CPU load or higher, PeerHub doubles
+the probe timeout and records `quota_probe_delayed_by_load` if it still times out. Unparseable output can indicate a CLI
+output change.

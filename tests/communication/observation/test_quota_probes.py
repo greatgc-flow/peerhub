@@ -1111,7 +1111,7 @@ def test_poll_claude_usage_leaves_no_transcript(monkeypatch, tmp_path):
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.spawn_probe", spawn)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda _peer, _sys_dir=None: ["dummy.exe"])
     poll_claude_usage(DummyIdSource(), "inst-1", "prof-1", sys_dir=tmp_path)
-    assert commands == [["dummy.exe", "--no-session-persistence", "/usage"]]
+    assert commands == [["dummy.exe", "--setting-sources=", "--no-session-persistence", "/usage"]]
 
 
 def test_poll_claude_usage_config_dir_override(monkeypatch, tmp_path):
@@ -1279,6 +1279,10 @@ def test_claude_probe_uses_shared_posix_tree_cleanup(monkeypatch):
     calls, groups = [], []
     class Proc:
         pid = 12345
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            return -9
         def communicate(self, timeout):
             raise subprocess.TimeoutExpired("claude", timeout)
     monkeypatch.setattr(claude.sys, "platform", "linux")
