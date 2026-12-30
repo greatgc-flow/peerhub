@@ -420,6 +420,95 @@ def test_statusline_scoped_parent_caps_reserve_past_ttl() -> None:
     assert child(1200)["health"]["state"] == "reset"
     rows[1] = _review_reading("F-7D", .55, 1201)
     assert child(1202)["health"]["left_pct"] == pytest.approx(55)
+    rows[1] = _review_reading("F-7D", .52, 450)
+    del rows[1]["last_measurements"]["resets_at"]
+    frame = _review_frame(rows, 840)
+    assert "F ?* ~6m" in render_statusline(StatuslineData(pools=frame), unicode=False)
+
+
+def _review_history_frame(rows: list[dict[str, Any]], now: int, *, plan: bool = False) -> list[dict[str, Any]]:
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime, timezone
+
+    from peerhub.extensions.monitor_quota import read_human_quota
+    from peerhub.extensions.observation import ObservationStore, _DDL
+    from peerhub.extensions.observation_model import EvidenceState, FreshnessPolicy, Observation, evaluate
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript(_DDL)
+        latest = {}
+        for row in rows:
+            ref, peer = row["pool_ref"], row["peer_id"]
+            conn.execute("INSERT OR IGNORE INTO resource_pools(resource_pool_id, provider, kind) VALUES(?,?,?)",
+                         (ref, "cc", "QUOTA"))
+            stamp = datetime.fromtimestamp(row["effective_at_us"] / 1_000_000, timezone.utc).isoformat()
+            observation = Observation(
+                observation_id=row["observation_id"], subject_ref=peer, resource_pool_ref=ref, kind="quota",
+                source=row["source"], state=EvidenceState(row["state"]), observed_at=stamp, captured_at=stamp,
+                payload=row["last_measurements"])
+            ObservationStore.append(conn, observation)
+            freshness = evaluate(observation, 0, now * 1_000_000, FreshnessPolicy())
+            latest[peer, ref] = {**row, "state": freshness.state.value, "age_seconds": freshness.age_seconds,
+                                 "ttl_seconds": freshness.ttl_seconds,
+                                 "observed_at": stamp, "captured_at": stamp}
+        human, _ = read_human_quota(conn, ["capacity"], list(latest.values()), now, quota_scope=lambda _: _REVIEW_SCOPE)
+        from peerhub.cli.monitor_view import frame_facts, prepare_payload
+
+        accounts = [{"peer_id": "cc", "plan": "max", "state": "MEASURED"}] if plan else []
+        return frame_facts(prepare_payload({"read_at": now, "_human_observations": human,
+                                           "_human_quota_accounts": accounts}, view="plain", links=False,
+                                          quota_scope=lambda _: _REVIEW_SCOPE)).pools
+
+
+def test_statusline_omission_survives_partial_capture_until_replaced() -> None:
+    old = _review_reading("C-7D", .06, 100)
+    complete = _review_reading("F-7D", .52, 800)
+    partial = _review_reading("F-7D", .61, 900)
+    failure = _review_reading("C-7D", .6, 950)
+    replacement = _review_reading("C-7D", .89, 1000)
+    for row in (old, complete, partial, replacement):
+        row["last_measurements"]["quota_capture_id"] = row["observation_id"]
+    partial["last_measurements"]["capture_complete"] = False
+    failure.update(state="ERROR", stored_state="ERROR", last_measurements={"account_scope": _REVIEW_SCOPE,
+                                                                            "condition": "fixture_failure"})
+    replacement["last_measurements"]["capture_complete"] = False
+
+    def child(*rows: dict[str, Any]) -> dict[str, Any]:
+        return next(row for row in _review_history_frame(list(rows), 1050, plan=True) if row["pool"] == "C-7D")
+
+    assert child(old)["health"]["left_pct"] == 6
+    assert child(old, complete)["state"] == "n/a"
+    assert child(old, complete, partial)["state"] == "n/a"
+    assert child(old, complete, partial, failure)["state"] == "n/a"
+    assert child(old, complete, partial, failure, replacement)["health"]["left_pct"] == 89
+
+
+@pytest.mark.parametrize("mode", ["direct", "retry", "disabled-before-ttl", "disabled-at-ttl", "disabled-retry-at-ttl"])
+def test_statusline_newer_absence_blocks_old_alias(mode: str) -> None:
+    from peerhub.extensions.observation_model import DISABLED_REASON, NOT_REPORTED_REASON, FreshnessPolicy
+
+    old = _review_reading("C-7D", .06, 100)
+    absence = _review_reading("C-7D", .5, 700, peer="cc-alias")
+    reason = DISABLED_REASON if mode.startswith("disabled") else NOT_REPORTED_REASON
+    absence.update(state="ABSENT", stored_state="ABSENT", reason=reason,
+                   last_measurements={"account_scope": _REVIEW_SCOPE, "reason": reason})
+    rows = [old, absence]
+    if "retry" in mode:
+        retry = _review_reading("C-7D", .5, 712, peer="cc-alias")
+        retry.update(state="ERROR", stored_state="ERROR",
+                     last_measurements={"account_scope": _REVIEW_SCOPE, "condition": "fixture_failure"})
+        rows.append(retry)
+    now = 700 + FreshnessPolicy().ttl_for("quota") - int(mode == "disabled-before-ttl")
+    frame = _review_history_frame(rows, now)
+    row, = frame
+    assert row["health"]["left_pct"] is None
+    assert (row["state"] == "n/a") is (not mode.endswith("at-ttl"))
+    assert row["reading"]["effective_at_us"] == 700_000_000
+    assert row["reading"]["_capture_seq"] == 2
+    assert row["reading"]["age_seconds"] == now - 700
+    assert "!C " not in render_statusline(StatuslineData(pools=frame), unicode=False)
 
 
 def test_statusline_newer_alias_and_local_plan_retirement_win() -> None:
@@ -427,7 +516,9 @@ def test_statusline_newer_alias_and_local_plan_retirement_win() -> None:
     assert _review_frame([old, newer], 900)[0]["health"]["left_pct"] == 52
     local = _review_reading("F-7D", .52, 800)
     foreign = _review_reading("C-5H", .8, 890, scope="account-v1:" + "b" * 64)
-    frame = _review_frame([old, local, foreign], 900, plan=True)
+    for row in (old, local, foreign):
+        row["last_measurements"]["quota_capture_id"] = row["observation_id"]
+    frame = _review_history_frame([old, local, foreign], 900, plan=True)
     assert next(row for row in frame if row["pool"] == "C-7D")["state"] == "n/a"
 
 
@@ -529,7 +620,7 @@ def test_old_warning_and_reset_boundaries() -> None:
     assert render(-1, 40) == "C ?"
     row["reading"]["payload"]["resets_at"] = 260
     row["age_seconds"] = None
-    assert render_statusline(StatuslineData(pools=[row])).splitlines()[1] == "C 52%? ~?"
+    assert render_statusline(StatuslineData(pools=[row])).splitlines()[1] == "C ?"
     row["reading"]["effective_at_us"] = 261_000_000
     assert render_statusline(StatuslineData(pools=[row])).splitlines()[1] == "C ?"
     row["reading"]["_reset_passed"] = True

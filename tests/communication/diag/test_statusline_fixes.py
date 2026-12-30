@@ -406,9 +406,7 @@ assert not bad, bad
     assert proc.returncode == 0, proc.stderr.decode()
 
 
-@pytest.mark.parametrize("glyphs", ["ascii", "unicode"])
-@pytest.mark.parametrize("no_color", [False, True])
-def test_draw_formats_verified_stale_store_warning(glyphs: str, no_color: bool) -> None:
+def _draw_scoped_store_quota(glyphs: str, no_color: bool, failure: str = "") -> str:
     code = _SUBPROCESS_PREAMBLE + """
 import sqlite3
 from datetime import datetime, timezone
@@ -440,14 +438,26 @@ for pool, reserve, age in [("C-7D", .06, 1200), ("C-5H", .72, 12)]:
         state=EvidenceState.MEASURED, observed_at=stamp, captured_at=stamp,
         payload={"remaining_fraction": reserve, "account_scope": scope, "resets_at": now + 1000,
                  "window_started_at": now - 1600}))
+if reason := sys.argv[3]:
+    stamp = datetime.fromtimestamp(now - 1, timezone.utc).isoformat()
+    observation.ObservationStore.append(conn, Observation(
+        observation_id="failure", subject_ref="cc", kind="quota", source="quota_probe:cc",
+        state=EvidenceState.ERROR, observed_at=stamp, captured_at=stamp,
+        payload={"condition": "probe_failed", "reason": reason, "account_scope": scope}))
 sqlite3.connect = lambda *args, **kwargs: conn
 raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--peerhub-entry",
                        "--glyphs", sys.argv[1], "--color", "always", "--max-lines", "1"]))
 """
-    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color)], input=b"{}",
+    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color), failure], input=b"{}",
                           capture_output=True, encoding=None, timeout=8)
     assert proc.returncode == 0 and not proc.stderr
-    text = proc.stdout.decode("utf-8")
+    return proc.stdout.decode("utf-8")
+
+
+@pytest.mark.parametrize("glyphs", ["ascii", "unicode"])
+@pytest.mark.parametrize("no_color", [False, True])
+def test_draw_formats_verified_stale_store_warning(glyphs: str, no_color: bool) -> None:
+    text = _draw_scoped_store_quota(glyphs, no_color)
     assert ("[" in text) is not no_color
     from peerhub._console import ANSI_ESCAPE
     from peerhub.cli.monitor_layout import cell_width
@@ -456,6 +466,19 @@ raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--peerhub-entry"
     assert cell_width(quota) <= 76 and quota.startswith("~12s  ")
     assert "!C " in quota and "6%?* ~20m" in quota and "C5H 72%" in quota
     assert quota.isascii() if glyphs == "ascii" else not quota.isascii()
+
+
+@pytest.mark.parametrize("load_delay", [False, True])
+def test_draw_peer_wide_failure_preserves_pool_age(load_delay: bool) -> None:
+    from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+
+    reason = QUOTA_PROBE_LOAD_DELAY if load_delay else "fixture_failure"
+    quota = _draw_scoped_store_quota("ascii", True, reason).splitlines()[1]
+    assert "6%?* ~20m" in quota
+    if load_delay:
+        assert quota.startswith("~12s  ") and "C5H 72%?*" not in quota
+    else:
+        assert not quota.startswith("~") and "C5H 72%?* ~12s" in quota
 
 
 def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,

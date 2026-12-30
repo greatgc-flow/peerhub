@@ -493,14 +493,23 @@ def _after_confirmed_absence(conn: sqlite3.Connection, display: dict[str, Any], 
     if capture.get("account_scope") != facts.get("account_scope"):
         return display
     reason = facts.get("reason")
-    fresh_disabled = (isinstance(reason, str) and reason.startswith(DISABLED_REASON)
-                      and now - int(captured) / 1_000_000 < FreshnessPolicy().ttl_for("quota"))
-    if not isinstance(reason, str) or not (reason.startswith(NOT_REPORTED_REASON) or fresh_disabled):
+    age = max(0.0, now - int(captured) / 1_000_000)
+    aged_disabled = (isinstance(reason, str) and reason.startswith(DISABLED_REASON)
+                     and age >= FreshnessPolicy().ttl_for("quota"))
+    if not isinstance(reason, str) or not reason.startswith((NOT_REPORTED_REASON, DISABLED_REASON)):
+        return display
+    if aged_disabled and not scoped_history:
         return display
     # The absence's own age, so a redraw ages a disabled bucket past its TTL exactly as a fresh read would.
-    return {**display, "state": "ABSENT", "stored_state": "ABSENT", "reason": reason, "measurements": None,
-            "age_seconds": max(0.0, now - int(captured) / 1_000_000),
-            "last_measurements": None, "resets_at": None, "reset_in_seconds": None, "projection": {}}
+    absence: dict[str, object] = {
+        **display, "state": "STALE" if aged_disabled else "ABSENT", "stored_state": "ABSENT",
+        "reason": reason, "measurements": None, "age_seconds": age, "last_measurements": None,
+        "resets_at": None, "reset_in_seconds": None, "projection": {},
+    }
+    if scoped_history and history_row is not None:
+        absence.update(last_measurements=facts, effective_at_us=captured, _capture_seq=history_row["prior_capture_seq"],
+                       observed_at=history_row["prior_observed_at"], captured_at=history_row["prior_captured_at"])
+    return absence
 
 
 def _local_rollups(conn: sqlite3.Connection, originals: list[dict[str, Any]], evidence: dict[str, sqlite3.Row],
@@ -579,11 +588,14 @@ def read_human_quota(conn: sqlite3.Connection, groups: list[str], observations: 
             raw = quota_refill_payload(raw, row["pace_since"] if row is not None else None)
             display = {**item, "last_measurements": raw, "resets_at": raw.get("resets_at"),
                        "projection_samples": row["samples"] if row else 0}
+            if row is not None:
+                display["_capture_seq"] = row["capture_seq"]
+                if quota_scope is not None and row["omitted_at_us"] is not None:
+                    display["_omitting_capture"] = (row["omitted_at_us"], row["omitted_capture_seq"])
             if item["state"] in INCONCLUSIVE_QUOTA_STATES and item.get("pool_ref"):
                 display = _after_confirmed_absence(
                     conn, display, now, scoped_history=quota_scope is not None, history_row=row)
             if row is not None:
-                display["_capture_seq"] = row["capture_seq"]
                 if row["prior_at_us"] is not None and row["prior_state"] == "MEASURED":  # not behind a newer absence
                     prior: object = json.loads(row["prior_payload"])
                     if isinstance(prior, dict):

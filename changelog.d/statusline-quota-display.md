@@ -1,1 +1,2 @@
 - Show the oldest fresh quota age once, keep verified stale low warnings until reset, replacement or invalidation, and show a busy cue when a status-line draw times out.
+- Keep retired quota windows hidden through partial refreshes, preserve confirmed absences across aliases, and show each stale quota reading with its original age.

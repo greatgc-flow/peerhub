@@ -161,7 +161,7 @@ def _newest_scoped_readings(readings: list[PoolReading]) -> list[PoolReading]:
         merged.setdefault(key, set()).update(row["profiles"])
         reserve = finite_number(raw.get("remaining_fraction"))
         conclusive = (reading.get("state") in ("MEASURED", "STALE") and reserve is not None and 0 <= reserve <= 1
-                      or reading.get("state") == "ABSENT" and
+                      or reading.get("stored_state", reading.get("state")) == "ABSENT" and
                       (row["retired"] or str(reading.get("reason", "")).startswith(ABSENT_FACT_REASONS)))
         rank = conclusive, finite_number(reading.get("effective_at_us")) or 0, finite_number(reading.get("_capture_seq")) or 0
         if key not in selected or rank > selected[key][0]:

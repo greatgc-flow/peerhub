@@ -79,6 +79,33 @@ def _retain_scoped_statusline_reading(item: dict[str, Any], now: float) -> dict[
     return retained if quota_reset_at(retained, prior, now) is not None else item
 
 
+def _age_pools_after_peer_failure(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def key(item: dict[str, Any]) -> tuple[str, str] | None:
+        raw = as_dict(item.get("last_measurements"))
+        return (str(item.get("peer_id")), str(raw["account_scope"])) if _verified_scope(raw) else None
+
+    def order(item: dict[str, Any]) -> tuple[float, float]:
+        return finite_number(item.get("effective_at_us")) or 0, finite_number(item.get("_capture_seq")) or 0
+
+    failures: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in observations:
+        if (item.get("kind", "quota") == "quota" and not item.get("pool_ref")
+                and item.get("state") in {"ERROR", "UNKNOWN"} and finite_number(item.get("age_seconds")) is not None
+                and (account := key(item)) is not None):
+            if account not in failures or order(item) > order(failures[account]):
+                failures[account] = item
+
+    result: list[dict[str, object]] = []
+    item: dict[str, object]
+    for item in observations:
+        if (item.get("pool_ref") and item.get("state") == "MEASURED" and (account := key(item)) is not None
+                and (failure := failures.get(account)) is not None and order(failure) > order(item)
+                and not is_peer_quota_load_delay(None, failure.get("reason"))):
+            item = {**item, "state": "STALE", "measurements": None, "_retained_quota": True}
+        result.append(item)
+    return result
+
+
 POOLS_CAP = 8
 POOLS_USE_FIRST_HINT = "use first"
 
@@ -292,6 +319,7 @@ def display_retired_windows(payload: dict[str, Any], *,
         observations = _scoped_display_observations(original, quota_scope)
         if quota_scope is not None and (at := finite_number(payload.get("read_at"))) is not None:
             observations = [_retain_scoped_statusline_reading(item, at) for item in observations]
+            observations = _age_pools_after_peer_failure(observations)
         if "capacity" in groups:
             original_ids = {id(item) for item in original}
             masked = {item["observation_id"]: item for item in observations if id(item) not in original_ids and item.get("observation_id")}

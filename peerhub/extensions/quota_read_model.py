@@ -12,7 +12,7 @@ from peerhub.extensions.observation_model import ABSENT_FACT_REASONS
 from peerhub.extensions.pool_health import (
     PoolHealth, PoolState, Reading, limit_pool_health, measured_pool_state, parent_strictness, pool_health,
 )
-from peerhub.extensions.quota_windows import scoped_weekly_parents
+from peerhub.extensions.quota_windows import quota_reset_is_anchored, scoped_weekly_parents
 
 
 class PoolReading(TypedDict):
@@ -61,14 +61,17 @@ def _statusline_parent_health(child: PoolReading, own: PoolHealth, parent: PoolR
                               health: PoolHealth) -> PoolHealth:
     child_reading, parent_reading = child["reading"], parent["reading"]
     child_raw, parent_raw = child_reading.get("payload"), parent_reading.get("payload")
-    scope = cast(Mapping[str, object], child_raw).get("account_scope") if isinstance(child_raw, Mapping) else None
-    parent_scope = (cast(Mapping[str, object], parent_raw).get("account_scope")
-                    if isinstance(parent_raw, Mapping) else None)
+    child_payload: Reading = cast(Mapping[str, object], child_raw) if isinstance(child_raw, Mapping) else {}
+    parent_payload: Reading = cast(Mapping[str, object], parent_raw) if isinstance(parent_raw, Mapping) else {}
+    scope, parent_scope = child_payload.get("account_scope"), parent_payload.get("account_scope")
     reset = health["reset_in_seconds"]
     if (scope or parent_scope) and scope != parent_scope:
         return own
     if not isinstance(scope, str) or not scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX) or reset is None:
         return limit_pool_health(own, health, parent["pool_ref"])
+    if ((own["stale"] and not quota_reset_is_anchored(child_reading, child_payload))
+            or (health["stale"] and not quota_reset_is_anchored(parent_reading, parent_payload))):
+        return own
     for reading in (child_reading, parent_reading):
         age = finite_number(reading.get("age_seconds"))
         skew = finite_number(reading.get("skew_seconds"))

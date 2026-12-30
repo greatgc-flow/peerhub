@@ -31,6 +31,7 @@ from peerhub.cli.monitor_leads_view import (
 )
 from peerhub.cli.monitor_system_view import running_counts
 from peerhub.cli.quota_format import BAR_CELLS, quota_bar
+from peerhub.extensions.quota_windows import quota_reset_is_anchored
 from peerhub.cli.statusline_input import DEFAULT_COLUMNS, WIDTH_MARGIN, SessionInput, use_unicode as use_unicode
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
@@ -118,7 +119,6 @@ class _PoolEntry:
     left: float | None
     stale: bool
     marked: bool
-    untimed: bool
 
     @property
     def shared(self) -> bool:
@@ -134,7 +134,7 @@ def _pool_entry(row: dict[str, Any], depth: int, name: str) -> _PoolEntry:
     reset = finite_number(facts.get("reset_in_seconds"), overflow_is_missing=True)
     if (facts.get("state") == "reset" or reading.get("_reset_passed") or (reset is not None and reset <= 0)
             or reading.get("reason") in {"scope_mismatch", "legacy_scope"}):
-        return _PoolEntry(row, depth, name, None, None, False, False, False)
+        return _PoolEntry(row, depth, name, None, None, False, False)
     left = finite_number(facts.get("left_pct"), overflow_is_missing=True)
     seconds = finite_number(row.get("age_seconds"), overflow_is_missing=True)
     if reserve_reading:
@@ -143,19 +143,16 @@ def _pool_entry(row: dict[str, Any], depth: int, name: str) -> _PoolEntry:
     ttl = finite_number(reading.get("ttl_seconds"), overflow_is_missing=True)
     stale = bool(facts.get("stale")) or (seconds is not None and ttl is not None and seconds >= ttl)
     scope = raw.get("account_scope")
-    anchored_reset = finite_number(raw.get("resets_at")) is not None or (
-        isinstance(reading.get("observed_at"), str) and finite_number(raw.get("reset_in_seconds")) is not None)
     window_known = (isinstance(scope, str) and scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX)
-                    and anchored_reset and reset is not None and reset > 0)
+                    and quota_reset_is_anchored(reading, raw) and reset is not None and reset > 0)
     skew = finite_number(reading.get("skew_seconds"), overflow_is_missing=True)
     future = seconds is not None and (seconds < 0 or (skew is not None and skew > seconds))
-    if seconds is None and reading.get("effective_at_us") is not None:
-        future = True  # Stored observations have a required clock. Missing evaluated age means it is ahead.
-    untimed = seconds is None and window_known and reading.get("observed_at") is None and not future
-    if future or left is None or not 0 <= left <= 100 or (stale and not window_known) or (seconds is None and not untimed):
-        return _PoolEntry(row, depth, name, seconds if stale and not future else None, None, stale and not future, False, False)
-    marked = not untimed and (facts.get("reserve") in {"low", "out"} or (not stale and facts.get("pace_band") == "rest"))
-    return _PoolEntry(row, depth, name, seconds, left, stale, marked, untimed)
+    if future or (seconds is None and reading.get("effective_at_us") is not None):
+        return _PoolEntry(row, depth, name, None, None, False, False)
+    if seconds is None or left is None or not 0 <= left <= 100 or (stale and not window_known):
+        return _PoolEntry(row, depth, name, seconds if stale else None, None, stale, False)
+    marked = facts.get("reserve") in {"low", "out"} or (not stale and facts.get("pace_band") == "rest")
+    return _PoolEntry(row, depth, name, seconds, left, stale, marked)
 
 
 def _compact_left(left: float | None) -> str:
@@ -175,7 +172,7 @@ def _render_pool_entry(
     row = entry.row
     facts = row["health"]
     stale, left = entry.stale, entry.left
-    pace = None if stale or entry.untimed or left is None else facts["pace_pt"]
+    pace = None if stale or left is None else facts["pace_pt"]
     left_text = _compact_left(left)
     if is_finite_number(pace, overflow_is_missing=True):
         pace_text = format_pace(pace, precision=0)
@@ -188,8 +185,7 @@ def _render_pool_entry(
     if entry.marked and bar_cells and left is not None:
         bar = (quota_bar(left / 100, bar_cells, unicode, child=entry.depth > 0, fine=True)[1:-1] if stale
                else pool_bar(row, bar_cells, unicode, child=entry.depth > 0))
-    age = "~?" if entry.untimed else (
-        f"~{compact_age(entry.seconds)}" if not entry.shared and entry.seconds is not None else "")
+    age = f"~{compact_age(entry.seconds)}" if not entry.shared and entry.seconds is not None else ""
     value = left_text + pace_text + ("*" if stale else "")
     plain = " ".join(filter(None, (mark + entry.name, bar, value, age)))
     if not color:
