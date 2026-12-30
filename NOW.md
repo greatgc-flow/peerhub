@@ -6,11 +6,12 @@ Updated: 2026-12-30
 
 ## State
 
-- Released [v0.47.27](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.27) on 2026-12-29 via release-prep #1455 (PyPI run 52622685137): reads Claude usage reset dates that carry a year so cc quota pools measure across year-end (#1453), plus the agy 1.6.5 command surface docs (#1450). 0.47.26 brought the status line ([Status line](docs/statusline.md), open: `--format`, `install --project`, `padding` in width, minor points in [design](docs/design/statusline-2026-12-25.md)). Earlier releases: [CHANGELOG.md](CHANGELOG.md).
-- Venvs: each host moves to 0.47.27 when it has no running ask or open monitor. Event-shape probe on 2026-12-29: codex 0.180.0 PASS, ag 1.6.5 PASS (read-only probe too; the ag bypass check is measured up to 1.6.4); cc 2.1.358 PASS on 2026-12-28, not repeated.
+- Released [v0.47.28](https://github.com/greatgc-flow/peerhub/releases/tag/v0.47.28) on 2026-12-30 via release-prep #1458 (PyPI run 52705293239). The [status line](docs/statusline.md) shows quota without an open monitor, and the isolated Claude quota probe skips project start hooks (#1457). Earlier releases are in [CHANGELOG.md](CHANGELOG.md).
+- Venvs: each host moves to 0.47.28 when it has no running ask or open monitor. Event-shape probe on 2026-12-29: codex 0.180.0 PASS, ag 1.6.5 PASS (read-only probe too; the ag bypass check is measured up to 1.6.4); cc 2.1.358 PASS on 2026-12-28, not repeated.
 - Provider CLIs are excluded from the host bulk tool update (owner, 2026-12-16). Probe event shapes before adopting a new version: [upgrade procedure](docs/adapters/peer-cli-reference.md#upgrading-provider-clis).
 - Open limits: a big folder is still refused (#1366). Killing only the ask does not stop a writable turn (#1362).
-- Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released).
+- Open issues: temp marks and removal (#1375, #1285), the delete half of #987, one store per project on the maintainer's host (#1341), the rest of #1295 (part 1 is released), and #1459 for Claude probe coverage still NOT RUN on native POSIX process groups and other live Windows launcher variants.
+- Status-line follow-ups include `--format`, `install --project`, width padding, and the open points in the [design](docs/design/statusline-2026-12-25.md).
 
 ## Next (ordered)
 

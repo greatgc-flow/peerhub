@@ -1,0 +1,3 @@
+- Block companion Claude quota launches when a previous probe's tree exit becomes unconfirmed after scratch admission.
+- Report the recovered quota absence's own freshness clock and skew after an inconclusive retry.
+- Verify the platform-sensitive marker inventory in the local pre-PR checks.

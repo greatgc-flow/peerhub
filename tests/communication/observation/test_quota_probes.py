@@ -323,6 +323,47 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
         launcher.run(["/usage"], 1, None)
     assert lease_released == []
 
+
+def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(claude, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    launcher = claude.ClaudeProbeLauncher(None)
+    admitted, resume = Event(), Event()
+    spawned = []
+
+    def login_path_matches():
+        if not admitted.is_set():
+            admitted.set()
+            assert resume.wait(10), "companion launch was not resumed"
+        return True
+
+    def spawn(_cancellation, argv, **_options):
+        spawned.append(argv[-1])
+        return SimpleNamespace(communicate=lambda **_: ("", ""), returncode=0)
+
+    monkeypatch.setattr(launcher, "login_path_matches", login_path_matches)
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: False)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            companion = executor.submit(launcher.run_version, 1, None)
+            try:
+                assert admitted.wait(10), "companion did not reach the launch gap"
+                with pytest.raises(common.ProbeTreeExitUnconfirmed):
+                    launcher.run(["/usage"], 1, None)
+            finally:
+                resume.set()
+            with pytest.raises(common.ProbeTreeExitUnconfirmed):
+                companion.result(timeout=10)
+        assert spawned == ["/usage"]
+    finally:
+        launcher.close()
+
+
 def test_provider_discovery_stub_leaves_system_executable_lookup_available():
     assert common.which(sys.executable) is None
     assert shutil.which(sys.executable) is not None

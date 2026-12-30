@@ -290,16 +290,18 @@ class ClaudeProbeLauncher:
         with self._cwd() as cwd:
             if not self.login_path_matches():
                 raise OSError("Claude probe login path changed")
-            try:
-                proc = common.spawn_probe(
-                    cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, errors="replace", start_new_session=sys.platform != "win32",
-                )
-            except ProbeTreeExitUnconfirmed:
-                with self._lock:
+            with self._lock:
+                if self._cleanup_unconfirmed:
+                    raise ProbeTreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
+                try:
+                    proc = common.spawn_probe(
+                        cancellation, argv, cwd=cwd, env=self.env, require_tree=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, errors="replace", start_new_session=sys.platform != "win32",
+                    )
+                except ProbeTreeExitUnconfirmed:
                     self._cleanup_unconfirmed = True
-                raise
+                    raise
             try:
                 try:
                     stdout, stderr = proc.communicate(timeout=timeout)

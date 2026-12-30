@@ -254,21 +254,18 @@ probe fails, including when the CLI rejects the overrides, PeerHub withholds
 the grant and reports scratch unavailable; a `scratch_error` note records the
 error class when the probe could not start. The receipt names the reason
 (`scratch_unavailable` on the line, `test_scratch` in `--json`), and so does the
-notice given to the peer. Tests that use `tmp_path` cannot run on a restricted grant
-without usable scratch when native pytest creates directories with an
-owner-only ACL. The restricted token cannot enter those directories, including
-with `--basetemp` alone (measured 2026-11-14 on Python 3.15). On such a grant,
-run the other targeted tests and report affected `tmp_path` tests as NOT RUN
-for the lead. Never add shims or temporary folders to the repository.
+notice given to the peer. In a writable lane, run tests that use `tmp_path` with
+`--basetemp` set to a disposable child of the lane's granted writable folder.
+Use the granted scratch directory outside the project when available and remove
+the pytest base folder afterward. On one Windows host, 259 of 260 `tmp_path`
+tests ran with this setup. PeerHub's own scratch guard blocked the remaining
+test because its temp folder was inside the project.
 
-Python 3.13 and later may create tempfile directories whose ACL grants access
-only to their owner. A sandboxed child running as a different principal can
-then fail to enter pytest's `tmp_path`, even when the parent can create and
-write the scratch child. This is an ACL boundary, not evidence that the test
-passed or that `--basetemp` repaired it. If the receipt reports scratch
-unavailable, report each affected node ID as NOT RUN and hand it to
-the lead or CI on a qualified host. Do not change ACLs on an arbitrary temp
-directory or place scratch inside the repository.
+Python 3.13 and later may create owner-only tempfile ACLs. A sandboxed child
+running as a different principal can still be denied access to `tmp_path`.
+Report each node still blocked by scratch access or placement as NOT RUN and
+hand it to the lead or CI on a qualified host. Run the other targeted nodes.
+Keep test shims out of the repository and leave arbitrary temp ACLs alone.
 
 `git clone` fails in this sandbox (exit 128, Git `sh.exe`: `CreateFileMapping ... access denied`, also from a Python `subprocess`; observed with peerhub 0.30.1 on Windows 11 and Git for Windows, #547). The same command works outside the sandbox, including `--no-hardlinks` and `--shared`. A check that needs a fresh Git-backed clone, an installer drill or a hook therefore stays UNKNOWN in cx until it runs where the clone works.
 

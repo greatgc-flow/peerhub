@@ -86,6 +86,8 @@ def test_pre_pr_regenerates_idempotently(
     assert f"untracked: {FOCUSED}" in first
     assert "Regenerated docs/implementation/command_inventory.json" in first
     assert "Regenerated docs/m1_spec/MANIFEST.json" in first
+    assert ["-m", "tools.ci_platform", "verify-marker-inventory", "--inventory",
+            "ci/platform_sensitive_tests.txt"] in commands
     assert ["-m", "tools.cli_snapshot", "--update"] in commands
     assert ["-m", "tools.cli_snapshot", "--check"] in commands
     assert ["-m", "tests.communication.fixtures.monitor.regenerate_plain_sections", "--all"] in commands
@@ -159,7 +161,7 @@ def test_incomplete_sandbox_run_requires_host_completion(
     monkeypatch.setattr(ci_local, "run_pre_pr_check", run)
     args = ["pre-pr", "--base", "origin/main", "--test", FOCUSED]
     assert ci_local.main([*args, "--not-run", "focused-tests"]) == 2
-    expected = ["tracked-text-lf", "prose-links", "changelog-fragments"]
+    expected = ["tracked-text-lf", "platform-marker-inventory", "prose-links", "changelog-fragments"]
     assert seen == expected
     output = capsys.readouterr().out
     assert "NOT RUN focused-tests: unavailable in this environment" in output

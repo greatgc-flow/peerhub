@@ -245,6 +245,38 @@ def test_newer_probe_failure_cannot_retain_a_relative_reading_past_its_reset(quo
     assert LEFT_72 not in monitor_view.render_grouped_frame(redraw, view="plain")
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("captured", [False, True])
+def test_recovered_quota_absence_keeps_its_own_clocks(quota_age_connection, scoped, captured):
+    from peerhub.extensions.monitor_read_model import render_monitor_frame
+    from peerhub.extensions.observation import ObservationStore
+    from peerhub.extensions.observation_model import NOT_REPORTED_REASON, EvidenceState, Observation, epoch_to_iso
+
+    now = 1_800_000_000
+    pool = "quota:cc:C-7D"
+    scope = "account-v1:" + "a" * 64
+    facts = {"account_scope": scope} if scoped else {}
+    _store_quota(quota_age_connection, now, "cc", "C-7D", 0, None, {})
+    for name, state, observed, recorded, detail in (
+        ("absence", EvidenceState.ABSENT, now - 67, now - 60 if captured else None,
+         {"reason": NOT_REPORTED_REASON}),
+        ("retry", EvidenceState.ERROR, now - 22, now - 10, {"condition": "fixture_failure"}),
+    ):
+        ObservationStore.append(quota_age_connection, Observation(
+            observation_id=name, subject_ref="cc", resource_pool_ref=pool, kind="quota", source="fixture",
+            state=state, observed_at=epoch_to_iso(observed),
+            captured_at=epoch_to_iso(recorded) if recorded is not None else None, payload={**facts, **detail},
+        ))
+
+    snapshot = render_monitor_frame(__file__, ["capacity"], human=True, read_at=now, sample_system=False,
+                                    quota_scope=(lambda _: scope) if scoped else None)
+    absence, = snapshot["_human_observations"]
+    assert absence["state"] == "ABSENT"
+    assert absence["age_seconds"] == (60 if captured else 67)
+    assert absence["freshness_basis"] == ("captured_at" if captured else "observed_at")
+    assert absence["skew_seconds"] == (-7 if captured else None)
+
+
 @pytest.mark.parametrize("weekly_age, expected_age, expected_notice", [
     (3780, "1h03m", "quota 1h old"), (570, "9m30s", None), (None, "?", "quota: no reading"),
 ])
