@@ -145,7 +145,7 @@ def test_replay_after_capture(tmp_path, monkeypatch, capsysbinary):
     ("after-turn-close", "uncertain", None, None),
     ("two-turns", "delivered", False, None),
     ("conflicting-thread", "uncertain", None, None),
-    ("blank-final", "delivered", False, None),
+    ("blank-final", "delivered", True, " \t"),
     ("tool-only", "delivered", True, ""),
 ])
 def test_cx_tool_item_reply_parity(tmp_path, monkeypatch, capsysbinary, item_type, case, status, complete, response):

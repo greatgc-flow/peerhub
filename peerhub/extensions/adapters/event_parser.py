@@ -408,9 +408,9 @@ class IncrementalEventParser:
             line = bytes(self.pending)
             self.pending.clear()
             self._handle_line(line)
-        selected = self.cx_final_messages or self.cx_agent_messages
-        if (selected or self._cx_saw_sub_agent_activity) and not any(text.strip() for text in selected):
-            self._note_answer_gap("unsupported_event" if self._cx_saw_sub_agent_activity else "invalid_reply_item")
+        if self._cx_saw_sub_agent_activity and not any(
+                text.strip() for text in self.cx_final_messages or self.cx_agent_messages):
+            self._note_answer_gap("unsupported_event")
 
     def _handle_line(self, line_bytes: bytes) -> None:
         try:

@@ -5,7 +5,7 @@
 - Executable: `codex.cmd` ([observed version](../../peerhub/config_data/model-defaults.toml))
 - Transport: process pipe; the UTF-8 prompt is written to standard input (`-`)
 - Output: JSON Lines events; completed `agent_message` items form canonical
-  text. A selected reply must contain nonblank text. PeerHub records
+  text. PeerHub records
   `sub_agent_activity` in diagnostics and treats refusal evidence as incomplete.
   With `sub_agent_activity`, PeerHub reports `unsupported_event` and names the
   item type when the turn has no nonblank selected reply, withholds the reply
