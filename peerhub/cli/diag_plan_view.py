@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
-from math import floor
+from math import ceil, floor
 import time
 from typing import Any, Literal, TypedDict, cast
 
@@ -45,6 +45,12 @@ def _peer_rank(peer: str) -> int:
 
 def _utc(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _not_before_times(at: float, wait: float) -> tuple[str, str]:
+    exact = datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z")
+    minute = datetime.fromtimestamp(ceil(at / 60) * 60, timezone.utc)
+    return exact, minute.strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")
 
 
 def _reset_text(read_at: float, seconds: float | None) -> str:
@@ -928,12 +934,12 @@ def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str
     pending = {ref for ref in blockers if not has_reset(ref)}
     named = min(instant_refs & blockers or pending or blockers or {winner["pool"]})
     wait = at - read_at
+    exact, clock = _not_before_times(at, wait)
     if _row_reset(raw[named][0], read_at) == at and all(map(has_reset, blockers - {named})):
-        reason = f"resets {_reset_text(read_at, wait)}"
+        reason = f"resets in {format_duration(wait)} ({clock})"
     else:
-        clock = datetime.fromtimestamp(at, timezone.utc).strftime("%H:%MZ" if wait < 86400 else "%m-%d %H:%MZ")
         reason = f"not before {clock} (in {format_duration(wait)}) if nothing more is used"
-    return {"action": "wait", "pool": named, "reason": reason, "not_before": _utc(at)}
+    return {"action": "wait", "pool": named, "reason": reason, "not_before": exact}
 
 
 def _profile_reset(refs: list[str], by_ref: Mapping[str, dict[str, Any]]) -> dict[str, Any] | None:

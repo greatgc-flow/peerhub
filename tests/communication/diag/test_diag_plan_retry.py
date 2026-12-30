@@ -133,11 +133,45 @@ def test_pace_until_uses_the_pool_before_its_real_reset(monkeypatch, capsys, age
     _assert_wait(step, "ag:G-5H", until)
 
 
+def test_pace_until_does_not_forecast_a_reading_before_its_window(monkeypatch, capsys):
+    observed, start, until = (_at(clock) for clock in ("10:44:00", "10:46:00", "11:00:00"))
+    profiles = {"ag.default": ["G-5H"]}
+    fresh = _five(.5, None, start=start, observed=until, age=0.0)
+    later = _data(monkeypatch, capsys, [fresh], profiles=profiles, read_at=until)
+    assert later["pools"][0]["action"] == "rest"
+
+    item = _five(.5, None, start=start, observed=observed)
+    plan = _data(monkeypatch, capsys, [item], *CEILING, "--pace-until", _iso(until), profiles=profiles)
+    assert plan["pick"] is None
+    assert plan["pools"][0]["left_pct"] == 50
+    assert plan["pools"][0]["routing_pace_pt"] is None
+    step = plan["next"]
+    assert step["action"] == "unknown" and "not_before" not in step, step
+
+
+@pytest.mark.parametrize("expiry,clock", [
+    ("2026-11-08T11:48:45.750Z", "11:49Z"),
+    ("2026-11-09T23:59:59.750Z", "11-10 00:00Z"),
+])
+@pytest.mark.parametrize("surface", ["json", "text"])
+def test_pace_until_does_not_print_before_its_expiry(monkeypatch, capsys, expiry, clock, surface):
+    items = [_seven(.5, .5)]
+    argv = ("--max-pace-pp=-50", "--pace-until", expiry)
+    profiles = {"ag.default": ["G-7D"]}
+    if surface == "json":
+        step = _next(monkeypatch, capsys, items, *argv, profiles=profiles)
+        assert step["action"] == "wait"
+        assert datetime.fromisoformat(step["not_before"]) == datetime.fromisoformat(expiry)
+    else:
+        output = _run(monkeypatch, capsys, items, *argv, profiles=profiles)
+        assert f"next: ag G-7D not before {clock} " in output.splitlines()[-1]
+
+
 def test_retry_ignores_a_refill_captured_after_the_source_reading(monkeypatch, capsys):
-    observed, captured, read_at = (_at(clock) for clock in ("10:28:00", "10:30:00", "10:30:05"))
+    observed, refill, captured, read_at = (_at(clock) for clock in ("10:28:00", "10:30:00", "10:30:03", "10:30:05"))
     item = _five(.88, _at("15:00:00"), observed=observed, age=read_at - captured)
     item["captured_at"] = _iso(captured)
-    item["payload"]["pace_since"] = {"at": captured, "remaining_fraction": 1.0}
+    item["payload"]["pace_since"] = {"at": refill, "remaining_fraction": 1.0}
 
     plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", "--pace-until", _iso(_at("12:00:00")),
                  profiles={"ag.default": ["G-5H"]}, read_at=read_at)
@@ -171,10 +205,10 @@ def test_text_and_json_name_the_time_and_the_refresh(monkeypatch, capsys):
 def test_a_reset_that_is_enough_keeps_the_reset_words(monkeypatch, capsys):
     items = [_five(0, _at("11:48:30")), _seven(.5, .5)]
     step = _next(monkeypatch, capsys, items)
-    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 1h00m (11:48Z)",
+    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 1h00m (11:49Z)",
                     "not_before": "2026-11-08T11:48:30Z"}
     assert _run(monkeypatch, capsys, items).splitlines()[-1] == (
-        "USABLE 0/1 profiles; next: ag G-5H resets in 1h00m (11:48Z)")
+        "USABLE 0/1 profiles; next: ag G-5H resets in 1h00m (11:49Z)")
 
 
 def test_top_tier_names_the_parent_window(monkeypatch, capsys):
@@ -193,8 +227,9 @@ def test_the_earliest_profile_wins_over_an_earlier_reset(monkeypatch, capsys):
 
 
 def test_a_reading_without_pace_is_named_when_the_ceiling_expires(monkeypatch, capsys):
-    items = [_seven(start=NOW - AGE + 60)]
-    step = _next(monkeypatch, capsys, items, *CEILING, "--pace-until", "2026-11-08T11:48:00+00:00",
+    item = _seven()
+    del item["payload"]["window_started_at"]
+    step = _next(monkeypatch, capsys, [item], *CEILING, "--pace-until", "2026-11-08T11:48:00+00:00",
                  profiles={"ag.default": ["G-7D"]})
     _assert_wait(step, "ag:G-7D", _at("11:48:00"))
 
@@ -226,19 +261,22 @@ def test_summary_and_brief_json_carry_the_same_next(monkeypatch, capsys):
         assert len(out.encode()) <= limit and json.loads(out)["next"] == full
 
 
-def test_an_empty_window_without_pace_is_tried_at_its_reset(monkeypatch, capsys):
-    items = [_five(0, None, start=NOW - AGE + 60), _seven(.5, .5)]  # its start is after the reading: no PACE
+def test_an_empty_window_with_a_late_start_only_shows_the_stored_reset(monkeypatch, capsys):
+    items = [_five(0, None, start=NOW - AGE + 60), _seven(.5, .5)]
     step = _next(monkeypatch, capsys, items)
-    _assert_wait(step, "ag:G-5H", _at("15:45:00"), "resets ")
+    assert step == {"action": "wait", "pool": "quota:ag:G-5H", "reason": "resets in 4h57m (15:45Z)"}
 
 
-def test_a_late_start_window_is_not_moved_before_its_reset(monkeypatch, capsys):
+def test_a_late_start_window_is_not_forecast_from_either_reset(monkeypatch, capsys):
     items = [_five(), _seven(.95, start=NOW - AGE + 60)]
-    _assert_wait(_next(monkeypatch, capsys, items, *CEILING), "ag:G-7D", _at("10:45:00", 15), "resets ")
+    step = _next(monkeypatch, capsys, items, *CEILING)
+    assert step["action"] == "unknown" and "not_before" not in step, step
 
 
 def test_the_pool_with_the_unknown_pace_is_named_under_a_ceiling(monkeypatch, capsys):
-    items = [_seven(start=NOW - AGE + 60), _five(.5)]  # G-5H routes on the weekly PACE and has less left
+    weekly = _seven()
+    del weekly["payload"]["window_started_at"]
+    items = [weekly, _five(.5)]  # G-5H routes on the weekly PACE and has less left
     step = _next(monkeypatch, capsys, items, *CEILING, "--pace-until", "2026-11-08T11:48:00+00:00")
     _assert_wait(step, "ag:G-7D", _at("11:48:00"))
 

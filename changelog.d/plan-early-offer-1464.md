@@ -1,0 +1,1 @@
+- Keep `diag --plan` retry times from relying on readings taken before their quota windows start. Preserve fractional seconds in JSON and round retry clock times up in text. (#1464)
