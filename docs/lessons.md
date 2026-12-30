@@ -272,7 +272,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 - Updated: unreleased
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
 - Symptom: Ask JSON and `peerhub monitor open ID --json` list `unknown_event_types` (`item:NAME` or `phase:NAME`). A reply withheld for an unsupported type has `reply_complete=false`.
-- Fix: Codex reply verification treats `sub_agent_activity` like a command. For a withheld reply, check `peerhub profile check` for version drift or capture the event shape with `python -m tools.event_shape_probe --yes --peer PEER`.
+- Fix: Codex reports `unsupported_event` with `item:sub_agent_activity` when a turn with that activity has no nonblank selected reply. For a withheld reply, check `peerhub profile check` for version drift or capture the event shape with `python -m tools.event_shape_probe --yes --peer PEER`.
   Replay a fresh ask without re-execution using `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json`. Match the original execution options. For an incomplete reply, the replay shows only diagnostics, and withheld text stays hidden.
 - Issue: #1154
 

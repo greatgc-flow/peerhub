@@ -116,6 +116,7 @@ class IncrementalEventParser:
         self._cx_saw_progress = False
         self._cx_latest_activity_has_turn_completed = False
         self._cx_turn_started = False
+        self._cx_saw_sub_agent_activity = False
         self._cx_open_reply_items: set[str] = set()
         self._cx_phases: dict[str, str] = {}
         self._cx_completions: dict[str, tuple[str, bytes]] = {}
@@ -408,8 +409,8 @@ class IncrementalEventParser:
             self.pending.clear()
             self._handle_line(line)
         selected = self.cx_final_messages or self.cx_agent_messages
-        if selected and not any(text.strip() for text in selected):
-            self._note_answer_gap("invalid_reply_item")
+        if (selected or self._cx_saw_sub_agent_activity) and not any(text.strip() for text in selected):
+            self._note_answer_gap("unsupported_event" if self._cx_saw_sub_agent_activity else "invalid_reply_item")
 
     def _handle_line(self, line_bytes: bytes) -> None:
         try:
@@ -590,6 +591,7 @@ class IncrementalEventParser:
                     if item_type not in CX_TOOL_ITEMS:
                         self._note_unknown_type(f"item:{item_type}")
                         if item_type == "sub_agent_activity":
+                            self._cx_saw_sub_agent_activity = True
                             self.refusal_evidence_incomplete = True
                         else:
                             self._note_answer_gap("unsupported_event")

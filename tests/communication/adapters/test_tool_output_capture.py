@@ -170,6 +170,10 @@ def test_cx_tool_item_reply_parity(tmp_path, monkeypatch, capsysbinary, item_typ
     harness = CaptureHarness(tmp_path, [thread, turn, *events], monkeypatch, capsysbinary)
     output = harness.ask("r")
     result = json.loads(output.stdout)
+    if item_type == "sub_agent_activity" and case in {"blank-final", "tool-only"}:
+        complete, response = False, None
+        assert result.get("reply_issue") == "unsupported_event"
+        assert result["unknown_event_types"] == ["item:sub_agent_activity"]
     assert (result["status"], result.get("reply_complete"), result.get("response")) == (status, complete, response)
     assert output.rc == (0 if complete else 1)
 
