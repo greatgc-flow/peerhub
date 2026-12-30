@@ -8,6 +8,15 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.29] - 2026-12-30
+
+- Calculate `diag --plan` retry PACE from the earlier of the reported window start and the measurement time. Preserve fractional seconds in JSON retry timestamps and round retry clocks up in text. (#1464)
+- Fixed `diag --plan` skipping valid retry times shortly before a quota reset. Retry estimates now use the same refill baseline as the displayed PACE.
+- Block companion Claude quota launches when a previous probe's tree exit becomes unconfirmed after scratch admission.
+- Recheck the default Claude login after waiting for a companion probe to exit and count that wait against the probe timeout, including auth retries.
+- Use the recovered absence's own freshness basis and clock skew in the human quota read model after an inconclusive retry.
+- Verify the platform-sensitive marker inventory in the local pre-PR checks.
+
 ## [0.47.28] - 2026-12-30
 
 - Isolate Claude Code quota refresh from project start hooks while preserving the selected login.
