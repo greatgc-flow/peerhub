@@ -125,6 +125,19 @@ def test_cc_auth_failure_does_not_expose_payload() -> None:
     assert "synthetic-private" not in str(failure.value)
 
 
+def _project_hook_exposed(argv: list[str], cwd: Path, project: Path) -> bool:
+    return cwd.is_relative_to(project) or "--setting-sources=" not in argv
+
+
+@pytest.mark.parametrize(("in_project", "restricted", "exposed"), [
+    (True, False, True), (True, True, True), (False, False, True), (False, True, False),
+])
+def test_cc_fixture_detects_each_missing_isolation_control(in_project: bool, restricted: bool, exposed: bool) -> None:
+    project = Path("fixture-project")
+    flags = ["--setting-sources="] if restricted else []
+    assert _project_hook_exposed([*flags, "/usage"], project if in_project else Path("fixture-scratch"), project) is exposed
+
+
 @pytest.mark.parametrize("live", [
     pytest.param(False, id="fake"),
     pytest.param(True, id="live", marks=[pytest.mark.live, pytest.mark.real_home]),
@@ -182,6 +195,46 @@ def test_cc_project_start_hook_isolation(
         assert not list(cwd.iterdir()), "prerequisite failed: launcher left files in its isolated cwd"
         cwd.rmdir()
 
+    _verify_live_refresh(project, marker, env, monkeypatch, capsys)
+
+
+def _verify_live_refresh(
+    project: Path, marker: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from peerhub.cli.app import main
+    from peerhub.core import load_limits
+    from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
+    from tests.communication.harness.observation import ObservationHarness
+
+    harness = ObservationHarness(project)
+    sys_dir = project / "_sys"
+    with monkeypatch.context() as patch:
+        patch.chdir(project)
+        patch.setattr(load_limits, "read_resources", load_limits.ResourceSample)
+        patch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
+        if login_root := env.get("CLAUDE_CONFIG_DIR"):
+            patch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", login_root)
+        launcher = claude.ClaudeProbeLauncher(sys_dir)
+        expected_scope = launcher.account_scope()
+        launcher.close()
+        if not expected_scope or not expected_scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX):
+            pytest.fail("prerequisite failed: Claude login has no verified quota scope", pytrace=False)
+        try:
+            result = main(["--db", str(harness.db_path), "observation", "refresh",
+                           "--peers", "cc", "--system-dir", str(sys_dir)])
+        finally:
+            capsys.readouterr()  # Keep live quota values and provider diagnostics out of failure reports.
+    with harness.obs.read_tx() as conn:
+        measurements = conn.execute(
+            "SELECT payload_json FROM observations WHERE subject_ref = 'cc' AND kind = 'quota' AND state = 'MEASURED'"
+        ).fetchall()
+    if result != 0 or not measurements or any(
+        json.loads(row["payload_json"]).get("account_scope") != expected_scope for row in measurements
+    ):
+        pytest.fail("production refresh did not store a measurement for the selected Claude login", pytrace=False)
+    if marker.exists():
+        pytest.fail("production refresh wrote the Claude project hook marker", pytrace=False)
+
 
 def _fake_refresh(
     tmp_path: Path, project: Path, marker: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -213,7 +266,7 @@ def _fake_refresh(
         cwd = Path(options.get("cwd") or Path.cwd())
         config = Path(options.get("env", {}).get("CLAUDE_CONFIG_DIR") or ".")
         launches.append((list(argv[1:]), cwd, (cwd / config).resolve()))
-        if "/usage" in argv and cwd == project and "--setting-sources=" not in argv:
+        if "/usage" in argv and _project_hook_exposed(list(argv), cwd, project):
             marker.write_text("simulated project start\n", encoding="utf-8")
         if "/usage" in argv:
             stdout = "Current session: 50% used resets 12:00pm\nCurrent week (all models): 10% used resets 12:00pm\n"
@@ -254,12 +307,11 @@ def _fake_refresh(
         "prerequisite failed: fixture did not exercise auth status")
     assert all("--setting-sources=" in args for args, _, _ in usage) and not marker.exists(), (
         "expected failure: explicit cc refresh has no isolated /usage path")
-    assert len({cwd for _, cwd, _ in launches}) == 1
     for args, cwd, config in launches:
         assert not cwd.is_relative_to(project), "prerequisite failed: a probe started under project discovery"
         assert not cwd.exists(), "prerequisite failed: probe did not remove its isolated cwd after exit"
-        if "--version" not in args:
-            assert config == login, "prerequisite failed: isolate changed the effective relative login"
+        assert "--setting-sources=" in args, "prerequisite failed: probe did not restrict settings sources"
+        assert config == login, "prerequisite failed: isolate changed the effective relative login"
     launches.clear()
     monkeypatch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", str(login))
     assert main(refresh) == 0, "prerequisite failed: refresh with an absolute login path failed"
@@ -299,6 +351,8 @@ def test_cc_probe_timeout_cleans_owned_tree(tmp_path: Path, monkeypatch: pytest.
     from peerhub.extensions.observation_model import EvidenceState
     from peerhub.extensions.quota_capture import _Ids
 
+    project = tmp_path / "project"
+    project.mkdir()
     fake = tmp_path / "blocking_probe.py"
     child_code = "import time; print('grandchild ready', flush=True); time.sleep(20)"
     fake.write_text(
@@ -309,12 +363,16 @@ def test_cc_probe_timeout_cleans_owned_tree(tmp_path: Path, monkeypatch: pytest.
     )
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable, "-I", str(fake)])
     drained: list[tuple[Path, str]] = []
+    scratch: dict[subprocess.Popen[str], Path] = {}
+    confirmed: list[Path] = []
     popen = subprocess.Popen
+    finish_probe = common.finish_probe
 
     def observe(argv, **options):
         process = popen(argv, **options)
         communicate = process.communicate
         cwd = Path(options["cwd"])
+        scratch[process] = cwd
 
         def read_pipes(*args, **kwargs):
             stdout, stderr = communicate(*args, **kwargs)
@@ -325,9 +383,19 @@ def test_cc_probe_timeout_cleans_owned_tree(tmp_path: Path, monkeypatch: pytest.
         process.communicate = read_pipes
         return process
 
+    def observe_exit(process, cancellation):
+        exited = finish_probe(process, cancellation)
+        if exited is True:
+            cwd = scratch[process]
+            assert cwd.is_dir(), "scratch must remain until owned descendants exit"
+            confirmed.append(cwd)
+        return exited
+
     monkeypatch.setattr(subprocess, "Popen", observe)
-    row, = claude.poll_claude_usage(_Ids(), "cc", "default", sys_dir=tmp_path / "project" / "_sys",
+    monkeypatch.setattr(common, "finish_probe", observe_exit)
+    row, = claude.poll_claude_usage(_Ids(), "cc", "default", sys_dir=project / "_sys",
                                     deadline_sec=4)
     assert row.evidence.state == EvidenceState.ERROR and row.extra["reason"] == "claude_usage_timeout"
     assert len(drained) == 1 and "grandchild ready" in drained[0][1], "owned descendant pipe did not close"
+    assert confirmed == [drained[0][0]], "launcher did not confirm the tree exited before removing scratch"
     assert not drained[0][0].exists(), "isolated cwd survived the cleaned-up tree"

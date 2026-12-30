@@ -1,1 +1,1 @@
-- Show the oldest fresh quota age once, keep verified stale low warnings until reset, and show a busy cue when a status-line draw times out.
+- Show the oldest fresh quota age once, keep verified stale low warnings until reset, replacement or invalidation, and show a busy cue when a status-line draw times out.

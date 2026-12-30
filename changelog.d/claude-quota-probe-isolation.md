@@ -1,1 +1,2 @@
 - Isolate Claude Code quota refresh from project start hooks while preserving the selected login.
+- Verified the status-line and Claude quota probe changes on Windows. POSIX verification was not run for this release.

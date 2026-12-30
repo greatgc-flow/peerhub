@@ -280,7 +280,7 @@ def test_short_gpu_timeout_kills_and_drains_its_child(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("state", [
     "closed", "stalled", "stalled-reconfigure", "stalled-store", "stalled-render", "late-collection",
-    "stalled-stdin", "narrow", "tiny",
+    "stalled-stdin", "narrow", "tiny", "tiny-ascii",
 ])
 def test_draw_deadline_and_stdout_failures_exit_zero(state: str) -> None:
     code = _SUBPROCESS_PREAMBLE + """
@@ -306,7 +306,7 @@ elif state == "stalled-render":
     statusline_view.render_statusline = stall
 else:
     statusline_cmd._default_frame_reader = stall
-os.environ["COLUMNS"] = {"narrow": "8", "tiny": "6"}.get(state, "80")
+os.environ["COLUMNS"] = {"narrow": "8", "tiny": "6", "tiny-ascii": "6"}.get(state, "80")
 if state == "late-collection":
     draw = statusline_cmd._draw_with_status
     def start_late(*args, **kwargs):
@@ -314,13 +314,14 @@ if state == "late-collection":
         statusline_cmd.time = SimpleNamespace(monotonic=lambda: time.monotonic() + 1)
         return draw(*args, **kwargs)
     statusline_cmd._draw_with_status = start_late
-raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unicode"]))
+glyphs = "ascii" if state == "tiny-ascii" else "unicode"
+raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", glyphs]))
 """
     started = time.monotonic()
     proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b'{"model":{"id":"Example"}}',
                           capture_output=True, timeout=8)
     assert proc.returncode == 0 and not proc.stderr, (proc.returncode, proc.stderr)
-    expected = {"narrow": b"busy", "tiny": "b…".encode(), "closed": b"", "stalled": b"",
+    expected = {"narrow": b"busy", "tiny": "b…".encode(), "tiny-ascii": b"b~", "closed": b"", "stalled": b"",
                 "stalled-reconfigure": b""}.get(state, b"peerhub: busy")
     assert proc.stdout.strip() == expected
     assert time.monotonic() - started < 5
@@ -403,6 +404,58 @@ assert not bad, bad
 """
     proc = subprocess.run([sys.executable, "-B", "-c", code], input=b"{}", capture_output=True, timeout=10)
     assert proc.returncode == 0, proc.stderr.decode()
+
+
+@pytest.mark.parametrize("glyphs", ["ascii", "unicode"])
+@pytest.mark.parametrize("no_color", [False, True])
+def test_draw_formats_verified_stale_store_warning(glyphs: str, no_color: bool) -> None:
+    code = _SUBPROCESS_PREAMBLE + """
+import sqlite3
+from datetime import datetime, timezone
+from peerhub.core import peer_kinds
+from peerhub.extensions import observation
+from peerhub.extensions.observation_model import EvidenceState, Observation
+
+now = 2000000000
+time.time = lambda: now
+os.environ["COLUMNS"] = "80"
+os.environ["CLAUDE_CONFIG_DIR"] = "fixture-login"
+if sys.argv[2] == "True":
+    os.environ["NO_COLOR"] = "1"
+else:
+    os.environ.pop("NO_COLOR", None)
+peer_kinds._quota_auth_identity = lambda *a, **kw: "synthetic-subscription"
+scope = peer_kinds.quota_account_scope("cc")
+conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+conn.executescript(observation._DDL)
+for trigger in observation._TRIGGERS:
+    conn.execute(trigger)
+for pool, reserve, age in [("C-7D", .06, 1200), ("C-5H", .72, 12)]:
+    ref = f"quota:cc:{pool}"
+    conn.execute("INSERT INTO resource_pools(resource_pool_id, provider, kind) VALUES(?,?,?)",
+                 (ref, "cc", "QUOTA"))
+    stamp = datetime.fromtimestamp(now - age, timezone.utc).isoformat()
+    observation.ObservationStore.append(conn, Observation(
+        observation_id=pool, subject_ref="cc", resource_pool_ref=ref, kind="quota", source="synthetic",
+        state=EvidenceState.MEASURED, observed_at=stamp, captured_at=stamp,
+        payload={"remaining_fraction": reserve, "account_scope": scope, "resets_at": now + 1000,
+                 "window_started_at": now - 1600}))
+sqlite3.connect = lambda *args, **kwargs: conn
+raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--peerhub-entry",
+                       "--glyphs", sys.argv[1], "--color", "always", "--max-lines", "1"]))
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code, glyphs, str(no_color)], input=b"{}",
+                          capture_output=True, encoding=None, timeout=8)
+    assert proc.returncode == 0 and not proc.stderr
+    text = proc.stdout.decode("utf-8")
+    assert ("[" in text) is not no_color
+    from peerhub._console import ANSI_ESCAPE
+    from peerhub.cli.monitor_layout import cell_width
+
+    _, quota = ANSI_ESCAPE.sub("", text).splitlines()
+    assert cell_width(quota) <= 76 and quota.startswith("~12s  ")
+    assert "!C " in quota and "6%?* ~20m" in quota and "C5H 72%" in quota
+    assert quota.isascii() if glyphs == "ascii" else not quota.isascii()
 
 
 def test_seeded_quota_rows_share_monitor_order_pace_and_freshness(tmp_path: Path,

@@ -314,7 +314,7 @@ def test_context_mark_boundary() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_stale_pool_shows_age_and_never_marked() -> None:
+def test_stale_pool_without_a_verified_window_shows_age_without_warning() -> None:
     stale = _pool("x", "K-30D", remaining=0.35, left_pct=35.0, pace_pt=None, reserve="ok", pace_band="rest", stale=True, age_seconds=3 * 86400)
     data = StatuslineData(pools=[stale])
     plain = render_statusline(data, budget=120, color=False, unicode=True)

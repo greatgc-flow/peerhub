@@ -9,17 +9,19 @@ Explicit collection uses `peerhub observation refresh`. Automatic collection use
 | ag | `agy -p /usage` for quota and `agy -p /credits` for account status, both with `--output-format json --print-timeout Ns` from the workspace root | No model turn when agy recognises the slash command |
 
 Claude quota refresh uses an empty temporary working directory outside project settings discovery.
-The quota command disables settings sources and preserves the selected login. Relative login overrides resolve from the
-original probe workspace. Version and auth checks use the same temporary directory. If `auth status` rejects the
-settings-source option, it runs from that directory without the option.
-Claude quota refresh fails if the required `/usage` flag is rejected or Windows refuses probe tree containment.
+It runs `claude --setting-sources= --no-session-persistence /usage` and, on a version-cache miss,
+`claude --setting-sources= --version`. It tries `claude --setting-sources= auth status` first. If that command
+explicitly rejects the flag, it retries `claude auth status` in the same isolated directory within the original
+auth timeout. The launcher preserves the selected login and resolves relative overrides from the original probe workspace.
+A rejected `/usage` flag fails quota collection. A failed version lookup leaves the version unknown.
+Windows Job Object assignment failure prevents the probe from starting.
 On POSIX, cleanup checks that the owned process group has exited before removing the scratch folder.
 Descendants that leave that group are outside this check. Unconfirmed cleanup or abrupt parent exit can leave
 a `peerhub-claude-probe-*` directory under the system temporary directory for system temporary-file cleanup.
 
 ## agy slash-command guard
 
-From the wrong directory, agy can dispatch a model turn instead of recognising the slash command. One such `/usage` call consumed about 94k tokens. The probe applies these checks.
+If agy misrecognises `/usage` as a prompt, it can consume a model turn. The probe applies these checks.
 
 - refuses to spawn when the resolved cwd (parent of `_sys`) is not an existing directory or is the system temp directory (evidence_ref `agy_usage_cwd_refused`, nothing is started);
 - evaluates the raw JSON envelope after the run, whatever the exit code: `usage.total_tokens > 0` or `num_turns > 0` -> ERROR `agy_usage_consumed_tokens`; non-numeric token fields -> ERROR `agy_usage_unverifiable_tokens`; `command.name != "usage"` -> ERROR `agy_usage_not_a_command`. The response text is never parsed as quota in these cases. Non-JSON usage output keeps the legacy statusline-log fallback. The account probe also checks for zero tokens, zero turns and the expected `credits` command.
