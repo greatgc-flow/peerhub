@@ -13,6 +13,8 @@ from peerhub.cli.app import main
 from peerhub.cli.ask_capture_hint import incomplete_hint
 from peerhub.extensions import ask as ask_module
 from peerhub.extensions.adapters import cli_runtime
+from peerhub.extensions.adapters.event_parser import parse_provider_events
+from peerhub.extensions.adapters.registry import CX_SPEC
 from tests.communication.helpers import drain_stdin
 from tests.communication.test_reply_past_cap import _item
 
@@ -130,6 +132,60 @@ def test_replay_after_capture(tmp_path, monkeypatch, capsysbinary):
         assert "reply_issue" not in result
         assert result["response_record_id"] == original["response_record_id"]
     assert harness.provider_starts == 1
+
+
+@pytest.mark.parametrize(("case", "name", "complete", "tool_calls", "refusal_gap"), [
+    ("before", "item:sub_agent_activity", True, True, True),
+    ("unphased", "item:sub_agent_activity", True, True, True),
+    ("lifecycle", "item:sub_agent_activity", True, True, True),
+    ("no-reply", "item:sub_agent_activity", False, True, True),
+    ("after", "item:sub_agent_activity", False, True, True),
+    ("open", "item:sub_agent_activity", False, True, True),
+    ("overlapping", "item:sub_agent_activity", False, True, True),
+    ("unknown-event", "future.event", False, False, True),
+    ("unknown-phase", "phase:future", False, False, False),
+    ("unknown-text", "item:future_item", False, True, False),
+])
+def test_cx_sub_agent_activity_reply_proof(tmp_path, monkeypatch, capsysbinary, case, name, complete, tool_calls, refusal_gap):
+    thread, turn, final, completed = cx_records(0, 0)
+    activity = _line(_item("sub", "sub_agent_activity"))
+    start = _line(_item("sub", "sub_agent_activity", "item.started"))
+    middle = {
+        "before": [activity, final],
+        "unphased": [activity, _line(_item("final", "agent_message", text="OK"))],
+        "lifecycle": [start, _line(_item("sub", "sub_agent_activity", "item.updated")), activity, final],
+        "no-reply": [activity],
+        "after": [final, activity],
+        "open": [start, final],
+        "overlapping": [start, _line(_item("other", "sub_agent_activity")), final],
+        "unknown-event": [_line({"type": "future.event"}), final],
+        "unknown-phase": [_line(_item("m", "agent_message", text="maybe part of the reply", phase="future")), final],
+        "unknown-text": [_line(_item("m", "future_item", text="maybe part of the reply")), final],
+    }[case]
+    records = [thread, turn, *middle, completed]
+    harness = CaptureHarness(tmp_path, records, monkeypatch, capsysbinary)
+    first, replay = harness.ask("r"), harness.ask("r")
+    original, repeated = json.loads(first.stdout), json.loads(replay.stdout)
+    assert original["status"] == "delivered" and repeated["status"] == "recovered_terminal"
+    for output, result in ((first, original), (replay, repeated)):
+        assert output.rc == (0 if complete else 1)
+        assert result["reply_complete"] is complete
+        assert result["unknown_event_types"] == [name]
+        assert result["response"] == ("OK" if complete else None)
+        if complete:
+            assert "reply_issue" not in result
+            assert original["response_record_id"]
+            assert result["response_record_id"] == original["response_record_id"]
+        else:
+            assert result["reply_issue"] == "unsupported_event"
+            assert result["next_action"] == "resume_report_only"
+    assert harness.provider_starts == 1
+    assert main(["--db", str(tmp_path / "core.db"), "monitor", "open", original["record_id"], "--json"]) == 0
+    assert json.loads(capsysbinary.readouterr().out)["unknown_event_types"] == [name]
+
+    parser = parse_provider_events(CX_SPEC, b"".join(records))
+    assert parser.has_tool_calls is tool_calls
+    assert parser.refusal_evidence_incomplete is refusal_gap
 
 
 @pytest.mark.parametrize(("prefix", "event", "issue", "names"), [

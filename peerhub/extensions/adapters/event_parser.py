@@ -117,6 +117,8 @@ class IncrementalEventParser:
         self._cx_latest_activity_has_turn_completed = False
         self._cx_turn_started = False
         self._cx_open_reply_items: set[str] = set()
+        self._cx_open_sub_agent_items: set[str] = set()
+        self._cx_sub_agent_needs_reply = False
         self._cx_phases: dict[str, str] = {}
         self._cx_completions: dict[str, tuple[str, bytes]] = {}
         self._cx_retired: set[bytes] = set()
@@ -165,7 +167,7 @@ class IncrementalEventParser:
         return None
 
     def _note_unknown_type(self, name: object) -> None:
-        """Record an unknown provider type name that set the answer gap; non-string names are not recorded."""
+        """Record a provider type name for diagnostics; non-string names are not recorded."""
         if isinstance(name, str) and name:
             self._unknown_event_types.add(clean_unknown_type_name(name))
             if len(self._unknown_event_types) > MAX_UNKNOWN_EVENT_TYPES:
@@ -173,7 +175,7 @@ class IncrementalEventParser:
 
     @property
     def unknown_event_types(self) -> list[str]:
-        """Sorted unique unknown type names that withheld the reply (bounded)."""
+        """Sorted unique type names recorded for diagnostics (bounded)."""
         return sorted(self._unknown_event_types)[:MAX_UNKNOWN_EVENT_TYPES]
 
     @property
@@ -407,6 +409,8 @@ class IncrementalEventParser:
             line = bytes(self.pending)
             self.pending.clear()
             self._handle_line(line)
+        if self._cx_sub_agent_needs_reply or self._cx_open_sub_agent_items:
+            self._note_answer_gap("unsupported_event")
 
     def _handle_line(self, line_bytes: bytes) -> None:
         try:
@@ -585,8 +589,11 @@ class IncrementalEventParser:
                     # Unknown future items cannot establish absence of execution.
                     self.has_tool_calls = True
                     if item_type not in CX_TOOL_ITEMS:
-                        self._note_answer_gap("unsupported_event")
                         self._note_unknown_type(f"item:{item_type}")
+                        if item_type == "sub_agent_activity":
+                            self._cx_sub_agent_activity(cast("dict[str, Any]", item), ev_type == "item.completed")
+                        else:
+                            self._note_answer_gap("unsupported_event")
                 elif item_type == "agent_message":
                     self._cx_reply_item(cast(dict[str, Any], item), ev_type == "item.completed")
             if ev_type == "thread.started":
@@ -686,7 +693,7 @@ class IncrementalEventParser:
 
     def sandbox_start_failure(self) -> str | None:
         if (self.cx_turn_completed is None or self.turn_attribution_lost or self.parser_failed
-                or self._answer_gap or self._cx_command_order_lost or self._spec is None):
+                or self._answer_gap or self.refusal_evidence_incomplete or self._cx_command_order_lost or self._spec is None):
             return None
         causes: list[str] = []
         for attempt in reversed(self._cx_commands.values()):
@@ -698,6 +705,19 @@ class IncrementalEventParser:
             preferred = self._spec.preferred_command_start_failure
             return preferred if preferred in causes else causes[0]
         return None
+
+    def _cx_sub_agent_activity(self, item: dict[str, Any], completed: bool) -> None:
+        self.refusal_evidence_incomplete = True
+        self._cx_sub_agent_needs_reply = True
+        item_id = common.session_id(item.get("id"))
+        if item_id is None:
+            self._note_answer_gap("unsupported_event")
+        elif completed:
+            self._cx_open_sub_agent_items.discard(item_id)
+        elif item_id in self._cx_open_sub_agent_items or len(self._cx_open_sub_agent_items) < MAX_OPEN_REPLY_ITEMS:
+            self._cx_open_sub_agent_items.add(item_id)
+        else:
+            self._note_answer_gap("unsupported_event")
 
     def _cx_reply_item(self, item: dict[str, Any], completed: bool) -> None:
         explicit = item.get("phase")
@@ -749,6 +769,8 @@ class IncrementalEventParser:
                 return
         if phase != "progress":
             self._cx_oversized_unresolved = False
+            if self._cx_sub_agent_needs_reply and (phase == "final" or not self._cx_has_final_reply) and text.strip():
+                self._cx_sub_agent_needs_reply = False
             if phase == "final":
                 self._cx_final_messages.add(text)
             else:

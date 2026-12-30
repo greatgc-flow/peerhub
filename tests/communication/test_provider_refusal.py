@@ -493,6 +493,8 @@ def test_successful_answer_about_refusal_is_delivered(tmp_path, bridge_h, kind, 
     ("item.completed", {"id": "item_0", "type": "mcp_tool_call", "server": "test", "tool": "write", "arguments": {}, "status": "completed", "result": {"content": [], "structured_content": None}}),
     ("item.completed", {"id": "item_0", "type": "web_search", "query": "test"}),
     ("item.started", {"id": "item_0", "type": "future_action"}),
+    ("item.started", {"id": "item_0", "type": "sub_agent_activity"}),
+    ("item.completed", {"id": "item_0", "type": "sub_agent_activity"}),
 ])
 @pytest.mark.parametrize("refusal_first", [False, True])
 def test_cx_execution_at_any_point_prevents_refusal_settlement(tmp_path, bridge_h, event_type, item, refusal_first):

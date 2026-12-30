@@ -95,11 +95,11 @@ issue = "none (lesson added in 0.24.0)"
 
 [[lessons]]
 id = "unknown-event-types"
-updated = "0.47.22"
+updated = "unreleased"
 title = "Reply withheld: the provider CLI emitted unknown event types"
 keywords = ["unknown_event_types", "reply_complete", "withheld", "event", "drift", "version_drift"]
-symptom = "An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`."
-fix = """An unsupported event, item or phase can prevent PeerHub from verifying the reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
+symptom = "The ask result JSON or `peerhub monitor open ID --json` lists `unknown_event_types` names (`item:NAME` for an item type and `phase:NAME` for a reply phase). A reply withheld for an unsupported type has `reply_complete=false`."
+fix = """An unsupported event, item or phase can prevent PeerHub from verifying the reply. A complete cx reply can still list `item:sub_agent_activity` when the activity finished before the reply in the same completed turn. For a withheld reply, check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
 When the original ask used --fresh, `peerhub ask PEER --stream STREAM --request-id REQUEST_ID --fresh --json` is a replay without re-execution in the original scope. Match the original execution options. The replay shows only diagnostics for an incomplete reply, and withheld text stays hidden."""
 issue = "#1154"
 

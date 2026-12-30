@@ -121,6 +121,13 @@ def test_cx_sandbox_capture_gap():
     assert parse_provider_events(SPECS["cx"], data).sandbox_start_failure() is None
 
 
+def test_cx_sub_agent_activity_still_blocks_sandbox_start_failure_proof():
+    activity = {"type": "item.completed", "item": {"type": "sub_agent_activity", "id": "sub"}}
+    parser = parse_provider_events(SPECS["cx"], turn([activity, *attempt("one"), *attempt("two")]))
+    assert not parser.answer_loss
+    assert parser.sandbox_start_failure() is None
+
+
 def _deliver(monkeypatch, *, platform="win32", writable=False, returncode=0, resume=None):
     tape = Tape(sample("d"), returncode=returncode, display_truncated=True, termination_confirmed=True)
     process = Mock(side_effect=tape)
