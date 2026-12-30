@@ -128,6 +128,17 @@ def test_pace_until_moves_the_refill_with_the_window(refill_store, readers):
 
     report = diag_quota.read_quota_snapshot(refill_store.db_path, read_at=AT + 2)
     (moved,) = plan_report_after(report, until).sections["observations"].data["items"]
-    assert moved["payload"].get("pace_since") == {**BASELINE, "at": T - 600}
+    assert moved["payload"].get("pace_since") == {**BASELINE, "at": T - (until - report.read_at)}
     (reset,) = plan_report_after(report, R).sections["observations"].data["items"]
     assert "pace_since" not in reset["payload"]
+
+
+def test_pace_until_finds_the_crossing_of_the_shown_refill_pace(readers):
+    flags = ("--plan", "--max-pace-pp", "2", "--pace-until", epoch_to_iso(AT + 3 * 3600))
+    row, note = _row(readers(*flags), "cx R-7D")
+    assert "+4.00" in row
+    assert note == "paced from 03-20 01:20Z refill (100% left)"
+    plan = json.loads(readers(*flags, "--json"))
+    assert plan["pick"] is None
+    # The shown PACE reaches +2pp at 10% of the interval from the refill to reset.
+    assert plan["next"]["not_before"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T + (R - T) // 10 + 60))

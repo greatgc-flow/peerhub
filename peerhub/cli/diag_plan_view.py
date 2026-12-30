@@ -867,9 +867,14 @@ def _later_instants(data: Mapping[str, object], windows: Sequence[Mapping[str, A
         if not window["moves"]:  # its PACE stays as it is until the reset
             continue
         used = exact_used_share(0.0, window["remaining_fraction"])
-        shares = [used - Decimal(repr(PLAN_REST_PACE_PT)) / 100,  # PACE no longer calls for rest
-                  used * 100 / Decimal(repr(THREAT_PROJECTED_PERCENT)),  # the forecast no longer exhausts early
-                  *(used - Decimal(repr(limit)) / 100 for limit in ceilings.get(ref, ()))]  # PACE is under a ceiling
+        budget = Decimal(1)
+        if baseline := window["pace_since"]:
+            start = baseline["at"]
+            budget = Decimal(repr(baseline["remaining_fraction"]))
+            used = budget - Decimal(repr(window["remaining_fraction"]))
+        limits = (PLAN_REST_PACE_PT, *ceilings.get(ref, ()))
+        shares = [(used - Decimal(repr(limit)) / 100) / budget for limit in limits]
+        shares.append(used * 100 / (budget * Decimal(repr(THREAT_PROJECTED_PERCENT))))
         for share in shares:
             crossing = Decimal(repr(start)) + Decimal(repr(reset - start)) * share
             minute = float((floor(crossing / 60) + 1) * 60)  # the first whole minute strictly after

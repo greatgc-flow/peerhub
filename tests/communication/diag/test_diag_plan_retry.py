@@ -10,7 +10,9 @@ import pytest
 from peerhub.cli import diag_cmd
 from peerhub.cli.app import main
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+from peerhub.extensions.diag_read_model import plan_pools, plan_report_after
 from peerhub.extensions.dispatch_policy import PACT_PATH_ENV
+from peerhub.extensions.quota_projection import observation_measured_at
 from tests.communication.diag.test_diag_plan_339 import DAY, HOUR, NOW, _report
 
 pytestmark = [pytest.mark.unit]
@@ -103,12 +105,12 @@ def _assert_wait(step, ref, at, words="not before "):
 
 @pytest.mark.parametrize("items,argv,ref,at", [
     pytest.param([_five(), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="ceiling"),
-    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:08:00"),
-                 id="moved-window-reads-reset"),
+    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"),
+                 id="moved-window-still-open"),
     pytest.param([_five(0, _at("14:48:00")), _seven()], CEILING, "ag:G-5H", _at("14:48:00"), id="empty-short-later"),
     pytest.param([_five(0, _at("11:48:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="empty-short-sooner"),
     pytest.param([_five(), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-by-pace"),
-    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:08:00"), id="rest-gates-short"),
+    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-gates-short"),
     pytest.param([_five(), _issue_1283()], CEILING, "ag:G-7D", _at("03:16:00", 9), id="1283-ceiling"),
     pytest.param([_five(), _issue_1283()], (), "ag:G-7D", _at("03:16:00", 9), id="1283-forecast"),
     pytest.param([_five(), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"), "ag:G-7D",
@@ -120,6 +122,42 @@ def _assert_wait(step, ref, at, words="not before "):
 ])
 def test_next_waits_for_the_earliest_pickable_time(monkeypatch, capsys, items, argv, ref, at):
     _assert_wait(_next(monkeypatch, capsys, items, *argv), ref, at)
+
+
+@pytest.mark.parametrize("age", [AGE, 0.0], ids=["older-than-frame", "at-frame"])
+def test_pace_until_uses_the_pool_before_its_real_reset(monkeypatch, capsys, age):
+    until = NOW + HOUR
+    item = _five(.5, until + 60, observed=NOW - age, age=age)
+    step = _next(monkeypatch, capsys, [item], "--max-pace-pp=-60", "--pace-until", _iso(until),
+                 profiles={"ag.default": ["G-5H"]})
+    _assert_wait(step, "ag:G-5H", until)
+
+
+def test_retry_ignores_a_refill_captured_after_the_source_reading(monkeypatch, capsys):
+    observed, captured, read_at = (_at(clock) for clock in ("10:28:00", "10:30:00", "10:30:05"))
+    item = _five(.88, _at("15:00:00"), observed=observed, age=read_at - captured)
+    item["captured_at"] = _iso(captured)
+    item["payload"]["pace_since"] = {"at": captured, "remaining_fraction": 1.0}
+
+    plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", "--pace-until", _iso(_at("12:00:00")),
+                 profiles={"ag.default": ["G-5H"]}, read_at=read_at)
+    (row,) = plan["pools"]
+    assert row["routing_pace_pt"] == pytest.approx(2 + 2 / 3)
+    assert "pace_since" not in row
+    assert plan["pick"] is None
+    _assert_wait(plan["next"], "ag:G-5H", _at("10:37:00"))
+
+
+def test_replay_uses_a_full_pool_at_reset():
+    reset = NOW + HOUR
+    report = _report(_five(.5, reset))
+    replay = plan_report_after(report, reset)
+    (item,) = replay.sections["observations"].data["items"]
+    assert observation_measured_at(item) == report.read_at
+    assert item["payload"]["window_started_at"] == report.read_at
+    (_, row, health), = plan_pools(replay)
+    assert row["left_pct"] == 100
+    assert health["state"] == "ok"
 
 
 def test_text_and_json_name_the_time_and_the_refresh(monkeypatch, capsys):
