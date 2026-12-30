@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NotRequired, TypedDict, cast
 
+from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
 from peerhub.core.scalars import finite_converted_number, finite_number
 from peerhub.extensions.observation_model import ABSENT_FACT_REASONS
 from peerhub.extensions.pool_health import (
@@ -33,7 +34,8 @@ class PoolRow:
 
 
 def project_pool_rows(readings: list[PoolReading], frame_time: float, *,
-                      exclude_unavailable: bool = False, require_consumers: bool = True) -> list[PoolRow]:
+                      exclude_unavailable: bool = False, require_consumers: bool = True,
+                      scoped_statusline: bool = False) -> list[PoolRow]:
     """Project each reading and apply the scoped weekly dependency to its effective facts."""
     healths = [pool_health(row["reading"], None, frame_time) for row in readings]
     descriptors: list[PoolReading] = readings
@@ -46,10 +48,43 @@ def project_pool_rows(readings: list[PoolReading], frame_time: float, *,
     result: list[PoolRow] = []
     for row, own in zip(descriptors, healths):
         parent = parents.get(id(row))
-        effective = own if parent is None else limit_pool_health(
-            own, health_by_row[id(parent)], parent["reading"].get("resource_pool_ref"))
+        effective = own
+        if parent is not None:
+            parent_health = health_by_row[id(parent)]
+            effective = (_statusline_parent_health(row, own, parent, parent_health) if scoped_statusline else
+                         limit_pool_health(own, parent_health, parent["pool_ref"]))
         result.append(PoolRow(row, own, effective, parent))
     return result
+
+
+def _statusline_parent_health(child: PoolReading, own: PoolHealth, parent: PoolReading,
+                              health: PoolHealth) -> PoolHealth:
+    child_reading, parent_reading = child["reading"], parent["reading"]
+    child_raw, parent_raw = child_reading.get("payload"), parent_reading.get("payload")
+    scope = cast(Mapping[str, object], child_raw).get("account_scope") if isinstance(child_raw, Mapping) else None
+    parent_scope = (cast(Mapping[str, object], parent_raw).get("account_scope")
+                    if isinstance(parent_raw, Mapping) else None)
+    reset = health["reset_in_seconds"]
+    if (scope or parent_scope) and scope != parent_scope:
+        return own
+    if not isinstance(scope, str) or not scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX) or reset is None:
+        return limit_pool_health(own, health, parent["pool_ref"])
+    for reading in (child_reading, parent_reading):
+        age = finite_number(reading.get("age_seconds"))
+        skew = finite_number(reading.get("skew_seconds"))
+        if age is None or age < 0 or (skew is not None and skew > age):
+            return own
+    remaining, cap = own["remaining_fraction"], health["remaining_fraction"]
+    if remaining is None or cap is None or own["state"] == "reset":
+        return own
+    if reset <= 0:
+        child_age = finite_number(child_reading.get("age_seconds"))
+        child_skew = finite_number(child_reading.get("skew_seconds")) or 0
+        if cap < remaining and child_age is not None and child_age - child_skew >= -reset:
+            return {**own, "state": "reset", "left_pct": None, "remaining_fraction": None,
+                    "reset_in_seconds": reset}
+        return own
+    return limit_pool_health(own, health, parent["pool_ref"], allow_stale=True)
 
 
 def monitor_reading(item: Reading, read_at: float, elapsed: float) -> Reading:

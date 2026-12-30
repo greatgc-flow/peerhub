@@ -349,6 +349,40 @@ def test_posix_probe_cleanup_after_the_leader_exited(monkeypatch, reused):
     assert killed == ([] if reused else [proc])
 
 
+@pytest.mark.parametrize("group_exits", [True, False])
+def test_posix_strict_cleanup_confirms_empty_group(monkeypatch, group_exits):
+    from types import SimpleNamespace
+
+    class Probe:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    events = []
+    elapsed = [0.0]
+
+    def verify(pid, signal):
+        assert pid == Probe.pid and signal == 0
+        events.append("verify")
+        if group_exits and events.count("verify") == 2:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(common, "os", SimpleNamespace(name="posix", killpg=verify))
+    monkeypatch.setattr(common, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(common, "sleep", lambda duration: elapsed.__setitem__(0, elapsed[0] + duration))
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: Probe())
+    monkeypatch.setattr(common, "is_native_probe", lambda _: True)
+    monkeypatch.setattr(common, "kill_process_tree", lambda *_a, **_k: events.append("kill") or True)
+    owner = common.ProbeCancellation()
+    proc = owner.spawn(["fixture"], require_tree=True)
+    assert owner.finish(proc) is group_exits
+    assert events[0] == "kill" and events.count("verify") >= 2
+
+
 def test_command_identity_rejects_invalid_paths(monkeypatch):
     from peerhub.extensions.adapters import common as adapter_common
 

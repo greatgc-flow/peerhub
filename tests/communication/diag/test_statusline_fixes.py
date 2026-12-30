@@ -326,6 +326,62 @@ raise SystemExit(main(["--db", "pyproject.toml", "statusline", "--glyphs", "unic
     assert time.monotonic() - started < 5
 
 
+@pytest.mark.parametrize("state", ["import-lock", "late-result"])
+def test_busy_cue_does_not_reenter_collection_imports(state: str) -> None:
+    code = _SUBPROCESS_PREAMBLE + """
+import threading
+from types import SimpleNamespace
+os.environ["COLUMNS"] = "80"
+statusline_cmd.DRAW_DEADLINE_SECONDS = .25
+if sys.argv[1] == "import-lock":
+    class StallImport:
+        def find_spec(self, name, path=None, target=None):
+            if name == "peerhub.cli.statusline_view":
+                threading.Event().wait(2)
+                os.write(2, b"collector import resumed")
+    sys.meta_path.insert(0, StallImport())
+else:
+    collect = statusline_cmd._draw_with_status
+    def late(*args, **kwargs):
+        rendered, stalled = collect(*args, **kwargs)
+        assert not stalled
+        statusline_cmd.time = SimpleNamespace(monotonic=lambda: time.monotonic() + 1)
+        def forbidden(*args, **kwargs):
+            os._exit(92)
+        statusline_cmd._busy_cue = forbidden
+        return rendered, stalled
+    statusline_cmd._draw_with_status = late
+    statusline_cmd._collect = lambda *a, **kw: "obsolete frame"
+raise SystemExit(main(["statusline", "--glyphs", "ascii"]))
+"""
+    proc = subprocess.run([sys.executable, "-B", "-c", code, state], input=b"{}",
+                          capture_output=True, timeout=8)
+    assert (proc.returncode, proc.stdout.strip(), proc.stderr) == (0, b"peerhub: busy", b"")
+
+
+def test_statusline_resolves_relative_config_in_session_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.core import peer_kinds
+    from peerhub.extensions import monitor_read_model
+
+    workspace = Path.cwd() / "fixture-session-workspace"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "fixture-login")
+    monkeypatch.setattr(monitor_system, "host_readings", dict)
+    monkeypatch.setattr(monitor_system, "probe_gpus", lambda **_: {})
+    monkeypatch.setattr(peer_kinds, "_quota_auth_identity", lambda _kind, root, **_: root.as_posix())
+    monkeypatch.setattr("peerhub.cli.monitor.store_profiles", lambda _: ([], None, None))
+    observed: list[str | None] = []
+
+    def frame(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        observed.append(kwargs["quota_scope"]("cc"))
+        return {}
+
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", frame)
+    args = build_parser().parse_args(["statusline"])
+    envelope = json.dumps({"workspace": {"current_dir": str(workspace)}})
+    statusline_cmd.draw_statusline(args, stdin=io.StringIO(envelope), store_selector=lambda _: Path(__file__))
+    assert observed == [peer_kinds.quota_account_scope("cc", config_root=workspace / "fixture-login")]
+
+
 def test_draw_does_not_load_validators_or_unrelated_commands() -> None:
     code = _SUBPROCESS_PREAMBLE + """
 from contextlib import redirect_stdout

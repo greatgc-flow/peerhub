@@ -369,6 +369,117 @@ def test_statusline_host_goldens(columns: int, expected: str) -> None:
 _WIDE_QUOTA_ROW = "~2m  X 83%+12  !C :|...... 6%+17  !F :|...... 3%+20  !G #.....|. 16%+65  G5H 80%-1  !3P ...|.... 0%+45"
 
 
+_REVIEW_SCOPE = "account-v1:" + "a" * 64
+
+
+def _review_reading(pool: str, left: float, at: int, *, peer: str = "cc", reset: int = 4000,
+                    scope: str = _REVIEW_SCOPE) -> dict[str, Any]:
+    return {"peer_id": peer, "kind": "quota", "pool_ref": f"quota:cc:{pool}", "source": "fixture",
+            "observation_id": f"{peer}-{pool}-{at}", "effective_at_us": at * 1_000_000,
+            "state": "MEASURED", "stored_state": "MEASURED", "ttl_seconds": 300,
+            "last_measurements": {"account_scope": scope, "remaining_fraction": left,
+                                  "window_started_at": 100, "resets_at": reset, "capture_complete": True}}
+
+
+def _review_frame(rows: list[dict[str, Any]], now: int, *, plan: bool = False) -> list[dict[str, Any]]:
+    from peerhub.cli.monitor_view import frame_facts, prepare_payload
+
+    observations = []
+    for item in rows:
+        age = now - item["effective_at_us"] / 1_000_000
+        state = "STALE" if item["state"] == "MEASURED" and age >= 300 else item["state"]
+        observations.append({**item, "age_seconds": age, "state": state})
+    profiles = [{"profile": f"cc.{name}", "fields": {"pools": {"value": pools}}}
+                for name, pools in (("all", ["C-7D"]), ("scoped", ["C-7D", "F-7D"]))]
+    accounts = [{"peer_id": "cc", "plan": "max", "state": "MEASURED"}] if plan else []
+    return frame_facts(prepare_payload({"read_at": now, "configured_profiles": profiles,
+                                       "_human_observations": observations, "_human_quota_accounts": accounts},
+                                      view="plain", links=False, quota_scope=lambda _: _REVIEW_SCOPE)).pools
+
+
+def test_statusline_partial_refresh_keeps_warning_through_verified_reset() -> None:
+    old = _review_reading("C-7D", .06, 200)
+    failure = _review_reading("C-7D", .06, 1400)
+    failure.update(state="UNKNOWN", stored_state="UNKNOWN",
+                   last_measurements={"account_scope": _REVIEW_SCOPE},
+                   _prior_measurement=old["last_measurements"], _prior_age=1200,
+                   _prior_observed_at="1970-01-01T00:03:20+00:00")
+    frame = _review_frame([failure], 1400)
+    assert "!C " in render_statusline(StatuslineData(pools=frame), unicode=False)
+    assert render_statusline(StatuslineData(pools=_review_frame([failure], 4000)), unicode=False).endswith("C ?")
+
+
+def test_statusline_scoped_parent_caps_reserve_past_ttl() -> None:
+    rows = [_review_reading("C-7D", .06, 400, reset=1200), _review_reading("F-7D", .52, 550)]
+
+    def child(now: int) -> dict[str, Any]:
+        return next(row for row in _review_frame(rows, now) if row["pool"] == "F-7D")
+
+    assert child(650)["health"]["left_pct"] == 6
+    assert child(700)["health"]["left_pct"] == 6 and child(700)["health"]["stale"]
+    assert child(1200)["health"]["state"] == "reset"
+    rows[1] = _review_reading("F-7D", .55, 1201)
+    assert child(1202)["health"]["left_pct"] == pytest.approx(55)
+
+
+def test_statusline_newer_alias_and_local_plan_retirement_win() -> None:
+    old, newer = _review_reading("C-7D", .06, 300), _review_reading("C-7D", .52, 400, peer="cc-alias")
+    assert _review_frame([old, newer], 900)[0]["health"]["left_pct"] == 52
+    local = _review_reading("F-7D", .52, 800)
+    foreign = _review_reading("C-5H", .8, 890, scope="account-v1:" + "b" * 64)
+    frame = _review_frame([old, local, foreign], 900, plan=True)
+    assert next(row for row in frame if row["pool"] == "C-7D")["state"] == "n/a"
+
+
+def test_statusline_scoped_sql_history_keeps_its_own_clocks() -> None:
+    import sqlite3
+    from contextlib import closing
+    from datetime import datetime, timezone
+
+    from peerhub.core.migrations import get_migration_registry
+    from peerhub.extensions.monitor_quota import read_human_quota
+    from peerhub.extensions.observation import ObservationStore, _DDL
+    from peerhub.extensions.observation_model import EvidenceState, Observation
+
+    pool = "quota:cc:C-7D"
+    foreign = "account-v1:" + "b" * 64
+
+    def stamp(seconds: int) -> str:
+        return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        for migration in get_migration_registry():
+            migration.apply(conn)
+        conn.executescript(_DDL)
+        conn.execute("INSERT INTO resource_pools(resource_pool_id, provider, kind, metadata_json) VALUES(?,?,?,?)",
+                     (pool, "cc", "QUOTA", "{}"))
+
+        def seed(name: str, scope: str, observed: int, captured: int, reserve: float | None) -> None:
+            facts = ({"remaining_fraction": reserve, "window_started_at": 50, "resets_at": 4000}
+                     if reserve is not None else {"condition": "fixture_failure"})
+            ObservationStore.append(conn, Observation(
+                observation_id=name, subject_ref="cc", resource_pool_ref=pool, kind="quota", source="fixture",
+                state=EvidenceState.MEASURED if reserve is not None else EvidenceState.ERROR,
+                observed_at=stamp(observed), captured_at=stamp(captured),
+                payload={"account_scope": scope, **facts}))
+
+        seed("old-local", _REVIEW_SCOPE, 100, 101, .06)
+        seed("intervening-foreign", foreign, 1475, 1475, .88)
+        seed("local-error", _REVIEW_SCOPE, 1400, 1500, None)
+        seed("new-foreign", foreign, 1590, 1550, .91)
+        readings, _ = read_human_quota(conn, ["capacity"], [{
+            "peer_id": "cc", "pool_ref": pool, "kind": "quota", "observation_id": "new-foreign",
+            "state": "MEASURED", "skew_seconds": 40, "freshness_basis": "observed_at",
+        }], 1580, quota_scope=lambda _: _REVIEW_SCOPE)
+    local, = readings
+    assert local["observation_id"] == "local-error" and local["skew_seconds"] == -100
+    assert local["freshness_basis"] == "captured_at"
+    assert local["_prior_measurement"]["remaining_fraction"] == .06
+    assert local["_prior_captured_at"] == stamp(101)
+    assert "!C " in render_statusline(StatuslineData(pools=_review_frame(readings, 1580)), unicode=False)
+
+
 def test_shared_oldest_age_at_80_columns() -> None:
     rows = [
         _pool("x", "X-7D", left_pct=83, pace_pt=12, age_seconds=60),

@@ -35,7 +35,8 @@ def project_monitor(payload: dict[str, Any], *,
     display = display_retired_windows(payload, quota_scope=quota_scope)
     capacity = as_dict(as_dict(as_dict(display.get("groups")).get("capacity")).get("data"))
     observations = dict_items(display.get("_human_observations", capacity.get("observations")))
-    display = with_retained_quota(display)
+    if quota_scope is None:
+        display = with_retained_quota(display)
     read_at = finite_number(display.get("read_at"))
     if read_at is None:
         return display
@@ -43,7 +44,7 @@ def project_monitor(payload: dict[str, Any], *,
     model = build_monitor_view_model({**display, "_persisted_refresh": persisted_refresh(observations)},
                                      read_at=now, profile_inputs=frame_consumers(display),
                                      store_selection=as_dict(display.get("store_selection")),
-                                     refresh=display.get("_refresh_outcomes"))
+                                     refresh=display.get("_refresh_outcomes"), scoped_statusline=quota_scope is not None)
     return {**display, "decision": model.decision, "_monitor_model": model}
 
 

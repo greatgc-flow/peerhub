@@ -14,6 +14,15 @@ DEFAULT_COLUMNS = 80
 WIDTH_MARGIN = 4
 
 
+def use_unicode(mode: str, *, stdout_encoding: str | None) -> bool:
+    """Decide whether to use Unicode glyphs."""
+    if mode == "unicode":
+        return True
+    if mode == "ascii":
+        return False
+    return (stdout_encoding or "").lower().startswith("utf")
+
+
 @dataclass(frozen=True)
 class SessionInput:
     """Optional session fields extracted from Claude Code's statusline JSON."""

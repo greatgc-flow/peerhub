@@ -136,7 +136,7 @@ class ProbeCancellation:
         self._lock = Lock()
         self._closed = False
         self._processes: dict[subprocess.Popen[str], win_job.Job | None] = {}
-        self._strict_jobs: set[subprocess.Popen[str]] = set()
+        self._strict_trees: set[subprocess.Popen[str]] = set()
         self._tree_exits: WeakKeyDictionary[subprocess.Popen[str], bool] = WeakKeyDictionary()
         self._warnings: list[str] = []
 
@@ -156,7 +156,7 @@ class ProbeCancellation:
                 try:
                     proc = self._spawn_windows(command, options, require_tree=require_tree)
                     if require_tree and self._processes[proc] is not None:
-                        self._strict_jobs.add(proc)
+                        self._strict_trees.add(proc)
                     return proc
                 except win_job.ProbeResumeError as exc:
                     self._warnings.append(str(exc))
@@ -164,6 +164,8 @@ class ProbeCancellation:
             options["start_new_session"] = True
             proc: subprocess.Popen[str] = subprocess.Popen(command, **options)
             self._processes[proc] = None
+            if require_tree and is_native_probe(proc):
+                self._strict_trees.add(proc)
             return proc
 
     def _spawn_windows(self, command: Sequence[str], options: dict[str, Any], *,
@@ -210,7 +212,8 @@ class ProbeCancellation:
             raise
 
     @staticmethod
-    def _terminate(proc: subprocess.Popen[str], job: win_job.Job | None) -> None:
+    def _terminate(proc: subprocess.Popen[str], job: win_job.Job | None, *,
+                   confirm_group: bool = False) -> bool | None:
         if os.name == "nt":
             with suppress(Exception):
                 if job is not None:
@@ -218,24 +221,38 @@ class ProbeCancellation:
                 elif proc.poll() is None:
                     proc.kill()
                 else:
-                    return
+                    return None
             with suppress(Exception):
                 proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
-            return
+            return None
         import psutil
 
         # An exited leader can leave children in its group. poll() reaps it, so a live process under its pid is
         # someone else's: the id was reused and the group is not ours to signal.
         poll = getattr(proc, "poll", None)
         if not callable(poll) or (poll() is not None and psutil.pid_exists(proc.pid)):
-            return
+            return False if confirm_group else None
+        deadline = monotonic() + PROBE_EXIT_WAIT_SECONDS
         try:
             if not kill_process_tree(proc, timeout=PROBE_TREE_KILL_TIMEOUT_SECONDS):
                 with suppress(OSError):
                     proc.kill()
         finally:
             with suppress(AttributeError, OSError, subprocess.TimeoutExpired):
-                proc.wait(timeout=PROBE_EXIT_WAIT_SECONDS)
+                proc.wait(timeout=max(0.0, deadline - monotonic()) if confirm_group else PROBE_EXIT_WAIT_SECONDS)
+        if not confirm_group:
+            return None
+        while True:
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                return False
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            sleep(min(.01, remaining))
 
     @staticmethod
     def _finish_strict_job(proc: subprocess.Popen[str], job: win_job.Job) -> bool:
@@ -258,15 +275,18 @@ class ProbeCancellation:
     def _finish(self, proc: subprocess.Popen[str]) -> bool | None:
         if proc in self._processes:
             job = self._processes.pop(proc)
-            if job is not None and proc in self._strict_jobs:
-                self._strict_jobs.remove(proc)
-                self._tree_exits[proc] = self._finish_strict_job(proc, job)
+            if proc in self._strict_trees:
+                self._strict_trees.remove(proc)
+                if job is not None:
+                    self._tree_exits[proc] = self._finish_strict_job(proc, job)
+                else:
+                    self._tree_exits[proc] = self._terminate(proc, None, confirm_group=True) is True
             else:
                 self._terminate(proc, job)
         return self._tree_exits.get(proc)
 
     def finish(self, proc: subprocess.Popen[str]) -> bool | None:
-        """Finish ownership and return tree-exit evidence when strict job accounting is available."""
+        """Finish ownership and return exit evidence for a strict job or process group."""
         with self._lock:
             return self._finish(proc)
 

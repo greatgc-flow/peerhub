@@ -81,19 +81,23 @@ def _default_store_selector(cwd: str | None, explicit_db: str | None,
     return Path(selection.path)
 
 
-def _default_frame_reader(db_path: str, session_id: str | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _default_frame_reader(db_path: str, session_id: str | None,
+                          current_dir: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     from peerhub.cli.monitor import store_profiles
     from peerhub.cli.monitor_layout import as_dict
     from peerhub.cli.monitor_view import frame_facts, prepare_payload
+    from peerhub.core.peer_kinds import ALIASES, quota_config_path
     from peerhub.extensions.caller import session_reader
     from peerhub.extensions.diag_quota import runtime_quota_scope
     from peerhub.extensions.monitor_read_model import render_monitor_frame
 
     environment = dict(os.environ)
+    workspace = Path(current_dir).resolve() if current_dir else Path.cwd()
 
     @lru_cache(maxsize=None)
     def scope_for(peer: str) -> str | None:
-        return runtime_quota_scope(peer, env=environment)
+        root = quota_config_path(ALIASES.get(peer, peer), environment, workspace=workspace)
+        return runtime_quota_scope(peer, config_root=root, env=environment)
 
     payload = render_monitor_frame(db_path, ["capacity", "activity"], human=True, sample_system=False,
                                    activity_reader=session_reader(session_id), quota_scope=scope_for)
@@ -158,7 +162,7 @@ def _collect(
         activity, pools = {}, []
         if db is not None and db.is_file():
             activity, pools = (frame_reader(str(db)) if frame_reader is not None
-                               else _default_frame_reader(str(db), session.session_id))
+                               else _default_frame_reader(str(db), session.session_id, session.current_dir))
     except Exception:
         activity, pools = {}, []
 
@@ -175,15 +179,15 @@ def _collect(
 
 def _busy_cue(args: argparse.Namespace, env: Mapping[str, str] | None = None,
              stdout_encoding: str | None = None) -> str:
-    from peerhub.cli.monitor_layout import fit_text
-    from peerhub.cli.statusline_input import resolve_budget
-    from peerhub.cli.statusline_view import use_unicode
+    from peerhub.cli.statusline_input import resolve_budget, use_unicode
 
     budget = resolve_budget(env)
-    label = "peerhub: busy"
+    if budget >= len("peerhub: busy"):
+        return "peerhub: busy"
+    if budget >= len("busy"):
+        return "busy"
     encoding = getattr(sys.stdout, "encoding", None) if stdout_encoding is None else stdout_encoding
-    return fit_text(label if budget >= len(label) else "busy", budget,
-                    use_unicode(args.glyphs, stdout_encoding=encoding))
+    return "busy"[:budget - 1] + ("…" if use_unicode(args.glyphs, stdout_encoding=encoding) else "~")
 
 
 def _draw_with_status(
@@ -195,9 +199,11 @@ def _draw_with_status(
     env: Mapping[str, str] | None = None,
     store_selector: Callable[[str | None], Path | None] | None = None,
     frame_reader: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]] | None = None,
+    busy_cue: str | None = None,
 ) -> tuple[str, bool]:
+    cue = busy_cue if busy_cue is not None else _busy_cue(args, env, stdout_encoding)
     if time.monotonic() >= deadline_at:
-        return _busy_cue(args, env, stdout_encoding), True
+        return cue, True
     result: list[str] = []
 
     def collect() -> None:
@@ -213,7 +219,7 @@ def _draw_with_status(
     worker = threading.Thread(target=collect, daemon=True)
     worker.start()
     worker.join(timeout=max(0.0, deadline_at - time.monotonic()))
-    return (result[0], False) if result else (_busy_cue(args, env, stdout_encoding), True)
+    return (result[0], False) if result else (cue, True)
 
 
 def draw_statusline(
@@ -269,10 +275,11 @@ def run_statusline(args: argparse.Namespace) -> int:
 
     deadline_at = time.monotonic() + DRAW_DEADLINE_SECONDS
     try:
-        rendered, stalled = _draw_with_status(args, deadline_at=deadline_at - OUTPUT_RESERVE_SECONDS)
+        cue = _busy_cue(args)
+        rendered, stalled = _draw_with_status(args, deadline_at=deadline_at - OUTPUT_RESERVE_SECONDS, busy_cue=cue)
         output_start = time.monotonic()
         if not stalled and output_start >= deadline_at:
-            rendered, stalled = _busy_cue(args), True
+            rendered, stalled = cue, True
         if stalled:
             # A late wake-up can consume the reserve before output even starts.
             deadline_at = max(deadline_at, output_start + OUTPUT_RESERVE_SECONDS)

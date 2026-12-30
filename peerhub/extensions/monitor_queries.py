@@ -572,20 +572,26 @@ def activity_rows(conn: sqlite3.Connection, now: float, generation: str | None, 
         return []  # no Bridge activity was ever recorded in this store
 
 
-def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float) -> list[sqlite3.Row]:
+def quota_evidence_rows(conn: sqlite3.Connection, ids: list[str], now: float, *,
+                        scoped_history: bool = False) -> list[sqlite3.Row]:
+    history = ("AND json_extract(s.payload_json, '$.account_scope')="
+               "CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json, '$.account_scope') END "
+               if scoped_history else "AND s.effective_at_us>? ")
+    params = ids if scoped_history else [round((now - QUOTA_MAX_AGE_SECONDS) * 1_000_000), *ids]
     return conn.execute(
         "SELECT o.observation_id, o.capture_seq, o.payload_json, m.payload_json AS prior_payload, m.state AS prior_state, "
-        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples, "
+        "m.effective_at_us AS prior_at_us, m.observed_at AS prior_observed_at, m.captured_at AS prior_captured_at, "
+        "m.capture_seq AS prior_capture_seq, " + QUOTA_PROJECTION_SAMPLE_COUNT_SQL + " AS samples, "
         f"{quota_refill_sql('o')} AS pace_since, {quota_refill_sql('m')} AS prior_pace_since "
         "FROM observations o LEFT JOIN observations m ON m.capture_seq=(SELECT s.capture_seq FROM observations s "
         "WHERE o.state IN ('ERROR','UNKNOWN') AND o.kind='quota' AND o.resource_pool_ref IS NOT NULL "
         "AND s.subject_ref=o.subject_ref AND s.resource_pool_ref=o.resource_pool_ref AND s.kind='quota' "
         "AND s.state IN ('MEASURED','ABSENT') AND json_valid(s.payload_json) "
-        "AND s.effective_at_us>? "
+        + history +
         "AND (s.effective_at_us,s.capture_seq)<(o.effective_at_us,o.capture_seq) "
         "ORDER BY s.effective_at_us DESC,s.capture_seq DESC LIMIT 1) "
         "WHERE o.observation_id IN (" + ",".join("?" for _ in ids) + ")",
-        [round((now - QUOTA_MAX_AGE_SECONDS) * 1_000_000), *ids],
+        params,
     ).fetchall()
 
 

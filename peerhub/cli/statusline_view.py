@@ -31,7 +31,7 @@ from peerhub.cli.monitor_leads_view import (
 )
 from peerhub.cli.monitor_system_view import running_counts
 from peerhub.cli.quota_format import BAR_CELLS, quota_bar
-from peerhub.cli.statusline_input import DEFAULT_COLUMNS, WIDTH_MARGIN, SessionInput
+from peerhub.cli.statusline_input import DEFAULT_COLUMNS, WIDTH_MARGIN, SessionInput, use_unicode as use_unicode
 from peerhub.core.quota_policy import format_pace
 from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX
 from peerhub.core.scalars import finite_number, is_finite_number
@@ -92,15 +92,6 @@ def use_color(
     if mode == "never":
         return False
     return stdout_is_tty or not stdin_is_tty
-
-
-def use_unicode(mode: str, *, stdout_encoding: str | None) -> bool:
-    """Decide whether to use Unicode glyphs."""
-    if mode == "unicode":
-        return True
-    if mode == "ascii":
-        return False
-    return (stdout_encoding or "").lower().startswith("utf")
 
 
 def pool_needs_attention(row: Mapping[str, Any]) -> bool:

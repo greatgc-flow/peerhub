@@ -33,7 +33,7 @@ from peerhub.cli.monitor_layout import (
 from peerhub.cli.monitor_links import osc_link
 from peerhub.cli.monitor_legend import QUOTA_NA, RESET_PENDING_NOTE
 from peerhub.cli.quota_format import account_qualifiers, format_duration, format_left_percent, format_pool_pace, quota_fact_stamp
-from peerhub.core.peer_kinds import ALIASES
+from peerhub.core.peer_kinds import ALIASES, QUOTA_ACCOUNT_SCOPE_PREFIX
 from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_scope_reason
 from peerhub.extensions.monitor_alerts import pool_out_alerts
 from peerhub.extensions.monitor_quota import peer_quota
@@ -41,6 +41,7 @@ from peerhub.extensions.observation_model import (
     QUOTA_MAX_AGE_SECONDS,
     QUOTA_PROBE_LOAD_DELAY,
     QUOTA_PROBE_LOAD_LABEL,
+    instant_us,
     is_peer_quota_load_delay,
     quota_probe_timed_out,
 )
@@ -48,6 +49,34 @@ from peerhub.extensions.pool_health import PoolHealth
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, monitor_reading, project_pool_rows
 from peerhub.extensions.quota_restarts import available_credit_count
 from peerhub.extensions.quota_windows import EXPIRED_WINDOW_REASON, FAMILIES, omitted_plan_windows, pool_family, quota_reset_at, quota_window_timing
+
+
+def _verified_scope(raw: dict[str, Any]) -> bool:
+    scope = raw.get("account_scope")
+    return isinstance(scope, str) and scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX)
+
+
+def _retain_scoped_statusline_reading(item: dict[str, Any], now: float) -> dict[str, Any]:
+    if item.get("state") not in {"UNKNOWN", "ERROR"} or item.get("reason") == "scope_mismatch":
+        return item
+    prior = as_dict(item.get("_prior_measurement"))
+    scope = as_dict(item.get("last_measurements")).get("account_scope")
+    age = finite_number(item.get("_prior_age"))
+    reserve = finite_number(prior.get("remaining_fraction"))
+    observed, captured = item.get("_prior_observed_at"), item.get("_prior_captured_at")
+    if (not _verified_scope(prior) or prior.get("account_scope") != scope or age is None or age < 0
+            or reserve is None or not 0 <= reserve <= 1 or not isinstance(observed, str)):
+        return item
+    try:
+        skew = (instant_us(observed) - instant_us(captured)) / 1_000_000 if isinstance(captured, str) else None
+    except ValueError:
+        return item
+    retained = {**item, "state": "STALE", "stored_state": "MEASURED", "_retained_quota": True,
+                "last_measurements": prior, "measurements": None, "resets_at": prior.get("resets_at"),
+                "age_seconds": age, "effective_at_us": round((now - age) * 1_000_000),
+                "_capture_seq": item.get("_prior_capture_seq", 0), "projection_samples": 0,
+                "observed_at": observed, "captured_at": captured, "skew_seconds": skew, "reason": None}
+    return retained if quota_reset_at(retained, prior, now) is not None else item
 
 
 POOLS_CAP = 8
@@ -261,6 +290,8 @@ def display_retired_windows(payload: dict[str, Any], *,
     if "_human_observations" in payload and not age_only:
         original = observations
         observations = _scoped_display_observations(original, quota_scope)
+        if quota_scope is not None and (at := finite_number(payload.get("read_at"))) is not None:
+            observations = [_retain_scoped_statusline_reading(item, at) for item in observations]
         if "capacity" in groups:
             original_ids = {id(item) for item in original}
             masked = {item["observation_id"]: item for item in observations if id(item) not in original_ids and item.get("observation_id")}
@@ -276,11 +307,13 @@ def display_retired_windows(payload: dict[str, Any], *,
              and item.get("plan")
              and not item.get("probe_error") and not item.get("plan_changed")}
     elapsed = finite_number(payload.get("display_elapsed_seconds")) or 0
-    replacements = omitted_plan_windows(observations, plans)
+    replacements = omitted_plan_windows(observations, plans, scoped_only=quota_scope is not None)
     read_at = finite_number(payload.get("read_at"))
     if read_at is not None:
         for item in observations:
             remaining, reset_at = quota_window_timing(item, read_at)
+            if quota_scope is not None and reset_at is not None and _verified_scope(as_dict(item.get("last_measurements"))):
+                continue  # The status line projects reset from the retained account/window facts.
             if remaining is not None and remaining <= elapsed:
                 key = (str(item.get("peer_id")), str(item["pool_ref"]))
                 replacements.setdefault(key, {**item, "state": "ABSENT", "stored_state": "ABSENT",

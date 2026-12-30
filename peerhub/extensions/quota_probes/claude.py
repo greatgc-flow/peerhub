@@ -191,6 +191,10 @@ def _parse_claude_usage(
     return rows, complete and section is None, timezone_error
 
 
+class _TreeExitUnconfirmed(OSError):
+    """The scratch directory must stay until the owned tree has exited."""
+
+
 class ClaudeProbeLauncher:
     """Keep one isolated directory alive across the calls in a Claude refresh."""
 
@@ -228,10 +232,15 @@ class ClaudeProbeLauncher:
             self._closed = True
             self._cleanup()
 
+    def run_version(self, timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
+        return self.run(["--setting-sources=", "--version"], timeout, cancellation)
+
     @contextmanager
     def _cwd(self) -> Generator[str, None, None]:
         with self._lock:
-            if self._closed or self._cleanup_unconfirmed:
+            if self._cleanup_unconfirmed:
+                raise _TreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
+            if self._closed:
                 raise OSError("Claude probe launcher is closed")
             if self._directory is None:
                 parent = Path(gettempdir()).resolve()
@@ -276,7 +285,7 @@ class ClaudeProbeLauncher:
                             with self._lock:
                                 self._cleanup_unconfirmed = True
                     if exited is False:
-                        raise OSError("Claude probe tree exit could not be confirmed")
+                        raise _TreeExitUnconfirmed("Claude probe tree exit could not be confirmed")
                 return subprocess.CompletedProcess(argv, getattr(proc, "returncode", -1), stdout, stderr)
             except subprocess.TimeoutExpired:
                 if common.is_native_probe(proc):
@@ -287,6 +296,11 @@ class ClaudeProbeLauncher:
                     if (pipe := getattr(proc, name, None)) is not None:
                         with suppress(OSError):
                             pipe.close()
+
+
+def restricted_version_launcher(peer: str, sys_dir: Path | None) -> ClaudeProbeLauncher | None:
+    """Own a restricted launcher for a standalone version lookup when this provider requires it."""
+    return ClaudeProbeLauncher(sys_dir) if peer == "cc" else None
 
 
 def _settings_sources_rejected(result: subprocess.CompletedProcess[str]) -> bool:
@@ -325,6 +339,9 @@ def poll_claude_usage(
         finally:
             if launcher is None:
                 probe.close()
+    except _TreeExitUnconfirmed:
+        return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
+                                   extra={"reason": "claude_usage_tree_exit_unconfirmed"}),)
     except subprocess.TimeoutExpired:
         return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at, freshness_ttl,
                                    extra={"reason": "claude_usage_timeout"}),)
@@ -474,6 +491,8 @@ def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline
         finally:
             if launcher is None:
                 probe.close()
+    except _TreeExitUnconfirmed:
+        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "tree_exit_unconfirmed")
     except subprocess.TimeoutExpired:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
     except Exception:

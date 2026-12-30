@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -163,7 +164,9 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
     from peerhub.extensions.adapters.common import CliVersion
 
     cwd = Path(__file__).parent
-    monkeypatch.setattr(quota_probes, "real_command", lambda peer, _sys=None: [f"{peer}-bin"])
+    isolated_cwd = str(cwd / "isolated-probe-fixture")
+    for module in (common, quota_probes):
+        monkeypatch.setattr(module, "real_command", lambda peer, _sys=None: [f"{peer}-bin"])
     runs: list[tuple[list[str], dict[str, str]]] = []
 
     def version_probe(command, **options):
@@ -171,6 +174,15 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
         return subprocess.CompletedProcess(command, 0, "tool 1.2.3", "")
 
     monkeypatch.setattr(quota_probes, "run_text_probe", version_probe)
+    monkeypatch.setattr(claude.ClaudeProbeLauncher, "_cwd", lambda _: nullcontext(isolated_cwd))
+    monkeypatch.setattr(common, "finish_probe", lambda *_: True)
+
+    def spawn_version(_cancellation, command, **options):
+        assert options["cwd"] == isolated_cwd and options["require_tree"] is True
+        result = version_probe(command, **options)
+        return SimpleNamespace(returncode=result.returncode, communicate=lambda **_: (result.stdout, result.stderr))
+
+    monkeypatch.setattr(common, "spawn_probe", spawn_version)
     for kind in ("cc", "cx", "ag"):
         assert quota_capture._probe_cli_version(kind, None) == "1.2.3"  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(profile_stats, "real_command", lambda peer, _sys=None: [f"{peer}-bin"])
@@ -194,7 +206,7 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
         ["cc-bin", "--version"], ["cx-bin", *CX_PREFIX, "--version"], ["ag-bin", "--version"],
     ]
     assert [command for command, _ in runs] == [
-        *version_commands, *version_commands,
+        ["cc-bin", "--setting-sources=", "--version"], *version_commands[1:], *version_commands,
         ["cx-bin", *CX_PREFIX, "debug", "models"], ["ag-bin", "models"]]
     for (command, env), peer in zip(runs, ("cc", "cx", "ag", "cc", "cx", "ag", "cx", "ag"), strict=True):
         assert {name: env.get(name) for name in ENV_NAMES} == EXPECTED[peer][1], command

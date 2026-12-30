@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -175,28 +175,30 @@ def _probe_cli_version(kind: str, sys_dir: Path | None, *, timeout: float = VERS
     """Read a CLI version on a best-effort basis, propagating cancellation."""
     from peerhub.extensions.adapters.common import CliVersion, cached_cli_version, parse_cli_version, provider_text
     from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
-    from peerhub.extensions.quota_probes import launch_args, launch_env, real_command, resolve_sys_dir, run_text_probe
+    from peerhub.extensions.quota_probes import (
+        launch_args, launch_env, real_command, resolve_sys_dir, restricted_version_launcher, run_text_probe,
+    )
 
     _check_cancelled(cancellation)
     peer = ALIASES.get(kind, kind)
     try:
         with ExitStack() as cleanup:
-            if launcher is None and peer == "cc":
-                from peerhub.extensions.quota_probes import ClaudeProbeLauncher
-
-                launcher = cleanup.enter_context(closing(ClaudeProbeLauncher(sys_dir)))
+            if launcher is None:
+                launcher = restricted_version_launcher(peer, sys_dir)
+                if launcher is not None:
+                    cleanup.callback(launcher.close)
             cmd = launcher.command if launcher is not None else real_command(peer, resolve_sys_dir(sys_dir))
             if not cmd:
                 return None
-            launch = [*cmd, *launch_args(peer), "--version"]
             env = launcher.env if launcher is not None else launch_env(peer)
 
             def probe() -> CliVersion:
                 _check_cancelled(cancellation)
                 try:
-                    proc = (launcher.run(["--setting-sources=", "--version"], timeout, cancellation)
+                    proc = (launcher.run_version(timeout, cancellation)
                             if launcher is not None else
-                            run_text_probe(launch, timeout=timeout, cancellation=cancellation, env=env))
+                            run_text_probe([*cmd, *launch_args(peer), "--version"],
+                                           timeout=timeout, cancellation=cancellation, env=env))
                 except (subprocess.TimeoutExpired, TimeoutError):
                     return CliVersion(failure="timed_out", timeout_s=timeout)
                 if proc.returncode != 0:

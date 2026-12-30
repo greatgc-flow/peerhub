@@ -13,6 +13,9 @@ The quota command disables settings sources and preserves the selected login. Re
 original probe workspace. Version and auth checks use the same temporary directory. If `auth status` rejects the
 settings-source option, it runs from that directory without the option.
 Claude quota refresh fails if the required `/usage` flag is rejected or Windows refuses probe tree containment.
+On POSIX, cleanup checks that the owned process group has exited before removing the scratch folder.
+Descendants that leave that group are outside this check. Unconfirmed cleanup or abrupt parent exit can leave
+a `peerhub-claude-probe-*` directory under the system temporary directory for system temporary-file cleanup.
 
 ## agy slash-command guard
 
@@ -43,7 +46,7 @@ The `reset_credit` kind extends the Observation kind list of the frozen M1 contr
 
 ## Claude Code quota probe failures
 
-A Claude probe failure can record `claude_usage_timeout`, `claude_usage_settings_unsupported`,
+A Claude probe failure can record `claude_usage_timeout`, `claude_usage_tree_exit_unconfirmed`, `claude_usage_settings_unsupported`,
 `claude_usage_spawn_failed:<ExceptionType>` or `claude_usage_unparseable`. At 80% CPU load or higher, PeerHub doubles
 the probe timeout and records `quota_probe_delayed_by_load` if it still times out. Unparseable output can indicate a CLI
 output change.

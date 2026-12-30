@@ -132,7 +132,7 @@ def _row_scope(item: Mapping[str, Any]) -> str:
 
 
 def omitted_plan_windows(observations: list[dict[str, Any]],
-                         plans: Mapping[str, str]) -> dict[tuple[str, str], dict[str, Any]]:
+                         plans: Mapping[str, str], *, scoped_only: bool = False) -> dict[tuple[str, str], dict[str, Any]]:
     """Retire stale windows behind a newer successful quota report from the same account and source.
 
     The newer report counts by its stored outcome, also after it ages or a later probe fails: a window the plan
@@ -140,7 +140,12 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
     another config root's newer report does not retire this one's windows (#852); an unscoped (pre-B09) row compares
     with the newest report of any scope."""
     def account_key(item: dict[str, Any], *, reader: bool = True) -> tuple[str, str, str | None]:
-        ref, scope = str(item.get("pool_ref") or ""), _row_scope(item)
+        scope = _row_scope(item)
+        if scoped_only:
+            raw = item.get("last_measurements")
+            if isinstance(raw, Mapping):
+                scope = _row_scope({"payload": raw})
+        ref = str(item.get("pool_ref") or "")
         return str(item.get("peer_id")), ref.rpartition(":")[0], None if reader and not scope else scope
 
     latest: dict[tuple[str, str, str | None], list[dict[str, Any]]] = {}
@@ -148,6 +153,8 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
         if item.get("kind", "quota") != "quota" or finite_number(item.get("effective_at_us"), overflow_is_missing=True) is None:
             continue
         own = account_key(item, reader=False)
+        if scoped_only and (not own[2] or item.get("reason") == "scope_mismatch" or item.get("_retained_quota")):
+            continue
         for account in dict.fromkeys((own, own[:2] + (None,))):  # its own scope, and any scope
             previous = latest.get(account, [])
             if not previous or item["effective_at_us"] > previous[0]["effective_at_us"]:
@@ -158,6 +165,11 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
     for item in observations:
         peer = str(item.get("peer_id"))
         report = latest.get(account_key(item), [])
+        if scoped_only and (not account_key(item, reader=False)[2] or not all(
+            isinstance(row.get("last_measurements"), Mapping) and row["last_measurements"].get("capture_complete") is True
+            for row in report
+        )):
+            continue
         unscoped = latest.get((peer, "", account_key(item)[2]), [])
         # A failure in the same probe makes the report incomplete; a later failed attempt says nothing about the plan.
         if report and unscoped and unscoped[0]["effective_at_us"] == report[0]["effective_at_us"]:
@@ -174,7 +186,8 @@ def omitted_plan_windows(observations: list[dict[str, Any]],
             continue
         replacements[(peer, str(item["pool_ref"]))] = {**item, "state": "ABSENT", "stored_state": "ABSENT",
             "reason": f"{NOT_REPORTED_REASON}; plan={plans[peer]}", "display_plan": plans[peer], "display_retired": True,
-            "age_seconds": report[0].get("age_seconds"), "ttl_seconds": report[0].get("ttl_seconds"), "account_scope": _row_scope(item),
+            "age_seconds": report[0].get("age_seconds"), "ttl_seconds": report[0].get("ttl_seconds"),
+            "account_scope": account_key(item, reader=False)[2],
             "measurements": None, "last_measurements": None, "projection": {}, "resets_at": None, "reset_in_seconds": None}
     return replacements
 

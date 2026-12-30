@@ -158,16 +158,17 @@ def parent_strictness(health: PoolHealth) -> tuple[bool, float]:
     return not can_limit(health), remaining if remaining is not None else 1.01
 
 
-def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -> PoolHealth:
+def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object, *,
+                      allow_stale: bool = False) -> PoolHealth:
     """Apply a scoped parent to already projected pool facts."""
-    if not can_limit(own) or not can_limit(parent):
+    if not allow_stale and (not can_limit(own) or not can_limit(parent)):
         return own
 
     # Compare the stored fractions: scaled by 100 first, 0.35 and 0.35000000000000003 collapse to one percentage.
     fraction, reset, lower = limit_by_parent(own["remaining_fraction"], own["reset_in_seconds"],
                                              parent["remaining_fraction"], parent["reset_in_seconds"])
     left = None if fraction is None else fraction * 100
-    worse = _STATE_SEVERITY[parent["state"]] > _STATE_SEVERITY[own["state"]]
+    worse = _STATE_SEVERITY.get(parent["state"], 0) > _STATE_SEVERITY.get(own["state"], 0)
     if not (lower or worse):
         return own
     source = parent if lower else own
@@ -179,6 +180,7 @@ def limit_pool_health(own: PoolHealth, parent: PoolHealth, parent_ref: object) -
     forecast = "on_pace" if source["forecast"] == "threat" and not early else source["forecast"]
     return {
         **source, "state": state, "left_pct": left, "remaining_fraction": fraction, "reset_in_seconds": reset,
+        "stale": (own["stale"] or parent["stale"]) if allow_stale else source["stale"],
         "limited_by": parent_ref if isinstance(parent_ref, str) else None, "own_left_pct": own["left_pct"],
         "exhaust_margin_seconds": margin, "exhaust_before_reset": early, "forecast": forecast,
     }
