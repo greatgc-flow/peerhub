@@ -1,4 +1,0 @@
-- Block companion Claude quota launches when a previous probe's tree exit becomes unconfirmed after scratch admission.
-- Recheck the default Claude login after waiting for a companion probe to exit and count that wait against the probe timeout, including auth retries.
-- Use the recovered absence's own freshness basis and clock skew in the human quota read model after an inconclusive retry.
-- Verify the platform-sensitive marker inventory in the local pre-PR checks.
