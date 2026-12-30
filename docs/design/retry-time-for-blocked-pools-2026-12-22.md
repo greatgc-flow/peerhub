@@ -33,7 +33,7 @@ Not covered from #1283: `retry_after` and alternatives on ask refusals, the prof
 Do not write a second formula for the rules. Ask the existing rules about later instants.
 
 1. `plan_report_after(report, at)` in `peerhub/extensions/diag_read_model.py` returns a copy of the stored report. It changes only fresh measured quota readings (in `items` and `conclusive_priors`) that have a start and a reset. Freshness is `pool_health(...)["stale"]`.
-   - For each replayed window, move the start, reset and any refill baseline back by `at − report.read_at`. Evaluate its synthetic sample at `report.read_at` to preserve PACE and time to reset at `at`. The stored reading's age and order stay the same.
+   - For each replayed window, move the start, reset and the refill baseline used by the displayed PACE back by `at − report.read_at`. The crossing search uses that same baseline. Evaluate the synthetic sample at `report.read_at` to preserve PACE and time to reset at `at`. The stored reading's age and order stay the same.
    - If the original reset is ≤ `at`, the window becomes full: `remaining_fraction` 1, start = `report.read_at`, same length.
    - An unused window without a refill baseline stays in place until its reset. A provisional start counts as nothing elapsed. A running unused window then gives no threshold under a negative ceiling.
    - A used window whose start is later than the reading has no PACE and is not moved: moving it back would give it one. It too is only replaced after its reset, so its reset must be an instant to try (step 2).
@@ -86,12 +86,12 @@ Read 2026-11-08 10:48Z; reading 240 s old (10:44Z); 7 d = 10080 min. Threshold =
 | Case | Sum | Answer |
 |---|---|---|
 | "A" below | (0.10 − 0.08) × 10080 = 201.6 min; 14:05:36 | 14:06Z, in 3h18m |
-| A, G-5H resets 14:08 | 14:06 is skipped: 14:08 − 14:06 − 4 min < 0. At 14:08 PACE = 20 − (8 + 204/100.8) = 9.98 | 14:08Z, in 3h20m |
+| A, G-5H resets 14:08 | The G-7D crossing is 14:05:36. G-5H still has 2 min until reset at 14:06. | 14:06Z, in 3h18m |
 | A, empty G-5H resets 14:48 | at 14:48 PACE = 20 − (8 + 244/100.8) = 9.58 | 14:48Z, in 4h00m |
 | `--pace-until` | 10:48 + 1 h | 11:48Z, in 1h00m |
 | Reset 11:48:30 | 11:48:30 − 10:48 = 3630 s | 11:48Z, in 1h00m |
 | PACE +22 | (0.03 − 0.01) × 10080 = 201.6 min; 14:05:36 | 14:06Z, in 3h18m |
-| PACE +22, gated G-5H resets 14:08 | 14:06 skipped as above; 23 − (1 + 204/100.8) = 19.98 | 14:08Z, in 3h20m |
+| PACE +22, gated G-5H resets 14:08 | The G-7D crossing is 14:05:36. G-5H still has 2 min until reset at 14:06. | 14:06Z, in 3h18m |
 | PACE +22 without `used − 0.20` | (0.23/1.05 − 0.01) × 10080 = 2107.2 min | 11-09 21:52Z |
 | PACE +22 today | (1 − 0.01) × 10080 − 4 = 9975.2 min | in 6d22h |
 | #1283 forecast | (0.28/1.05 − 0.1683) × 10080 = 991.54 min; 11-09 03:15:32 | 03:16Z, in 16h28m |
@@ -105,7 +105,6 @@ Read 2026-11-08 10:48Z; reading 240 s old (10:44Z); 7 d = 10080 min. Threshold =
 | Reading without start or reset | never moved; its row's reset, if known, is still tried |
 | Ceiling, and a used window whose start is later than the reading | no PACE until the reset, so the time is the reset at the latest. A reading taken after that start has a PACE and can clear days sooner |
 | Negative ceiling not reached before the reset | no threshold time; after a reset PACE is 0, still above it. With an empty short window, today's `resets in` can still show a reset that does not clear the ceiling |
-| A window (even a healthy one) resets within the reading's age after an instant | that instant is skipped as aged and a later one wins, at the latest that reset. `not before` can be up to 300 s late, more if such resets follow each other |
 | Every profile is top tier, alias, unverified, excluded or deferred | no time |
 | Some other pool is aged or unknown | the time is about the named pool; the other may be free sooner. An aged row shows the refresh hint unless the last refresh left it out; an unknown row shows none |
 | Use 21-25% on a long window, before 20% elapsed | PeerHub can pick at the time and `rest` again later. The time is still the earliest |
@@ -121,16 +120,16 @@ Read 2026-11-08 10:48Z; reading 240 s old (10:44Z); 7 d = 10080 min. Threshold =
 - The monitor, `--pick` and `--by value` (scripts parse that line), `--brief` text, `--all` text and ask refusals do not change.
 
 ## Tests
-New file `tests/communication/diag/test_diag_plan_retry.py`. Every reading in it is 240 s old. Each ag case also has a healthy G-5H (80% left, resets 13:00Z) unless stated. "A" means: G-7D 80% left, 8% of the window elapsed (PACE +12, forecast not yet supported), ceiling 10. "PACE +22" means: G-7D 77% left, 1% elapsed, no ceiling.
+In `tests/communication/diag/test_diag_plan_retry.py`, the default reading age is 240 s. Each ag case also has a healthy G-5H (80% left, resets 13:00Z) unless stated. "A" means: G-7D 80% left, 8% of the window elapsed (PACE +12, forecast not yet supported), ceiling 10. "PACE +22" means: G-7D 77% left, 1% elapsed, no ceiling.
 
 | Test | Today | After |
 |---|---|---|
 | A | `none known` | `wait`, G-7D, 14:06Z |
-| A, G-5H resets 14:08Z | `none known` | G-7D, `not before` 14:08Z |
+| A, G-5H resets 14:08Z | `none known` | G-7D, `not before` 14:06Z |
 | A, G-5H empty, resets 14:48Z | `resets in` 4 h | G-5H, `not before` 14:48Z |
 | A, G-5H empty, resets 11:48Z | `resets in` 1 h | G-7D, 14:06Z |
 | PACE +22 (`rest` by PACE, not by forecast) | `resets in` 6d22h | 14:06Z |
-| PACE +22, G-5H resets 14:08Z | `resets in` 6d22h | G-7D (not the gated G-5H), `not before` 14:08Z |
+| PACE +22, G-5H resets 14:08Z | `resets in` 6d22h | G-7D (not the gated G-5H), `not before` 14:06Z |
 | Through `main`: G-5H empty, resets 11:48:30Z; G-7D 50% left, 50% elapsed; no ceiling | `resets in` 1 h, no field | text `resets in 1h00m (11:48Z)`, JSON `not_before` 11:48:30Z |
 | #1283 numbers, ceiling 10 | `resets in 5d19h` | 03:16Z |
 | #1283 numbers, no ceiling | `resets in 5d19h` | same time |

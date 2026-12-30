@@ -18,7 +18,7 @@ from peerhub.extensions.observation_model import (
     BILLING_KINDS, INCONCLUSIVE_QUOTA_STATES, QUOTA_PROBE_LOAD_DELAY, instant_us, is_peer_quota_load_delay,
 )
 from peerhub.extensions.quota_projection import (
-    ProjectionState, observation_measured_at, observation_projection, parse_pace_since, projection_baseline,
+    PaceSince, ProjectionState, observation_measured_at, observation_projection, parse_pace_since,
 )
 from peerhub.extensions.quota_read_model import PoolReading, PoolRow, project_pool_rows
 from peerhub.extensions.quota_restarts import EarlyRestart, latest_early_restarts
@@ -872,8 +872,8 @@ def plan_group(row: Obj, excluded: frozenset[str]) -> str:
     return "eligible"
 
 
-def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float] | None:
-    """Remaining fraction, start and reset of a fresh measured quota window that has all three."""
+def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float, PaceSince | None] | None:
+    """A fresh window's fraction, start, reset and refill baseline used by its displayed PACE."""
     from peerhub.extensions.pool_health import pool_health
 
     if item.get("kind") != "quota":
@@ -885,7 +885,7 @@ def _fresh_window(item: Obj, read_at: float) -> tuple[float, float, float] | Non
     reset = quota_reset_at(item, payload, read_at)
     if remaining is None or facts["stale"] or start is None or reset is None:
         return None
-    return remaining, start, reset
+    return remaining, start, reset, facts.get("pace_since")
 
 
 def _has_elapsed_share(item: Obj, remaining: float, start: float) -> bool:
@@ -900,9 +900,7 @@ def plan_reading_windows(report: DiagnosticReport) -> list[Obj]:
     for item in own_scope_items(plan_observations(report)):
         if (window := _fresh_window(item, report.read_at)) is None:
             continue
-        remaining, start, reset = window
-        baseline = projection_baseline(as_object(item.get("payload")).get("pace_since"), start,
-                                       observation_measured_at(item), reset)
+        remaining, start, reset, baseline = window
         result.append({"resource_pool_ref": strip_controls(item.get("resource_pool_ref") or "?"),
                        "remaining_fraction": remaining, "window_started_at": start, "resets_at": reset,
                        "pace_since": baseline, "moves": baseline is not None or _has_elapsed_share(item, remaining, start)})
@@ -913,12 +911,11 @@ def _reading_after(item: Obj, at: float, read_at: float) -> Obj:
     """One reading of `plan_report_after`; anything but a fresh measured window with a start and a reset is unchanged."""
     if (window := _fresh_window(item, read_at)) is None:
         return item
-    remaining, start, reset = window
+    remaining, start, reset, baseline = window
     payload = dict(as_object(item.get("payload")))
-    baseline = parse_pace_since(payload.get("pace_since"))
+    payload.pop("pace_since", None)
     if reset <= at:
         remaining, start, reset = 1, read_at, read_at + (reset - start)
-        payload.pop("pace_since", None)
     elif baseline is not None or _has_elapsed_share(item, remaining, start):
         shift = at - read_at
         start, reset = start - shift, reset - shift
