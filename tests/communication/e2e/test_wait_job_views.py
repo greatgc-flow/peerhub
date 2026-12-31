@@ -15,7 +15,11 @@ from peerhub.cli import batch_cmd, job_views
 from peerhub.cli.app import main
 from peerhub.core.migrations import get_migration_registry
 from peerhub.core.models import json_digest
+from peerhub.core.workspace import Workspace
 from peerhub.extensions import ask, batch, bridge_schema, delivery_reads, run_worker
+from peerhub.extensions.bridge import Bridge
+from tests.communication.e2e import test_ask_own_prompt as own_prompt
+from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
 
 PROMPT = "rec-000000000001"
 RESPONSE = "rec-000000000002"
@@ -548,6 +552,13 @@ def _result(db, identifier, *flags):
     return main(["--db", str(db), "result", identifier, *flags])
 
 
+@pytest.fixture
+def result_owner(monkeypatch):
+    monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+
+
 @pytest.mark.parametrize("identifier", [PROMPT, "receipt", "held", "claimed"])
 def test_result_reports_stored_worker_failure(monkeypatch, capsys, tmp_path, identifier):
     from peerhub.extensions.run_launcher import request_key
@@ -588,20 +599,131 @@ def test_result_unreceipted_run_cannot_read_another_invocation(monkeypatch, caps
     assert _result(db, run_id, "--json") == 3
     result = json.loads(capsys.readouterr().out)
     assert result["locator"] == run_id
+    assert not {"certainty", "reason", "error", "next_action"} & result.keys()
+
+
+def test_result_run_closed_before_start_has_no_caller_evidence(monkeypatch, capsys, tmp_path, result_owner):
+    from peerhub.extensions.run_launcher import BridgeLauncher, NO_INVOCATION, bridge_receipt, request_key
+
+    workspace = Workspace(tmp_path)
+    db = workspace.db_path
+    scope = run_worker.RunScope("fixture-reader", workspace.generation())
+    runtime = FakeRuntimeTarget()
+    launch = BridgeLauncher(db, runtime=runtime, workspace=tmp_path)
+    wake = run_worker.Wake(tmp_path / "wake")
+
+    def stop_after_append(*args, **kwargs):
+        raise CrashInjected("after append")
+
+    with closing(sqlite3.connect(tmp_path / "runs.db")) as conn:
+        store = run_worker.RunStore(conn)
+        run_id = store.submit(scope, "request-1", "s", json.dumps({"peer": "cx", "prompt": "run me"}))
+
+        def drain():
+            return run_worker.run_pending(store, scope, launch, wake, lambda *_: False, bridge_receipt(db))
+
+        with monkeypatch.context() as patch, pytest.raises(CrashInjected):
+            patch.setattr(Bridge, "run_cycle", stop_after_append)
+            drain()
+        prompt = own_prompt.record(db, request_key(run_id).removeprefix("ask:"))
+        later = own_prompt.send(db, "later", runtime=runtime)
+        assert later["closed_unstarted"][0]["record_id"] == prompt
+        assert own_prompt.delivered(runtime) == [later["record_id"]]
+        assert drain() == 0 and drain() == 1
+        assert store.lookup_run(scope, run_id).invocation_id == NO_INVOCATION
+    assert own_prompt.rows(db, "SELECT e.kind FROM bridge_evidence e JOIN bridge_deliveries d USING (delivery_id) "
+                           "WHERE d.record_id=? AND e.kind IN ('caller','about_to_invoke')", prompt) == []
+    assert _result(db, run_id, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["locator"], result["state"], result.get("reason"), result.get("error")) == (run_id, "held", None, None)
+
+
+@pytest.mark.parametrize("by_position", [False, True])
+def test_result_certainty_includes_attempt_before_failed_retry(capsys, tmp_path, result_owner, by_position):
+    db = tmp_path / "core.db"
+    first = own_prompt.failed_retry(db, FakeRuntimeTarget())
+    identifier = "s@1" if by_position else first["record_id"]
+    assert _result(db, identifier, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["certainty"], result["error"]) == ("unknown", "missing executable")
+
+
+@pytest.mark.parametrize("prior_failure", [False, True])
+def test_result_open_invocation_hides_earlier_error(capsys, tmp_path, result_owner, prior_failure):
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget()
+    if prior_failure:
+        own_prompt.failed_a(db, runtime)
+
+    def stop_during_invoke():
+        raise CrashInjected("open invocation")
+
+    runtime.script_deliver(("call", stop_during_invoke))
+    with pytest.raises(CrashInjected):
+        own_prompt.send(db, "A", runtime=runtime)
+    assert own_prompt.attempts_of_a(db) == [(1, "NOT_STARTED", 0)]
+    assert own_prompt.rows(db, "SELECT invocation_no FROM bridge_invocations ORDER BY invocation_no") == (
+        [(1,), (2,)] if prior_failure else [(1,)])
+    assert own_prompt.rows(db, "SELECT invocation_no FROM bridge_invocation_resolutions") == ([(1,)] if prior_failure else [])
+    assert _result(db, own_prompt.record(db, "A"), "--json") == 3
+    result = json.loads(capsys.readouterr().out)
     assert (result["certainty"], result["reason"], result["error"]) == ("unknown", None, None)
 
 
-def test_result_reads_why_a_run_closed_before_start(monkeypatch, capsys, tmp_path):
-    from peerhub.extensions.run_launcher import NO_INVOCATION, request_key
-
-    run_id = _seed_run(tmp_path / "core.db", "held", invocation=NO_INVOCATION)
-    error = "A later ask on this stream closed the request."
-    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id), certainty="NOT_STARTED",
-                       has_reply=False, failure_evidence=(("request_superseded", {"cause": "no start was recorded"}),),
-                       terminal_fields={"error": {"code": "delivery_failed", "message": error}})
-    assert _result(db, run_id, "--json") == 3
+@pytest.mark.parametrize("cancel", [False, True])
+def test_result_closure_supersedes_launch_failure(capsys, tmp_path, result_owner, cancel):
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget()
+    first = own_prompt.failed_a(db, runtime)
+    if cancel:
+        own_prompt.append(db, "control.cancel", "cancel")
+    assert own_prompt.send(db, "B", runtime=runtime)["status"] == "delivered"
+    assert _result(db, first["record_id"], "--json") == 3
     result = json.loads(capsys.readouterr().out)
-    assert (result["locator"], result["certainty"], result["reason"], result["error"]) == (run_id, "not_started", None, error)
+    reason = "cancelled_before_invoke" if cancel else "request_superseded"
+    assert (result["certainty"], result["reason"], result["error"]) == ("not_started", reason, None)
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_result_reports_refusal_message(monkeypatch, capsys, tmp_path, result_owner, settled):
+    db = tmp_path / "core.db"
+    message = "\x1b[31mProvider declined.\x1b[0m\r\n" + "x" * 250
+    runtime = FakeRuntimeTarget().script_deliver(("started", "exec"), ("refusal", {
+        "outcome": "NOT_EXECUTED", "reason": "auth_failure", "message": message,
+    }))
+    if settled:
+        assert own_prompt.send(db, "A", runtime=runtime)["status"] == "not_executed"
+    else:
+        original_fire = Bridge._fire
+
+        def stop_after_refusal(self, point):
+            if point == "bridge.after_refusal_evidence":
+                raise CrashInjected(point)
+            return original_fire(self, point)
+
+        with monkeypatch.context() as patch, pytest.raises(CrashInjected):
+            patch.setattr(Bridge, "_fire", stop_after_refusal)
+            own_prompt.send(db, "A", runtime=runtime)
+    assert bool(own_prompt.rows(db, "SELECT acked FROM bridge_deliveries")[0][0]) == settled
+    assert _result(db, own_prompt.record(db, "A"), "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["certainty"], result["reason"], result["error"]) == (
+        "started", "auth_failure", "Provider declined. " + "x" * 178 + "...")
+
+
+def test_result_same_run_session_does_not_expose_another_owners_failure(monkeypatch, capsys, tmp_path):
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, session="shared-session", certainty="STARTED", has_reply=False,
+                       failure_evidence=(("runtime_error", {"reason": "worker_exit_error", "error": "Private detail"}),))
+    run_id = _seed_run(db, caller="shared-session")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "shared-session")
+    assert _result(db, run_id, "--json") == 3
+    assert json.loads(capsys.readouterr().out)["error"] == "Private detail"
+    monkeypatch.setenv("PEERHUB_OWNER", "fixture-other")
+    assert _result(db, run_id, "--json") == 3
+    assert json.loads(capsys.readouterr().out) == {
+        "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
+        "state": "completed", "verification": "unverified",
+    }
 
 
 @pytest.mark.parametrize(("certainty", "expected", "evidence", "error"), [
@@ -700,12 +822,10 @@ def test_result_unsettled_or_unproven_run_holds_its_locator(monkeypatch, capsys,
     assert _result(db, run_id, "--full", "--json") == 3
     assert json.loads(capsys.readouterr().out) == {
         "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
-        "state": state, "verification": "unverified", "certainty": "unknown", "reason": None, "error": None,
-        "next_action": None}
+        "state": state, "verification": "unverified"}
     assert _result(db, run_id, "--full") == 3
     printed = capsys.readouterr().out
-    assert printed.splitlines() == [f"held {state} {run_id} stream s", "Delivery certainty: unknown.",
-                                    "No reason recorded.", "No error text recorded."]
+    assert printed.splitlines() == [f"held {state} {run_id} stream s"]
 
 
 def test_result_pending_run_submitted_by_cli_holds_its_locator(monkeypatch, capsys, tmp_path):
@@ -716,8 +836,7 @@ def test_result_pending_run_submitted_by_cli_holds_its_locator(monkeypatch, caps
     run_id = capsys.readouterr().out.strip()
     assert _result(db, run_id, "--json") == 3
     assert json.loads(capsys.readouterr().out) == {"run_id": run_id, "stream": "s", "locator": run_id,
-                                                 "status": "held", "state": "pending", "verification": "unverified",
-                                                 "certainty": "unknown", "reason": None, "error": None, "next_action": None}
+                                                 "status": "held", "state": "pending", "verification": "unverified"}
 
 
 @pytest.mark.parametrize("kwargs", [{"verified": False}, {"acked": 0}])

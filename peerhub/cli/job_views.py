@@ -103,19 +103,9 @@ def _run_target(conn: sqlite3.Connection, run_id: str, lookup: RunLookup) -> _Ta
     receipt = _BRIDGE_RECEIPT.fullmatch(run.receipt_ref or "") if run.state in ("completed", "held") else None
     if receipt is None:
         if hold.without_receipt and run.state in ("claimed", "held") and run.invocation_id is not None:
-            from peerhub.extensions.run_launcher import NO_INVOCATION, request_key, run_invocation_turn
+            from peerhub.extensions.run_launcher import NO_INVOCATION, run_invocation_turn
 
-            if run.invocation_id == NO_INVOCATION:
-                row = conn.execute(
-                    "SELECT d.record_id, d.seq FROM records p JOIN bridge_deliveries d "
-                    "ON d.record_id=p.record_id AND d.stream_id=p.stream_id "
-                    "WHERE p.stream_id=? AND p.idempotency_key=? AND EXISTS (SELECT 1 FROM bridge_evidence e "
-                    "WHERE e.delivery_id=d.delivery_id AND e.kind='request_superseded') ORDER BY d.seq DESC LIMIT 1",
-                    (run.stream, request_key(run_id)),
-                ).fetchone()
-                if row is not None:
-                    return _Target(row[0], None, row[1], hold)
-            else:
+            if run.invocation_id != NO_INVOCATION:
                 turn = run_invocation_turn(conn, run.invocation_id, run_id)
                 if turn is not None:
                     return _Target(turn.record_id, None, turn.seq, hold)
@@ -228,7 +218,7 @@ def _verified_response(
             "p.stream_id AS prompt_stream, p.position AS prompt_position, "
             f"{verified} AS verified, "
             + (_reply_diagnosis_fields(include_finding=True) if aliases else "")
-            + ("d.certainty, m.seq AS invocation_marker, " if aliases else "")
+            + ("m.seq AS invocation_marker, " if aliases else "")
             + invocation_process_fields("d.delivery_id")
         )
     )
@@ -325,21 +315,38 @@ def _print_workspace_comparison(comparison: dict[str, Any] | None) -> None:
     print(f"Workspace comparison found {count} changed {noun}{suffix}. Inspect the workspace.")
 
 
+def _ask_certainty(conn: sqlite3.Connection, stream: str, prompt: str) -> str:
+    from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL
+    from peerhub.extensions.bridge_ledger import BridgeLedger
+    from peerhub.extensions.delivery_reads import invocation_marker_join
+
+    tables = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                          "AND name IN ('bridge_invocations','bridge_invocation_resolutions')").fetchone()[0]
+    attempts = conn.execute("SELECT d.delivery_id, d.certainty, m.seq FROM bridge_deliveries d "
+                            + invocation_marker_join("d.delivery_id")
+                            + "WHERE d.stream_id=? AND d.record_id=?", (stream, prompt))
+    certainty = NOT_STARTED
+    for delivery, stored, marker in attempts:
+        if stored in (STARTED, TERMINAL):
+            return STARTED
+        if stored != NOT_STARTED or (
+            BridgeLedger.open_invocation(conn, delivery) is not None if tables == 2 else marker is not None
+        ):
+            certainty = MAY_HAVE_STARTED
+    return certainty
+
+
 def _delivery_failure(conn: sqlite3.Connection, row: sqlite3.Row, db: Path) -> _DeliveryFailure:
     from peerhub.cli.recovery_render import get_guidance, render_guidance_hint
     from peerhub.extensions.ask import read_delivery_failure
-    from peerhub.extensions.bridge_control import MAY_HAVE_STARTED, NOT_STARTED, STARTED, TERMINAL
-    from peerhub.extensions.bridge_ledger import BridgeLedger
+    from peerhub.extensions.bridge_control import NOT_STARTED, STARTED
     from peerhub.extensions.recovery_classification import select_guidance_code
 
-    stored = row["certainty"]
-    if stored == NOT_STARTED and row["invocation_marker"] is not None:
-        tables = conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
-                              "AND name IN ('bridge_invocations','bridge_invocation_resolutions')").fetchone()[0]
-        if tables != 2 or BridgeLedger.open_invocation(conn, row["delivery_id"]) is not None:
-            stored = MAY_HAVE_STARTED
-    certainty = {NOT_STARTED: "not_started", STARTED: "started", TERMINAL: "started"}.get(stored, "unknown")
+    stored = _ask_certainty(conn, row["prompt_stream"], row["prompt_id"])
+    certainty = {NOT_STARTED: "not_started", STARTED: "started"}.get(stored, "unknown")
     reason, error, provider_limit = read_delivery_failure(conn, row["delivery_id"], row["invocation_marker"])
+    if reason in ("cancelled_before_invoke", "request_superseded"):
+        return _DeliveryFailure(certainty, reason)
     advice = worker_exit_advice(reason, provider_limit)
     if advice:
         return _DeliveryFailure(certainty, reason, error, " ".join(advice))
@@ -377,7 +384,7 @@ def _read_verified(
     scope = run_scope(reader, lineage) if aliases else None
     meter = None
     comparison = None
-    failure = _DeliveryFailure() if aliases else None
+    failure = None
     with storage_errors():
         try:
             conn = open_ask_snapshot(db)

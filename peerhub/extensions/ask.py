@@ -610,6 +610,8 @@ def _stored_cause_text(stored: Mapping[str, Any]) -> str | None:
     error = stored.get("error")
     if isinstance(error, dict):
         error = cast(dict[str, Any], error).get("message")
+    if not (isinstance(error, str) and error.strip()) and stored.get("task_outcome") == "NOT_EXECUTED":
+        error = stored.get("message")
     if isinstance(error, str) and error.strip():
         return one_line_cause(error) or None
     payload = stored.get("payload")
@@ -621,15 +623,21 @@ def read_delivery_failure(
     conn: sqlite3.Connection, delivery_id: str, invocation_marker: int | None,
 ) -> tuple[str | None, str | None, bool]:
     """Read the reason and error of a scoped delivery from its failure evidence or committed result."""
+    delivery = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
+    if delivery is not None and _cancel_evidence(conn, delivery) is not None:
+        return "cancelled_before_invoke", None, False
     rows = conn.execute(
-        "SELECT detail, seq, CASE WHEN kind IN ('processes_dead','no_terminal') THEN 0 ELSE 2 END AS priority "
+        "SELECT kind, detail, seq, CASE WHEN kind='request_superseded' THEN 3 "
+        "WHEN kind IN ('processes_dead','no_terminal') THEN 0 ELSE 2 END AS priority "
         "FROM bridge_evidence WHERE delivery_id=? AND seq>? AND kind IN "
-        "('prespawn_failure','refusal_detected','request_superseded','cancelled_before_invoke','start_uncertain',"
+        "('prespawn_failure','refusal_detected','request_superseded','start_uncertain',"
         "'runtime_error','runtime_timeout','runtime_disconnect','no_terminal','processes_dead') "
-        "UNION ALL SELECT result_json, 0, 1 FROM bridge_deliveries WHERE delivery_id=? ORDER BY priority DESC, seq DESC",
+        "UNION ALL SELECT '', result_json, 0, 1 FROM bridge_deliveries WHERE delivery_id=? ORDER BY priority DESC, seq DESC",
         (delivery_id, invocation_marker or 0, delivery_id),
     )
-    for raw, _, _ in rows:
+    for kind, raw, _, _ in rows:
+        if kind == "request_superseded":
+            return kind, None, False
         detail = _evidence_detail(raw)
         reason = detail.get("reason")
         code = (one_line_cause(reason) or None) if isinstance(reason, str) else None
