@@ -36,7 +36,7 @@ from tools.release_receipt import (
 
 REPORT_PATTERN = "junit-g2-rc-matrix-*"
 WORKFLOW = "ci.yml"
-ORACLE_JOBS = {f"pytest-oracle-compat ({version})" for version in ("8.4.2", "9.1.1")}
+ORACLE_JOBS = {f"pytest-oracle-compat ({version})" for version in ("8.4.2", "9.2.0")}
 TREE_TARGET_JOBS = ORACLE_JOBS | {"plan", "ci-pass", "compatibility-smoke"}
 BRANCH = "main"
 DISPATCH = "workflow_dispatch"

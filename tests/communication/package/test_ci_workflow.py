@@ -129,7 +129,7 @@ def test_ci_has_fast_gates_smoke_and_weekly_candidate_matrix():
     assert any(step.get("with", {}).get("python-version") == "3.15" for step in smoke["steps"])
     oracle = jobs["pytest-oracle-compat"]
     assert oracle["if"] == "needs.plan.outputs.reuse != 'true'" and oracle["runs-on"] == "windows-latest"
-    assert oracle["strategy"]["matrix"] == {"pytest-version": ["8.4.2", "9.1.1"]}
+    assert oracle["strategy"]["matrix"] == {"pytest-version": ["8.4.2", "9.2.0"]}
     oracle_setup = next(step for step in oracle["steps"]
                         if step.get("uses", "").startswith("actions/setup-python@"))
     assert oracle_setup["with"]["python-version"] == "3.14"
