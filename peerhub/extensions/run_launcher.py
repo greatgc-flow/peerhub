@@ -32,7 +32,7 @@ import psutil
 from peerhub.extensions.ask import ask
 from peerhub.extensions.bridge_claims import ClaimHeldError, read_snapshot
 from peerhub.extensions.bridge_ledger import (
-    ASK_KEY_PREFIX, RUN_REQUEST_PREFIX, InvocationReservationRefused, delivery_request_key, earlier_pending_record,
+    ASK_KEY_PREFIX, RUN_REQUEST_PREFIX, InvocationReservationRefused, Turn, delivery_request_key, earlier_pending_record,
     invocation_turn, request_invocation, request_superseded,
 )
 from peerhub.extensions.process_tree import process_created, process_identity
@@ -70,6 +70,12 @@ def request_key(run_id: str) -> str:
     return f"{ASK_KEY_PREFIX}{RUN_REQUEST_PREFIX}{run_id}"
 
 
+def run_invocation_turn(conn: sqlite3.Connection, invocation_id: int, run_id: str) -> Turn | None:
+    """Bind the reserved invocation to the run's request in case its marker rolled back and the ID was reused."""
+    turn = invocation_turn(conn, invocation_id)
+    return turn if turn is not None and delivery_request_key(conn, turn.delivery_id) == request_key(run_id) else None
+
+
 def bridge_receipt(db: str | Path) -> ReceiptLookup:
     """Return the ReceiptLookup over one bridge database: a verified clean terminal receipt of the run's own prompt."""
     path = Path(db)
@@ -77,11 +83,10 @@ def bridge_receipt(db: str | Path) -> ReceiptLookup:
     def lookup(invocation_id: int, run_id: str, /) -> str | None:
         try:
             with read_snapshot(path) as conn:
-                turn = invocation_turn(conn, invocation_id)
-                own = turn is not None and delivery_request_key(conn, turn.delivery_id) == request_key(run_id)
+                turn = run_invocation_turn(conn, invocation_id, run_id)
         except FileNotFoundError:
             return None
-        return f"bridge:{turn.seq}" if turn is not None and own and turn.clean else None
+        return f"bridge:{turn.seq}" if turn is not None and turn.clean else None
 
     return lookup
 

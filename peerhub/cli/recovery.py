@@ -245,6 +245,9 @@ RESULT_STATUS_REGISTRY: dict[str, ResultStatusEntry] = {
 
 
 
+UNKNOWN_ID_CALLER_NOTE = "An ask from another caller or an earlier session is one possible reason."
+
+
 REGISTRY: dict[str, GuidanceEntry] = {
     "abandoned": GuidanceEntry(
         code="abandoned", meaning="An operator closed the stranded ask and recorded the queue decision.",
@@ -1038,6 +1041,7 @@ REGISTRY: dict[str, GuidanceEntry] = {
         code="unknown_id",
         meaning="The selected scope returned no ask evidence for this ID.",
         why=("The ID did not match readable evidence in the selected store and workspace generation. "
+             f"{UNKNOWN_ID_CALLER_NOTE} "
              "Show ask exits 3 for an eligible held prompt."),
         recover=[{
             "argv": ["peerhub", "result", "ID"],

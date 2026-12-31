@@ -1045,7 +1045,7 @@ The table below is generated from the PeerHub guidance registry (`peerhub/cli/re
 
 - **Exit Code**: 1
 - **Meaning**: The selected scope returned no ask evidence for this ID.
-- **Why**: The ID did not match readable evidence in the selected store and workspace generation. Show ask exits 3 for an eligible held prompt.
+- **Why**: The ID did not match readable evidence in the selected store and workspace generation. An ask from another caller or an earlier session is one possible reason. Show ask exits 3 for an eligible held prompt.
 - **Safe Recovery Actions**:
   1. `peerhub result ID`: Check the ID against the original receipt and verify the selected store. Use the prompt ID for show ask. (Prerequisites: Use the original caller identity when looking up a run ID.)
 - **Avoid**: Do not guess IDs or treat a lookup miss as proof that the ask never ran.

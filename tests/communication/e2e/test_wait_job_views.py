@@ -43,7 +43,8 @@ def test_show_missing_store(monkeypatch, capsys, disappears_before_open):
 def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified=True,
                stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, tmp_path=None,
                comparison=None, newer_delivery=False, newer_owner=None, has_reply=True,
-               result_json=None, terminal_fields=None, certainty="TERMINAL", lifecycle_event=None):
+               result_json=None, terminal_fields=None, certainty="TERMINAL", lifecycle_event=None,
+               session=None, failure_evidence=(), run_request_key=None):
     db = Path(__file__)
     if tmp_path is not None:
         db = (tmp_path / "core.db").resolve()
@@ -72,7 +73,8 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             conn.execute(
                 "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
                 "metadata_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,'','','')",
-                (record_id, stream, author, position, kind, json.dumps(body), parent, json.dumps(metadata), record_id),
+                (record_id, stream, author, position, kind, json.dumps(body), parent, json.dumps(metadata),
+                 (run_request_key or record_id) if kind == "prompt" else record_id),
             )
         conn.execute(
             "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
@@ -83,7 +85,14 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
              RESPONSE if has_reply else None, acked),
         )
         conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx','caller',?)",
-                     (stream, json.dumps(dict(v=1, owner=owner))))
+                     (stream, json.dumps(dict(v=1, owner=owner, session=session))))
+        conn.executemany(
+            "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx',?,?)",
+            [(stream, kind, json.dumps(detail)) for kind, detail in failure_evidence],
+        )
+        if run_request_key:
+            conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith("CREATE TABLE IF NOT EXISTS bridge_invocations (")))
+            conn.execute("INSERT INTO bridge_invocations VALUES ('d',1,?,'cx',1,NULL,NULL)", (stream,))
         if lifecycle_event:
             conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx',?,'{}')",
                          (stream, lifecycle_event))
@@ -516,7 +525,7 @@ def test_held_run_comparison_uses_receipt_delivery_even_after_retry(monkeypatch,
 RUN = "run"  # replaced by the run ID the real RunStore returns
 
 
-def _seed_run(db, state="completed", *, caller="fixture-reader", generation="g1", receipt="bridge:1"):
+def _seed_run(db, state="completed", *, caller="fixture-reader", generation="g1", receipt="bridge:1", invocation=None):
     """Drive a real RunStore beside core.db through its public lifecycle."""
     scope = run_worker.RunScope(caller, generation)
     with closing(sqlite3.connect(db.parent / "runs.db")) as conn:
@@ -525,14 +534,117 @@ def _seed_run(db, state="completed", *, caller="fixture-reader", generation="g1"
         if state != "pending":
             claim = store.claim(scope, run_id)
             assert claim is not None
-            if state != "claimed":
-                assert store.reserve_invocation(claim, 7)
-                assert store.complete(claim, 7, receipt) if state == "completed" else store.recover(claim)
+            if state != "claimed" or invocation is not None:
+                invocation = 7 if invocation is None else invocation
+                assert store.reserve_invocation(claim, invocation)
+                if state == "completed":
+                    assert store.complete(claim, invocation, receipt)
+                elif state == "held":
+                    assert store.recover(claim)
     return run_id
 
 
 def _result(db, identifier, *flags):
     return main(["--db", str(db), "result", identifier, *flags])
+
+
+@pytest.mark.parametrize("identifier", [PROMPT, "receipt", "held", "claimed"])
+def test_result_reports_stored_worker_failure(monkeypatch, capsys, tmp_path, identifier):
+    from peerhub.extensions.run_launcher import request_key
+
+    db = (tmp_path / "core.db").resolve()
+    run_id = None
+    if identifier != PROMPT:
+        run_id = _seed_run(db, "completed" if identifier == "receipt" else identifier, invocation=1)
+    error = "\x1b[31mContent filter stopped the worker.\x1b[0m\r\n" + "x" * 250
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, has_reply=False, acked=0, certainty="STARTED",
+                       run_request_key=request_key(run_id) if run_id else None, result_json="null", failure_evidence=(
+                           ("runtime_error", dict(reason="worker_exit_error", error=error)),
+                           ("processes_dead", {"reason": "processes_dead"}),
+                       ))
+    bounded = "Content filter stopped the worker. " + "x" * 162 + "..."
+    assert len(bounded) == 200
+    assert _result(db, run_id or identifier, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    if identifier in ("held", "claimed"):
+        assert (result["run_id"], result["locator"], result["state"]) == (run_id, run_id, identifier)
+    assert result["certainty"] == "started"
+    assert result["reason"] == "worker_exit_error" and result["error"] == bounded
+    assert "peerhub diag running" in result["next_action"]
+    assert _result(db, run_id or identifier) == 3
+    output = capsys.readouterr().out
+    assert "worker_exit_error" in output and bounded in output and "started" in output
+    assert "\x1b" not in output and "peerhub diag running" in output
+
+
+@pytest.mark.parametrize("matching_key", [False, True])
+def test_result_unreceipted_run_cannot_read_another_invocation(monkeypatch, capsys, tmp_path, matching_key):
+    from peerhub.extensions.run_launcher import request_key
+
+    run_id = _seed_run(tmp_path / "core.db", "held", invocation=1)
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, owner="fixture-other" if matching_key else "fixture-reader",
+                       run_request_key=request_key(run_id) if matching_key else "unrelated-request", certainty="STARTED",
+                       has_reply=False, failure_evidence=(("runtime_error", {"error": "Private detail"}),))
+    assert _result(db, run_id, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["locator"] == run_id
+    assert (result["certainty"], result["reason"], result["error"]) == ("unknown", None, None)
+
+
+def test_result_reads_why_a_run_closed_before_start(monkeypatch, capsys, tmp_path):
+    from peerhub.extensions.run_launcher import NO_INVOCATION, request_key
+
+    run_id = _seed_run(tmp_path / "core.db", "held", invocation=NO_INVOCATION)
+    error = "A later ask on this stream closed the request."
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id), certainty="NOT_STARTED",
+                       has_reply=False, failure_evidence=(("request_superseded", {"cause": "no start was recorded"}),),
+                       terminal_fields={"error": {"code": "delivery_failed", "message": error}})
+    assert _result(db, run_id, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["locator"], result["certainty"], result["reason"], result["error"]) == (run_id, "not_started", None, error)
+
+
+@pytest.mark.parametrize(("certainty", "expected", "evidence", "error"), [
+    ("NOT_STARTED", "not_started", (("prespawn_failure", {"error": "Launch unavailable"}),), "Launch unavailable"),
+    ("MAY_HAVE_STARTED", "unknown", (), None),
+])
+def test_result_distinguishes_certainty_from_missing_reason(monkeypatch, capsys, certainty, expected, evidence, error):
+    db, _ = _seed_show(monkeypatch, has_reply=False, acked=0, certainty=certainty, result_json="null",
+                       failure_evidence=evidence)
+    assert _result(db, PROMPT, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["certainty"], result["reason"], result["error"]) == (expected, None, error)
+    assert _result(db, PROMPT) == 3
+    output = capsys.readouterr().out
+    assert "No reason recorded" in output
+    assert (error or "No error text recorded") in output
+
+
+def test_result_keeps_failure_evidence_within_caller_scope(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, owner="fixture-other", verified=False, certainty="STARTED",
+                       failure_evidence=(("runtime_error", {"reason": "worker_exit_error", "error": "Private detail"}),))
+    for identifier in (PROMPT, "rec-000000000099"):
+        assert _result(db, identifier, "--json") == 1
+        output = capsys.readouterr()
+        assert json.loads(output.out) == {"reason": "unknown_id", "records_returned": 0}
+        assert "another caller" in output.err and "earlier session" in output.err
+        assert "Private detail" not in output.err
+        if identifier == PROMPT:
+            foreign = output
+        else:
+            assert output == foreign
+
+
+def test_result_owner_takes_precedence_over_session(monkeypatch, capsys):
+    db, _ = _seed_show(monkeypatch, session="session-original")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-restarted")
+    assert _result(db, PROMPT, "--full", "--json") == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["response"] == "complete answer" and "certainty" not in output
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-original")
+    monkeypatch.setenv("PEERHUB_OWNER", "fixture-other")
+    assert _result(db, PROMPT, "--full", "--json") == 1
+    assert json.loads(capsys.readouterr().out) == {"reason": "unknown_id", "records_returned": 0}
 
 
 @pytest.mark.parametrize("identifier", [PROMPT, RESPONSE, "s@2", RUN])
@@ -588,10 +700,12 @@ def test_result_unsettled_or_unproven_run_holds_its_locator(monkeypatch, capsys,
     assert _result(db, run_id, "--full", "--json") == 3
     assert json.loads(capsys.readouterr().out) == {
         "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
-        "state": state, "verification": "unverified"}
+        "state": state, "verification": "unverified", "certainty": "unknown", "reason": None, "error": None,
+        "next_action": None}
     assert _result(db, run_id, "--full") == 3
     printed = capsys.readouterr().out
-    assert printed.split() == ["held", state, run_id, "stream", "s"]
+    assert printed.splitlines() == [f"held {state} {run_id} stream s", "Delivery certainty: unknown.",
+                                    "No reason recorded.", "No error text recorded."]
 
 
 def test_result_pending_run_submitted_by_cli_holds_its_locator(monkeypatch, capsys, tmp_path):
@@ -602,7 +716,8 @@ def test_result_pending_run_submitted_by_cli_holds_its_locator(monkeypatch, caps
     run_id = capsys.readouterr().out.strip()
     assert _result(db, run_id, "--json") == 3
     assert json.loads(capsys.readouterr().out) == {"run_id": run_id, "stream": "s", "locator": run_id,
-                                                   "status": "held", "state": "pending", "verification": "unverified"}
+                                                 "status": "held", "state": "pending", "verification": "unverified",
+                                                 "certainty": "unknown", "reason": None, "error": None, "next_action": None}
 
 
 @pytest.mark.parametrize("kwargs", [{"verified": False}, {"acked": 0}])
@@ -614,7 +729,7 @@ def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatc
     assert _result(db, identifier, "--full", "--json") == 3
     assert json.loads(capsys.readouterr().out) == {
         "prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
-        "reply_issue": "detail_unavailable"}
+        "reply_issue": "detail_unavailable", "certainty": "started", "reason": None, "error": None, "next_action": None}
     assert _result(db, identifier, "--full") == 3
     assert "complete answer" not in capsys.readouterr().out
     assert _result(db, RESPONSE, "--full", "--json") == 1
