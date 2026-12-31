@@ -20,7 +20,7 @@ from peerhub._model_config import (ASK_ADMISSION_SECONDS, ASK_USAGE_PHASES, UNSE
                                    format_timeout_event, format_timeout_policy, packaged_total_seconds, positive_seconds)
 from peerhub.cli.arguments import WORKSPACE_OPTIONS, ArgumentParser
 from peerhub.cli.ask_capture_hint import incomplete_hint
-from peerhub.cli.ask_hold import render_hold_receipt
+from peerhub.cli.ask_hold import render_hold_receipt, worker_exit_advice
 from peerhub.cli.output import emit
 from peerhub.cli.support import error_line
 from peerhub.cli.terminal_marker import emit_terminal_marker
@@ -1428,10 +1428,9 @@ def run_ask(args: argparse.Namespace) -> int:
             detail = (f"{detail}; provider reported {limit['reason']}" + (f" (reset: {limit['reset_time']})" if limit.get("reset_time") else "")
                       + "; the stream may remain quota-blocked after reset; check the workspace for partial edits and follow uncertain-stream recovery")
         error_line(error_code, str(detail), hint or f"peerhub explain {error_code}")
-        if (text_output or summary) and not limit and result.get("reason") == "worker_exit_error":
-            print("Check whether the old ask is still running in the same store with peerhub diag running.",
-                  file=sys.stderr)
-            print("Use a new stream only for genuinely separate work after the old ask stops.", file=sys.stderr)
+        if text_output or summary:
+            for line in worker_exit_advice(result.get("reason"), limit):
+                print(line, file=sys.stderr)
     elif advice and incomplete:
         print(f"next: {action_hint}", file=sys.stderr)
     session = result.get("session")

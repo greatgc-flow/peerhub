@@ -1,7 +1,9 @@
 usage: peerhub result [-h] [--full] [--json] ID
 
 Read a verified ask result. By default, a verified result shows its locator, prompt ID, usage and
-a short preview of the first nonblank reply line.
+a short preview of the first nonblank reply line. Held asks looked up by prompt ID or
+STREAM@POSITION show delivery certainty and any recorded failure. To look up your prompt IDs after
+a restart, keep one PEERHUB_OWNER value unique to you as a lead.
 
 positional arguments:
   ID          Prompt ID, reply ID, STREAM@POSITION or run ID

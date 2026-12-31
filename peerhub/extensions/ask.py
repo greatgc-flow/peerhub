@@ -604,16 +604,47 @@ def _read_delivery_timeouts(conn: sqlite3.Connection, delivery: str) -> dict[str
     return result
 
 
-def _stored_cause_text(detail: str | None) -> str:
+def _stored_cause_text(stored: Mapping[str, Any]) -> str | None:
     """The cause text one evidence row stores: its `error`, else (a timeout stored before the cause had its own field)
-    the last text of its `payload` list. Unreadable detail has none."""
-    stored = _evidence_detail(detail)
+    the last text of its `payload` list. The displayed text is one bounded line."""
     error = stored.get("error")
+    if isinstance(error, dict):
+        error = cast(dict[str, Any], error).get("message")
+    if not (isinstance(error, str) and error.strip()) and stored.get("task_outcome") == "NOT_EXECUTED":
+        error = stored.get("message")
     if isinstance(error, str) and error.strip():
-        return error
+        return one_line_cause(error) or None
     payload = stored.get("payload")
     texts = [item for item in cast(list[Any], payload) if isinstance(item, str) and item.strip()] if isinstance(payload, list) else []
-    return texts[-1] if texts else ""
+    return (one_line_cause(texts[-1]) or None) if texts else None
+
+
+def read_delivery_failure(
+    conn: sqlite3.Connection, delivery_id: str, invocation_marker: int | None,
+) -> tuple[str | None, str | None, bool]:
+    """Read the reason and error of a scoped delivery from its failure evidence or committed result."""
+    delivery = conn.execute("SELECT * FROM bridge_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
+    if delivery is not None and _cancel_evidence(conn, delivery) is not None:
+        return "cancelled_before_invoke", None, False
+    rows = conn.execute(
+        "SELECT kind, detail, seq, CASE WHEN kind='request_superseded' THEN 3 "
+        "WHEN kind IN ('processes_dead','no_terminal') THEN 0 ELSE 2 END AS priority "
+        "FROM bridge_evidence WHERE delivery_id=? AND seq>? AND kind IN "
+        "('prespawn_failure','refusal_detected','request_superseded','start_uncertain',"
+        "'runtime_error','runtime_timeout','runtime_disconnect','no_terminal','processes_dead') "
+        "UNION ALL SELECT '', result_json, 0, 1 FROM bridge_deliveries WHERE delivery_id=? ORDER BY priority DESC, seq DESC",
+        (delivery_id, invocation_marker or 0, delivery_id),
+    )
+    for kind, raw, _, _ in rows:
+        if kind == "request_superseded":
+            return kind, None, False
+        detail = _evidence_detail(raw)
+        reason = detail.get("reason")
+        code = (one_line_cause(reason) or None) if isinstance(reason, str) else None
+        error = _stored_cause_text(detail)
+        if code or error:
+            return code, error, bool(detail.get("provider_limit"))
+    return None, None, False
 
 
 def _reading(db: Path, conn: sqlite3.Connection | None) -> AbstractContextManager[sqlite3.Connection]:
@@ -722,7 +753,7 @@ def _blocked_receipt(db: Path, sid: str, blocked: CycleResult, *, orphan_receipt
     fallback = "runtime_timeout" if _evidence_detail(timeout_detail) else str(rows[0][0]) if rows else "no cause recorded"
     # Prefer the recorded cause and use the timeout kind of evidence when an older writer omitted its message.
     cause = ("processes_dead" if rows and rows[0][0] == "processes_dead" else
-             next((one_line_cause(text) for text in (_stored_cause_text(row[1]) for row in rows) if text.strip()),
+             next((text for row in rows if (text := _stored_cause_text(_evidence_detail(row[1])))),
                   "") or fallback)
     selector = stream_option("--stream", sid)
     health = format_shell_command(["peerhub", "--db", os.path.abspath(db), "diag", "health", *selector])
