@@ -15,7 +15,6 @@ from peerhub.cli import batch_cmd, job_views
 from peerhub.cli.app import main
 from peerhub.core.migrations import get_migration_registry
 from peerhub.core.models import json_digest
-from peerhub.core.workspace import Workspace
 from peerhub.extensions import ask, batch, bridge_schema, delivery_reads, run_worker
 from peerhub.extensions.bridge import Bridge
 from tests.communication.e2e import test_ask_own_prompt as own_prompt
@@ -559,83 +558,72 @@ def result_owner(monkeypatch):
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
 
 
-@pytest.mark.parametrize("identifier", [PROMPT, "receipt", "held", "claimed"])
-def test_result_reports_stored_worker_failure(monkeypatch, capsys, tmp_path, identifier):
-    from peerhub.extensions.run_launcher import request_key
-
-    db = (tmp_path / "core.db").resolve()
-    run_id = None
-    if identifier != PROMPT:
-        run_id = _seed_run(db, "completed" if identifier == "receipt" else identifier, invocation=1)
+@pytest.mark.parametrize("identifier", [PROMPT, "s@1"])
+def test_result_reports_stored_worker_failure(monkeypatch, capsys, identifier):
     error = "\x1b[31mContent filter stopped the worker.\x1b[0m\r\n" + "x" * 250
-    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, has_reply=False, acked=0, certainty="STARTED",
-                       run_request_key=request_key(run_id) if run_id else None, result_json="null", failure_evidence=(
+    db, _ = _seed_show(monkeypatch, has_reply=False, acked=0, certainty="STARTED",
+                       result_json="null", failure_evidence=(
                            ("runtime_error", dict(reason="worker_exit_error", error=error)),
                            ("processes_dead", {"reason": "processes_dead"}),
                        ))
     bounded = "Content filter stopped the worker. " + "x" * 162 + "..."
     assert len(bounded) == 200
-    assert _result(db, run_id or identifier, "--json") == 3
+    assert _result(db, identifier, "--json") == 3
     result = json.loads(capsys.readouterr().out)
-    if identifier in ("held", "claimed"):
-        assert (result["run_id"], result["locator"], result["state"]) == (run_id, run_id, identifier)
     assert result["certainty"] == "started"
     assert result["reason"] == "worker_exit_error" and result["error"] == bounded
     assert "peerhub diag running" in result["next_action"]
-    assert _result(db, run_id or identifier) == 3
+    assert _result(db, identifier) == 3
     output = capsys.readouterr().out
     assert "worker_exit_error" in output and bounded in output and "started" in output
     assert "\x1b" not in output and "peerhub diag running" in output
 
 
-@pytest.mark.parametrize("matching_key", [False, True])
-def test_result_unreceipted_run_cannot_read_another_invocation(monkeypatch, capsys, tmp_path, matching_key):
+@pytest.mark.parametrize("scenario,state,certainty,invocation,session,owner", [
+    ("worker-failure", "held", "STARTED", 1, None, "fixture-reader"),
+    ("uncertain", "held", "MAY_HAVE_STARTED", 1, None, "fixture-reader"),
+    ("never-invoked", "held", "NOT_STARTED", 0, None, "fixture-reader"),
+    ("other-owner-drained", "completed", "STARTED", 1, "shared-session", "fixture-worker"),
+])
+def test_result_run_keeps_main_payload(monkeypatch, capsys, tmp_path, scenario, state, certainty, invocation,
+                                       session, owner):
     from peerhub.extensions.run_launcher import request_key
 
-    run_id = _seed_run(tmp_path / "core.db", "held", invocation=1)
-    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, owner="fixture-other" if matching_key else "fixture-reader",
-                       run_request_key=request_key(run_id) if matching_key else "unrelated-request", certainty="STARTED",
-                       has_reply=False, failure_evidence=(("runtime_error", {"error": "Private detail"}),))
+    run_id = _seed_run(tmp_path / "core.db", state, caller=session or "fixture-reader", invocation=invocation)
+    evidence = {
+        "worker-failure": (("runtime_error", {"reason": "worker_exit_error", "error": "Worker failed"}),),
+        "uncertain": (("start_uncertain", {"error": "Start unconfirmed"}),),
+        "never-invoked": (),
+        "other-owner-drained": (("runtime_error", {"reason": "worker_exit_error", "error": "Private detail"}),),
+    }
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, owner=owner, session=session, has_reply=False, acked=0,
+                       certainty=certainty, result_json="null", failure_evidence=evidence[scenario],
+                       run_request_key=request_key(run_id) if invocation else None)
+    if session:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+        monkeypatch.setenv("PEERHUB_OWNER", owner)
+    # These are the two held payloads from origin/main.
+    expected = ({"prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
+                 "reply_issue": "detail_unavailable"} if state == "completed" else
+                {"run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
+                 "state": state, "verification": "unverified"})
     assert _result(db, run_id, "--json") == 3
-    result = json.loads(capsys.readouterr().out)
-    assert result["locator"] == run_id
-    assert not {"certainty", "reason", "error", "next_action"} & result.keys()
-
-
-def test_result_run_closed_before_start_has_no_caller_evidence(monkeypatch, capsys, tmp_path, result_owner):
-    from peerhub.extensions.run_launcher import BridgeLauncher, NO_INVOCATION, bridge_receipt, request_key
-
-    workspace = Workspace(tmp_path)
-    db = workspace.db_path
-    scope = run_worker.RunScope("fixture-reader", workspace.generation())
-    runtime = FakeRuntimeTarget()
-    launch = BridgeLauncher(db, runtime=runtime, workspace=tmp_path)
-    wake = run_worker.Wake(tmp_path / "wake")
-
-    def stop_after_append(*args, **kwargs):
-        raise CrashInjected("after append")
-
-    with closing(sqlite3.connect(tmp_path / "runs.db")) as conn:
-        store = run_worker.RunStore(conn)
-        run_id = store.submit(scope, "request-1", "s", json.dumps({"peer": "cx", "prompt": "run me"}))
-
-        def drain():
-            return run_worker.run_pending(store, scope, launch, wake, lambda *_: False, bridge_receipt(db))
-
-        with monkeypatch.context() as patch, pytest.raises(CrashInjected):
-            patch.setattr(Bridge, "run_cycle", stop_after_append)
-            drain()
-        prompt = own_prompt.record(db, request_key(run_id).removeprefix("ask:"))
-        later = own_prompt.send(db, "later", runtime=runtime)
-        assert later["closed_unstarted"][0]["record_id"] == prompt
-        assert own_prompt.delivered(runtime) == [later["record_id"]]
-        assert drain() == 0 and drain() == 1
-        assert store.lookup_run(scope, run_id).invocation_id == NO_INVOCATION
-    assert own_prompt.rows(db, "SELECT e.kind FROM bridge_evidence e JOIN bridge_deliveries d USING (delivery_id) "
-                           "WHERE d.record_id=? AND e.kind IN ('caller','about_to_invoke')", prompt) == []
-    assert _result(db, run_id, "--json") == 3
-    result = json.loads(capsys.readouterr().out)
-    assert (result["locator"], result["state"], result.get("reason"), result.get("error")) == (run_id, "held", None, None)
+    output = capsys.readouterr()
+    assert json.loads(output.out) == expected and output.err == ""
+    assert _result(db, run_id) == 3
+    output = capsys.readouterr()
+    assert output.out.splitlines() == (
+        ["held unverified s@1", "No complete reply was verified. The specific cause is unavailable. "
+         "Whether reply text was found is unavailable."] if state == "completed" else
+        [f"held {state} {run_id} stream s"])
+    assert output.err == ""
+    if session:
+        monkeypatch.setenv("PEERHUB_OWNER", "fixture-reader")
+        assert _result(db, run_id, "--json") == 3
+        assert json.loads(capsys.readouterr().out) == {
+            "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
+            "state": state, "verification": "unverified",
+        }
 
 
 @pytest.mark.parametrize("by_position", [False, True])
@@ -648,12 +636,14 @@ def test_result_certainty_includes_attempt_before_failed_retry(capsys, tmp_path,
     assert (result["certainty"], result["error"]) == ("unknown", "missing executable")
 
 
-@pytest.mark.parametrize("prior_failure", [False, True])
-def test_result_open_invocation_hides_earlier_error(capsys, tmp_path, result_owner, prior_failure):
+@pytest.mark.parametrize("prior_owner", [None, "fixture-reader", "fixture-other"])
+def test_result_open_invocation_hides_earlier_error(monkeypatch, capsys, tmp_path, result_owner, prior_owner):
     db = tmp_path / "core.db"
     runtime = FakeRuntimeTarget()
-    if prior_failure:
-        own_prompt.failed_a(db, runtime)
+    if prior_owner is not None:
+        with monkeypatch.context() as patch:
+            patch.setenv("PEERHUB_OWNER", prior_owner)
+            own_prompt.failed_a(db, runtime)
 
     def stop_during_invoke():
         raise CrashInjected("open invocation")
@@ -663,8 +653,8 @@ def test_result_open_invocation_hides_earlier_error(capsys, tmp_path, result_own
         own_prompt.send(db, "A", runtime=runtime)
     assert own_prompt.attempts_of_a(db) == [(1, "NOT_STARTED", 0)]
     assert own_prompt.rows(db, "SELECT invocation_no FROM bridge_invocations ORDER BY invocation_no") == (
-        [(1,), (2,)] if prior_failure else [(1,)])
-    assert own_prompt.rows(db, "SELECT invocation_no FROM bridge_invocation_resolutions") == ([(1,)] if prior_failure else [])
+        [(1,), (2,)] if prior_owner is not None else [(1,)])
+    assert own_prompt.rows(db, "SELECT invocation_no FROM bridge_invocation_resolutions") == ([(1,)] if prior_owner is not None else [])
     assert _result(db, own_prompt.record(db, "A"), "--json") == 3
     result = json.loads(capsys.readouterr().out)
     assert (result["certainty"], result["reason"], result["error"]) == ("unknown", None, None)
@@ -711,19 +701,25 @@ def test_result_reports_refusal_message(monkeypatch, capsys, tmp_path, result_ow
         "started", "auth_failure", "Provider declined. " + "x" * 178 + "...")
 
 
-def test_result_same_run_session_does_not_expose_another_owners_failure(monkeypatch, capsys, tmp_path):
-    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, session="shared-session", certainty="STARTED", has_reply=False,
-                       failure_evidence=(("runtime_error", {"reason": "worker_exit_error", "error": "Private detail"}),))
-    run_id = _seed_run(db, caller="shared-session")
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "shared-session")
-    assert _result(db, run_id, "--json") == 3
-    assert json.loads(capsys.readouterr().out)["error"] == "Private detail"
-    monkeypatch.setenv("PEERHUB_OWNER", "fixture-other")
-    assert _result(db, run_id, "--json") == 3
-    assert json.loads(capsys.readouterr().out) == {
-        "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
-        "state": "completed", "verification": "unverified",
-    }
+def test_result_foreign_attempt_only_increases_uncertainty(monkeypatch, capsys, tmp_path, result_owner):
+    db = tmp_path / "core.db"
+    runtime = FakeRuntimeTarget()
+    with monkeypatch.context() as patch:
+        patch.setenv("PEERHUB_OWNER", "fixture-other")
+        runtime.script_deliver(("timeout", 5, None, "Private attempt detail"))
+        first = own_prompt.send(db, "A", runtime=runtime)
+        assert first["status"] == "uncertain"
+        own_prompt.reconcile(db, first)
+
+    own_prompt.failed_a(db, runtime)
+    assert own_prompt.attempts_of_a(db) == [(1, "MAY_HAVE_STARTED", 0), (2, "NOT_STARTED", 0)]
+    for identifier in (first["record_id"], "s@1"):
+        assert _result(db, identifier, "--json") == 3
+        output = capsys.readouterr()
+        result = json.loads(output.out)
+        assert (result["certainty"], result["reason"], result["error"]) == ("unknown", None, "missing executable")
+        assert "peerhub explain ask_uncertain" in result["next_action"]
+        assert "Private attempt detail" not in output.out + output.err
 
 
 @pytest.mark.parametrize(("certainty", "expected", "evidence", "error"), [
@@ -791,6 +787,8 @@ def test_result_foreign_run_is_unknown(monkeypatch, capsys, tmp_path, run_scope)
     foreign = capsys.readouterr()
     assert _result(db, "0" * 32, "--full", "--json") == 1
     assert capsys.readouterr() == foreign
+    assert foreign.err == ("[unknown_id] no prompt, reply, STREAM@POSITION or run matches this ID; "
+                           "next: peerhub explain unknown_id\n")
     assert "complete answer" not in foreign.out + foreign.err
 
 
@@ -846,9 +844,11 @@ def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatc
     db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, **kwargs)
     identifier = _seed_run(db) if identifier == RUN else identifier
     assert _result(db, identifier, "--full", "--json") == 3
-    assert json.loads(capsys.readouterr().out) == {
-        "prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
-        "reply_issue": "detail_unavailable", "certainty": "started", "reason": None, "error": None, "next_action": None}
+    expected = {"prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
+                "reply_issue": "detail_unavailable"}
+    if identifier in (PROMPT, "s@1"):
+        expected.update(certainty="started", reason=None, error=None, next_action=None)
+    assert json.loads(capsys.readouterr().out) == expected
     assert _result(db, identifier, "--full") == 3
     assert "complete answer" not in capsys.readouterr().out
     assert _result(db, RESPONSE, "--full", "--json") == 1
