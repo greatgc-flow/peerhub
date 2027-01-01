@@ -1,7 +1,6 @@
 """Codex CLI arguments and terminal output."""
 from __future__ import annotations
 
-import ctypes
 import json
 import os
 import re
@@ -13,11 +12,11 @@ from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.core.load_limits import probe_timeout_factor
-from peerhub.core.temp_names import PROOF
+from peerhub.core.temp_names import PROOF, windows_known_folder
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
@@ -206,35 +205,12 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
 
 def _windows_profile() -> Path | None:
     """Resolve the profile known folder used by Codex's Windows home lookup."""
-    return _known_folder("5e6c858f-0e22-4760-9afe-ea3317b67173")  # FOLDERID_Profile
+    return windows_known_folder("5e6c858f-0e22-4760-9afe-ea3317b67173")  # FOLDERID_Profile
 
 
 def _windows_program_data() -> Path | None:
     """The ProgramData known folder, which PROGRAMDATA in the environment does not move."""
-    return _known_folder("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97")  # FOLDERID_ProgramData
-
-
-def _known_folder(guid: str) -> Path | None:
-    # A null token selects the current user.
-    folder_id = ctypes.create_string_buffer(UUID(guid).bytes_le)
-    path = ctypes.c_void_p()
-    try:
-        shell: ctypes.CDLL = getattr(ctypes, "WinDLL")("shell32")
-        ole: ctypes.CDLL = getattr(ctypes, "WinDLL")("ole32")
-        resolve = shell.SHGetKnownFolderPath
-        resolve.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
-        resolve.restype = ctypes.c_long  # HRESULT
-        free = ole.CoTaskMemFree
-        free.argtypes = (ctypes.c_void_p,)
-        free.restype = None
-        try:
-            if resolve(folder_id, 0, None, ctypes.byref(path)) == 0 and path.value:
-                return Path(ctypes.wstring_at(path))
-        finally:
-            free(path)
-    except (AttributeError, OSError, ValueError):
-        pass
-    return None
+    return windows_known_folder("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97")  # FOLDERID_ProgramData
 
 
 # Every filesystem probe in the resume-roots path is tri-state: present / absent / indeterminate. Only clean missing

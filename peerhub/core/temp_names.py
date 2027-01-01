@@ -8,6 +8,7 @@ from contextlib import suppress
 from ctypes import wintypes
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 ASK = "peerhub-ask-"
 PYTEST = "peerhub-pytest-"
@@ -25,6 +26,29 @@ LABELS: dict[str, str] = {
     ASK: "ask", PYTEST: "pytest", TMP: "tmp", PYCACHE: "pycache", SCHEMA: "schema",
     AG: "ag", GATE: "gate", PROOF: "proof", JOB: "job",
 }
+
+
+def windows_known_folder(guid: str, *, flags: int = 0) -> Path | None:
+    # A null token selects the current user.
+    folder_id = ctypes.create_string_buffer(UUID(guid).bytes_le)
+    path = ctypes.c_void_p()
+    try:
+        shell: ctypes.CDLL = getattr(ctypes, "WinDLL")("shell32")
+        ole: ctypes.CDLL = getattr(ctypes, "WinDLL")("ole32")
+        resolve = shell.SHGetKnownFolderPath
+        resolve.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+        resolve.restype = ctypes.c_long  # HRESULT
+        free = ole.CoTaskMemFree
+        free.argtypes = (ctypes.c_void_p,)
+        free.restype = None
+        try:
+            if resolve(folder_id, flags, None, ctypes.byref(path)) == 0 and path.value:
+                return Path(ctypes.wstring_at(path))
+        finally:
+            free(path)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
 
 
 def windows_drive_state(anchor: str) -> Literal["local", "network", "absent"]:

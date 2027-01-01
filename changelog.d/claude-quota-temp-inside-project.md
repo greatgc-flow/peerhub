@@ -1,0 +1,1 @@
+- Claude quota probes fall back to the system temp folder when the caller's temp folder is inside a project or cannot be used.
