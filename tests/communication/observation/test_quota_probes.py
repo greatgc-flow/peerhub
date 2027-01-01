@@ -37,7 +37,8 @@ def test_claude_launcher_absolutizes_relative_lookup(monkeypatch, launcher_name)
 
 @pytest.mark.parametrize("caller, reject_fallback", [
     (".git", False), (".claude", False), ("missing", False), ("usable", False), (".git", True),
-], ids=["git-project", "claude-project", "missing-temp", "usable-temp", "both-rejected"])
+    ("missing", True),
+], ids=["git-project", "claude-project", "missing-temp", "usable-temp", "both-rejected", "missing-and-rejected"])
 def test_claude_quota_temp_fallback(tmp_path, monkeypatch, caller, reject_fallback):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -72,16 +73,24 @@ def test_claude_quota_temp_fallback(tmp_path, monkeypatch, caller, reject_fallba
     if caller == "usable":
         known_folder.assert_not_called()
     else:
-        known_folder.assert_called_once()
+        known_folder.assert_called_once_with("f1b32785-6fba-4fcf-9d55-7b8e7f157091", flags=0x4000)
     if reject_fallback:
         assert not launches
         assert rows[0].evidence.state == EvidenceState.ERROR
-        assert rows[0].extra["reason"] == "claude_usage_spawn_failed:OSError"
+        error = "FileNotFoundError" if caller == "missing" else "OSError"
+        assert rows[0].extra["reason"] == f"claude_usage_spawn_failed:{error}"
     else:
         assert rows[0].evidence.state == EvidenceState.MEASURED
         scratch, = launches
         assert scratch.parent == (caller_temp if caller == "usable" else fallback).resolve()
         assert not scratch.exists()
+
+
+def test_claude_posix_fallback_is_the_system_temp_folder(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(claude, "sys", SimpleNamespace(platform="linux"))
+    assert claude._system_temp_parent() == Path("/tmp")
 
 
 def test_claude_refresh_records_scope_from_the_frozen_login(monkeypatch):
