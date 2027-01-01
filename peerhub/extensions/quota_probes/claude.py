@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional, Sequence, TypedDict
 
 from peerhub.core.peer_kinds import quota_account_scope, quota_config_path
 from peerhub.core.quota_policy import WHOLE_PERCENT_STEP
+from peerhub.core.temp_names import windows_known_folder
 from peerhub.extensions.observation_model import EvidenceState, account_text, valid_epoch_seconds
 from peerhub.extensions.quota_types import (
     EvidenceRef,
@@ -196,6 +197,16 @@ def _parse_claude_usage(
 _SCRATCH_CLEANUP_FAILED = "claude_probe_scratch_cleanup_failed"
 
 
+def _system_temp_parent() -> Path:
+    if sys.platform != "win32":
+        return Path("/tmp")
+    # FOLDERID_LocalAppData with KF_FLAG_DONT_VERIFY.
+    appdata = windows_known_folder("f1b32785-6fba-4fcf-9d55-7b8e7f157091", flags=0x4000)
+    if appdata is None:
+        raise OSError("Claude probe system temp parent is unavailable")
+    return appdata / "Temp"
+
+
 class ClaudeProbeLauncher:
     """Keep one isolated directory alive across the calls in a Claude refresh."""
 
@@ -255,6 +266,17 @@ class ClaudeProbeLauncher:
     def run_version(self, timeout: float, cancellation: ProbeCancellation | None) -> subprocess.CompletedProcess[str]:
         return self.run(["--setting-sources=", "--version"], timeout, cancellation)
 
+    def _allocate_scratch(self, candidate: str | Path) -> TemporaryDirectory[str]:
+        parent = Path(candidate).resolve()
+        home = Path.home().resolve()
+        if parent.is_relative_to(self.workspace) or any(
+            (root / ".git").exists() or (root != home and (root / ".claude").exists())
+            for root in (parent, *parent.parents)
+        ):
+            raise OSError("Claude probe scratch is inside project discovery")
+        # Explicit cleanup restores read-only permissions and keeps the exit check in control of deletion.
+        return TemporaryDirectory(prefix="peerhub-claude-probe-", dir=parent, delete=False)
+
     @contextmanager
     def _cwd(self) -> Generator[str, None, None]:
         with self._lock:
@@ -263,15 +285,13 @@ class ClaudeProbeLauncher:
             if self._closed:
                 raise OSError("Claude probe launcher is closed")
             if self._directory is None:
-                parent = Path(gettempdir()).resolve()
-                home = Path.home().resolve()
-                if parent.is_relative_to(self.workspace) or any(
-                    (root / ".git").exists() or (root != home and (root / ".claude").exists())
-                    for root in (parent, *parent.parents)
-                ):
-                    raise OSError("Claude probe scratch is inside project discovery")
-                # Explicit cleanup restores read-only permissions and keeps the exit check in control of deletion.
-                self._directory = TemporaryDirectory(prefix="peerhub-claude-probe-", dir=parent, delete=False)
+                try:
+                    self._directory = self._allocate_scratch(gettempdir())
+                except (OSError, RuntimeError, ValueError) as caller_error:
+                    try:
+                        self._directory = self._allocate_scratch(_system_temp_parent())
+                    except (OSError, RuntimeError, ValueError):
+                        raise caller_error from None
             cwd = self._directory.name
             self._active += 1
         try:

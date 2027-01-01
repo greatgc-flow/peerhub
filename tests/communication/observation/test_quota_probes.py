@@ -35,6 +35,64 @@ def test_claude_launcher_absolutizes_relative_lookup(monkeypatch, launcher_name)
     assert Path(command[0]).parent == Path.cwd() / "fixture-bin"
 
 
+@pytest.mark.parametrize("caller, reject_fallback", [
+    (".git", False), (".claude", False), ("missing", False), ("usable", False), (".git", True),
+    ("missing", True),
+], ids=["git-project", "claude-project", "missing-temp", "usable-temp", "both-rejected", "missing-and-rejected"])
+def test_claude_quota_temp_fallback(tmp_path, monkeypatch, caller, reject_fallback):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    caller_temp = tmp_path / "caller" / "temp"
+    if caller != "missing":
+        caller_temp.mkdir(parents=True)
+    if caller in (".git", ".claude"):
+        (caller_temp.parent / caller).mkdir()
+    appdata = tmp_path / "local-app-data"
+    fallback = appdata / "Temp"
+    fallback.mkdir(parents=True)
+    if reject_fallback:
+        (appdata / ".git").mkdir()
+    known_folder = Mock(return_value=appdata)
+    monkeypatch.setattr(claude, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(claude, "gettempdir", lambda: str(caller_temp))
+    monkeypatch.setattr(claude, "windows_known_folder", known_folder, raising=False)
+    monkeypatch.setattr(common, "launch_command", lambda *_: ["claude-fixture"])
+    monkeypatch.setattr(common, "finish_probe", lambda *_: True)
+    launches = []
+
+    def spawn(_cancellation, argv, *, cwd, **_options):
+        assert argv[-1] == "/usage"
+        scratch = Path(cwd)
+        assert scratch.is_dir()
+        launches.append(scratch)
+        return SimpleNamespace(communicate=lambda **_: ("Current session: 50% used resets 12:00pm", ""), returncode=0)
+
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    rows = poll_claude_usage(DummyIdSource(), "instance", "profile", configured_pools=[])
+    if caller == "usable":
+        known_folder.assert_not_called()
+    else:
+        known_folder.assert_called_once_with("f1b32785-6fba-4fcf-9d55-7b8e7f157091", flags=0x4000)
+    if reject_fallback:
+        assert not launches
+        assert rows[0].evidence.state == EvidenceState.ERROR
+        error = "FileNotFoundError" if caller == "missing" else "OSError"
+        assert rows[0].extra["reason"] == f"claude_usage_spawn_failed:{error}"
+    else:
+        assert rows[0].evidence.state == EvidenceState.MEASURED
+        scratch, = launches
+        assert scratch.parent == (caller_temp if caller == "usable" else fallback).resolve()
+        assert not scratch.exists()
+
+
+def test_claude_posix_fallback_is_the_system_temp_folder(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(claude, "sys", SimpleNamespace(platform="linux"))
+    assert claude._system_temp_parent() == Path("/tmp")
+
+
 def test_claude_refresh_records_scope_from_the_frozen_login(monkeypatch):
     from peerhub.core import peer_kinds
     from peerhub.extensions import quota_capture, quota_probes
