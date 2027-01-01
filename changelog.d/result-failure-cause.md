@@ -1,1 +1,0 @@
-- `peerhub result` reports delivery certainty, recorded failures and recovery guidance for held asks in the caller’s scope when looked up by prompt ID or STREAM@POSITION. The caller ownership guide explains how to read those asks after a session restart.

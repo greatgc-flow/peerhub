@@ -8,6 +8,12 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.30] - 2027-01-01
+
+- Claude quota probes fall back to the system temp folder when the caller's temp folder is inside a project or cannot be used.
+- Verify nonblank Codex replies with sub-agent activity and name the item type when the selected reply is missing or blank. (#1460)
+- `peerhub result` reports delivery certainty, recorded failures and recovery guidance for held asks in the caller’s scope when looked up by prompt ID or STREAM@POSITION. The caller ownership guide explains how to read those asks after a session restart.
+
 ## [0.47.29] - 2026-12-30
 
 - Calculate `diag --plan` retry PACE from the earlier of the reported window start and the measurement time. Preserve fractional seconds in JSON retry timestamps and round retry clocks up in text. (#1464)

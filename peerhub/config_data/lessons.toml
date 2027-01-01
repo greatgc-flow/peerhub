@@ -7,7 +7,7 @@ keywords = ["caller", "ownership", "running", "owner", "session", "PEERHUB_OWNER
 symptom = "A shared store shows running asks from several lead sessions."
 fix = '''Generate one random PEERHUB_OWNER value unique to you as a lead and export it to every shell that runs PeerHub for the session. In PowerShell, run `$env:PEERHUB_OWNER = (python -c "import uuid; print(uuid.uuid4().hex)")`. In a POSIX shell, run `export PEERHUB_OWNER=$(python -c 'import uuid; print(uuid.uuid4().hex)')`. Keep the value for the entire session and reuse it after a restart to look up your earlier asks by prompt ID. Never share it or set it in a shell profile. Generate a new value for a separate caller identity. Set PEERHUB_LEAD to a readable label and use PEERHUB_BATCH_ID and PEERHUB_BATCH_TASK for batch work. `peerhub diag running` reports how the stored caller relates to the current reader. The first applicable rule wins. A difference in known hosts or PID namespaces takes precedence and means other. If both owner tokens are valid, equality means mine and a difference means other. Otherwise, two valid CLAUDE_CODE_SESSION_ID values are compared the same way. With insufficient evidence the result is unknown. Labels, paths, batch IDs and task IDs are descriptive. Mine includes asks started by this session and by processes it launched, including nested provider asks that inherit its identity. For other and unknown asks, only observe and report them. Never cancel them or reuse their streams.'''
 issue = "Monitor design record M10"
-updated = "unreleased"
+updated = "0.47.30"
 
 [[lessons]]
 id = "monitor-states"
@@ -96,7 +96,7 @@ issue = "none (lesson added in 0.24.0)"
 
 [[lessons]]
 id = "unknown-event-types"
-updated = "unreleased"
+updated = "0.47.30"
 title = "Reply withheld: the provider CLI emitted unknown event types"
 keywords = ["unknown_event_types", "reply_complete", "withheld", "event", "drift", "version_drift"]
 symptom = "An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`."

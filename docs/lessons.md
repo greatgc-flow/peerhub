@@ -67,7 +67,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Identify your session's running asks (`caller-ownership`)
 
-- Updated: unreleased
+- Updated: 0.47.30
 - Keywords: caller, ownership, running, owner, session, PEERHUB_OWNER
 - Symptom: A shared store shows running asks from several lead sessions.
 - Fix: Generate one random PEERHUB_OWNER value unique to you as a lead and export it to every shell that runs PeerHub for the session. In PowerShell, run `$env:PEERHUB_OWNER = (python -c "import uuid; print(uuid.uuid4().hex)")`. In a POSIX shell, run `export PEERHUB_OWNER=$(python -c 'import uuid; print(uuid.uuid4().hex)')`. Keep the value for the entire session and reuse it after a restart to look up your earlier asks by prompt ID. Never share it or set it in a shell profile. Generate a new value for a separate caller identity. Set PEERHUB_LEAD to a readable label and use PEERHUB_BATCH_ID and PEERHUB_BATCH_TASK for batch work. `peerhub diag running` reports how the stored caller relates to the current reader. The first applicable rule wins. A difference in known hosts or PID namespaces takes precedence and means other. If both owner tokens are valid, equality means mine and a difference means other. Otherwise, two valid CLAUDE_CODE_SESSION_ID values are compared the same way. With insufficient evidence the result is unknown. Labels, paths, batch IDs and task IDs are descriptive. Mine includes asks started by this session and by processes it launched, including nested provider asks that inherit its identity. For other and unknown asks, only observe and report them. Never cancel them or reuse their streams.
@@ -270,7 +270,7 @@ Guidance codes and result labels take priority, followed by exact profile IDs (`
 
 ## Reply withheld: the provider CLI emitted unknown event types (`unknown-event-types`)
 
-- Updated: unreleased
+- Updated: 0.47.30
 - Keywords: unknown_event_types, reply_complete, withheld, event, drift, version_drift
 - Symptom: An ask ended delivered with reply_complete=false and unknown_event_types names (item:NAME is an item type, phase:NAME is a reply phase) in the ask result JSON or `peerhub monitor open ID --json`.
 - Fix: An unsupported event, item or phase can prevent PeerHub from verifying the reply. Codex `item:sub_agent_activity` does so only when the turn has no nonblank final reply. Check `peerhub profile check` for version drift. To capture the new event shape, use `python -m tools.event_shape_probe --yes --peer PEER`.
