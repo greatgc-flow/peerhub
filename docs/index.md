@@ -25,7 +25,7 @@
 - [Model profiles](model-profiles/README.md) records packaged model choices and the catalog refresh procedure.
 - [CLI compatibility](adapters/peer-cli-reference.md) links provider invocation, decoding and troubleshooting details.
 - [CLI launch options](adapters/cli-options.md) lists named provider switches and verification procedures.
-- [Collaboration playbook](collaboration.md) collects proven multi-AI practices (readiness gate, role briefs, cross-family review) and how to share what you learn.
+- [Collaboration playbook](collaboration.md) covers readiness gates, role briefs, cross-family review and [working folders for lanes](collaboration.md#choose-a-working-folder).
 - [Usage and feedback loop](feedback-loop.md) covers policy, dispatch decisions, outcome marks and how feedback reaches a release.
 - [Peer tool permissions](permissions.md) lists what PeerHub passes per peer, where each CLI keeps its rules, a safe baseline and a check.
 - [API peers](api-credits.md) covers credentials, billing, and provider-specific outcomes.
