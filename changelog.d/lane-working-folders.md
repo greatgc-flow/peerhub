@@ -1,0 +1,1 @@
+- Document how to choose, reuse and remove Git worktrees for writable lanes and where to prepare read-only review exports.

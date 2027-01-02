@@ -217,6 +217,40 @@ Reviews follow [reviews and votes](#reviews-and-votes).
 
 ## Writing lanes
 
+### Choose a working folder
+
+Give each writable Git lane its own linked worktree and branch. Worktrees share Git objects with
+the main checkout, so keep the common repository available while any lane uses it.
+
+Run these commands from a full main checkout in Windows PowerShell or a POSIX shell. The example
+uses a free sibling folder and a new branch based on local `main`. Stop if a command fails.
+Use cone sparse checkout when you know the directories the edit and its tests need.
+
+```sh
+git worktree add --no-checkout -b lane/docs122 ../lane122 main
+git -C ../lane122 sparse-checkout set --cone docs tests
+git -C ../lane122 checkout
+```
+
+Use a full worktree when tests need files outside the cone, such as source, fixtures or
+configuration, or when you cannot name all the needed directories. For a new lane, use
+`git worktree add -b lane/docs122 ../lane122 main` in place of the sparse setup. To expand the
+example lane in place, first check it for work to keep, then run
+`git -C ../lane122 sparse-checkout disable`. Run the required tests from the resulting checkout.
+
+Reuse a worktree for the same lane after its previous writer and child processes have exited.
+Confirm the registered path and branch. Run `git rev-parse --path-format=absolute --git-common-dir`
+from the main checkout and `git -C ../lane122 rev-parse --path-format=absolute --git-common-dir`
+from the same shell. The two paths must match. Use the [cleanup checks](#clean-up-after-a-lane)
+before changing the branch, base or cone. Stop on a dirty folder, unexpected branch, detached
+commit, unfinished Git operation or files left by another account. Keep work on a named branch
+or in a checked backup. A stash alone is insufficient for a handoff or removal.
+
+For read-only reviewers, prepare a [Git-free export](permissions.md#read-only-reviews-of-a-checkout)
+per ask and keep it frozen for the review.
+
+### Run a writing lane
+
 - One writer per file set. Give writing lanes disjoint files or workspaces (`batch` refuses overlapping writable
   workspaces) and include preparation, verification and cleanup in the assignment. One integrator applies the results.
 - A writing lane can reply with a patch, or write only in its own lane folder (`--add-dir` for cx). The integrator
@@ -321,6 +355,23 @@ A file the running peer is told to re-read at checkpoints was rejected: nothing 
 can be read half-written or after the part it affects.
 
 ### Clean up after a lane
+
+Before removing the example worktree, use the same checks in PowerShell or a POSIX shell.
+Confirm the lane and its child processes have exited and check the lane record for files or
+processes left by another account. Stop if ownership is uncertain.
+
+```sh
+git worktree list --porcelain
+git --no-optional-locks -C ../lane122 status --untracked-files=all --ignored --ignore-submodules=none
+git log --oneline main..lane/docs122
+```
+
+Confirm the path and branch match the lane. Review all status output, including ignored files
+and unfinished operations. Keep any uncommitted work and verify that all commits are on the
+target branch. After a squash merge, check that the delivered content made it into the target
+and retain a named ref if the original commits still need to be kept. Once those checks pass,
+remove the worktree from the main checkout with `git worktree remove ../lane122`. For a branch
+merged into `main` by ancestry, run `git branch -d lane/docs122` from `main`.
 
 - By default, remove only what your own session made. When the task is to clean a shared temp folder, list the targets
   first and leave out running sessions, locked files and every folder whose newest file is recent. A folder's own date
