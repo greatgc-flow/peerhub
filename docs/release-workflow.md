@@ -12,11 +12,12 @@ When the cut needs preparation, the command opens or resumes a protected
 release PR, waits for it to merge and advances the local checkout. It then
 waits up to 30 minutes for a pending exact-SHA main CI run, checks the CLI
 snapshot (`python -m tools.cli_snapshot --check`), creates or reuses the draft,
-stages the receipt, and waits for the hosted dry run. After it passes, rerun
+stages the receipt, and waits for the hosted dry run. After it passes, the
+command prints the candidate HEAD and SHA-256 of the staged receipt. Create
+the signed report for those values, then rerun
 with `--publish --checklist FILE` (the signed
 [pre-release review](#pre-release-review-checklist)) to publish by release ID and wait for the PyPI workflow,
-including verification of the shipped artifacts. You can supply `--publish`
-on the first run.
+including verification of the shipped artifacts.
 Complete evidence from hosted main CI or a verified same-tree PR run is used
 before considering a candidate dispatch.
 
@@ -90,10 +91,11 @@ runs no model prompt and spends no quota. The lead signs off every judgment
 item. A finding from (a) or (b) that changes safety also needs one independent
 peer review before the lead ticks its box.
 
-1. **Write the report.** Run
-   `python -m tools.prerelease_check --version X.Y.Z --out .peerhub/work/prerelease-X.Y.Z.md`
+1. **Write the report.** From the verified candidate checkout, use the digest
+   printed by the release flow and run
+   `python -m tools.prerelease_check --version X.Y.Z --receipt-sha256 DIGEST --out .peerhub/work/prerelease-X.Y.Z.md`
    (add `--since vA.B.C` when the latest tag is not the last cut). Pass: exit 0
-   and the report lists sections 1 to 6.
+   and the report lists sections 1 to 6, the candidate HEAD, and receipt SHA-256.
 2. **Provider versions.** Read report section 1. Pass: each of cc, cx and ag is
    `match`; a `drift` or failure row is explained in item 6. The report, CLI surface
    scan, event-shape version check and model ping give provider version and help commands
@@ -138,9 +140,10 @@ peer review before the lead ticks its box.
      output matches a changelog fragment and nothing unusual remains unfiled.
 7. **Publish with the signed report.** Run
    `python -m tools.release_flow run --version X.Y.Z --publish --checklist .peerhub/work/prerelease-X.Y.Z.md`.
-   The flow refuses the flip unless the report states `Version: X.Y.Z` and
-   every judgment box is ticked; it prints the resume command. Pass: the flow
-   continues to publication.
+   Immediately before publication, the flow requires one version, one HEAD
+   and one receipt SHA-256 in the signed report. They must match the verified
+   candidate and staged receipt, and every judgment box must be ticked. If the
+   candidate or receipt changes, generate a new report and review it again.
 
 ## Lanes and waivers
 

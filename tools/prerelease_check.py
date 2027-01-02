@@ -194,12 +194,18 @@ def _cell(text: object) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def render(report: Report) -> str:
+def render(report: Report, *, receipt_sha256: str | None = None) -> str:
     out = [
         f"# PeerHub pre-release review {report.version}", "",
-        f"Version: {report.version}", f"Since: {report.since}", f"Head: {report.head}", f"Generated: {report.generated}", "",
+        f"Version: {report.version}", f"Since: {report.since}", f"Head: {report.head}",
+    ]
+    if receipt_sha256 is not None:
+        out.append(f"Receipt SHA256: {receipt_sha256}")
+    out += [
+        f"Generated: {report.generated}", "",
         "Read-only report: provider CLIs ran with `--help` and `--version` only; no model prompt ran.",
-        "Tick each judgment box in section 6 as `- [x]` before `python -m tools.release_flow run --publish --checklist FILE`.",
+        ("Tick each judgment box in section 6 as `- [x]` before `python -m tools.release_flow run --publish --checklist FILE`."
+         if receipt_sha256 is not None else "Preliminary report. Generate the publication checklist with `--receipt-sha256`."),
         "", "## 1. Provider CLI versions", "",
         "| peer | installed | packaged observed | result |", "| --- | --- | --- | --- |",
         *(f"| {peer} | {installed or 'UNKNOWN'} | {expected} | {result} |" for peer, installed, expected, result in report.versions),
@@ -237,12 +243,17 @@ def render(report: Report) -> str:
     return "\n".join(out) + "\n"
 
 
-def signoff_errors(text: str, version: str) -> list[str]:
-    """Problems that stop publication: wrong version or any judgment box left unticked."""
+def signoff_errors(text: str, version: str, *, head: str, receipt_sha256: str) -> list[str]:
+    """Validate the release binding and the lead's judgment boxes."""
     errors = []
-    stated = re.search(r"^Version: (\S+)$", text, re.MULTILINE)
-    if stated is None or stated[1] != version:
-        errors.append(f"report is for version {stated[1] if stated else 'UNKNOWN'}, not {version}")
+    for label, expected in (("Version", version), ("Head", head), ("Receipt SHA256", receipt_sha256)):
+        values = re.findall(rf"^{label}:(.*)$", text, re.MULTILINE)
+        if not values:
+            errors.append(f"report is missing {label}")
+        elif len(values) != 1:
+            errors.append(f"report contains duplicate {label} fields")
+        elif values[0] != f" {expected}":
+            errors.append(f"report {label} does not match {expected}")
     for key, _, _ in JUDGMENT_ITEMS:
         box = re.search(rf"^- \[([ xX])\] {re.escape(key)}:", text, re.MULTILINE)
         if box is None:
@@ -277,10 +288,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", metavar="TAG", help="previous release tag (default: latest v* tag)")
     parser.add_argument("--out", type=Path, metavar="FILE", help="write the Markdown report here (default: stdout)")
     parser.add_argument("--version", default=__version__, metavar="X.Y.Z", help="release version (default: package version)")
+    parser.add_argument("--receipt-sha256", metavar="DIGEST", help="staged receipt SHA-256 printed by release_flow")
     parser.add_argument("--offline", action="store_true", help="run no provider CLI at all")
     args = parser.parse_args(argv)
+    if args.receipt_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", args.receipt_sha256) is None:
+        parser.error("--receipt-sha256 needs 64 lowercase hexadecimal digits")
     try:
-        report = render(collect(ROOT, args.since or last_tag(ROOT), args.version, offline=args.offline))
+        report = render(collect(ROOT, args.since or last_tag(ROOT), args.version, offline=args.offline),
+                        receipt_sha256=args.receipt_sha256)
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         print(f"prerelease check failed: {exc}", file=sys.stderr)
         return 2
@@ -289,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(report, encoding="utf-8", newline="\n")
-        print(f"Wrote {args.out}. Tick the section 6 boxes, then pass it to release_flow with --checklist.")
+        print(f"Wrote {args.out}.")
     return 0
 
 

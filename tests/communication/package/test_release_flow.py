@@ -1548,8 +1548,12 @@ def test_prepared_map_survives_interruption_and_later_cuts(monkeypatch):
         flow.update_prepared("e" * 40, {"version": VERSION})
 
 
+CHECKLIST_DIGEST = hashlib.sha256(b"receipt").hexdigest()
+
+
 def _checklist(path: Path, *, version: str = VERSION, ticked: bool = True) -> Path:
-    report = prerelease_check.render(prerelease_check.Report(version, "v0.0.0", SHA, "now", [], [], [], [], [], []))
+    report = prerelease_check.render(prerelease_check.Report(version, "v0.0.0", SHA, "now", [], [], [], [], [], []),
+                                    receipt_sha256=CHECKLIST_DIGEST)
     path.write_text(report.replace("- [ ] ", "- [x] ") if ticked else report, encoding="utf-8")
     return path
 
@@ -1563,13 +1567,14 @@ def test_publish_requires_signed_prerelease_checklist(tmp_path, case):
         text = path.read_text(encoding="utf-8")
         path.write_text(text.replace("- [x] b-cli-surface", "- [ ] b-cli-surface"), encoding="utf-8")
     if case == "signed":
-        REQUIRE_CHECKLIST(path, VERSION)
+        REQUIRE_CHECKLIST(path, VERSION, head=SHA, receipt_sha256=CHECKLIST_DIGEST)
         return
     with pytest.raises(release_flow.FlowError) as raised:
-        REQUIRE_CHECKLIST(path, VERSION)
+        REQUIRE_CHECKLIST(path, VERSION, head=SHA, receipt_sha256=CHECKLIST_DIGEST)
     message = str(raised.value)
     assert {"missing": "publishing needs --checklist", "unticked": "a-capability-guidance is not ticked",
-            "one-unticked": "b-cli-surface is not ticked", "other-version": "not " + VERSION}[case] in message
+            "one-unticked": "b-cli-surface is not ticked", "other-version": "Version does not match " + VERSION}[case] in message
+    assert f"--receipt-sha256 {CHECKLIST_DIGEST}" in message
     assert f"python -m tools.release_flow run --version {VERSION} --publish --checklist FILE" in message
 
 
@@ -1584,14 +1589,28 @@ def test_checklist_option_reaches_the_flow(monkeypatch, tmp_path, command):
     assert flow.checklist == path
 
 
-@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "target", "carried-over", "none",
-                                    "unsigned-checklist", "signed-checklist"])
-def test_publish_rejects_changed_verified_draft(monkeypatch, tmp_path, change):
+@pytest.mark.parametrize("change", ["asset-id", "asset-digest", "metadata", "target", "carried-over", "none", "dry-run",
+                                    "unsigned-checklist", "signed-checklist", "stale-head-checklist",
+                                    "stale-receipt-checklist", "missing-head-checklist", "missing-receipt-checklist",
+                                    "duplicate-head-checklist", "duplicate-receipt-checklist"])
+def test_publish_rejects_changed_verified_draft(monkeypatch, tmp_path, capsys, change):
     flow = release_flow.ReleaseFlow(VERSION, Path("."), Fake(Path(".")), lambda _: None)
     flow.head, flow.repo = SHA, REPO
     if change.endswith("-checklist"):
         monkeypatch.setattr(release_flow, "require_checklist", REQUIRE_CHECKLIST)
-        flow.checklist = _checklist(tmp_path / "review.md", ticked=change == "signed-checklist")
+        flow.checklist = _checklist(tmp_path / "review.md", ticked=change != "unsigned-checklist")
+        head = f"Head: {SHA}\n"
+        receipt = f"Receipt SHA256: {CHECKLIST_DIGEST}\n"
+        binding = {
+            "stale-head-checklist": f"Head: {OTHER_SHA}\n" + receipt,
+            "stale-receipt-checklist": head + f"Receipt SHA256: {'a' * 64}\n",
+            "missing-head-checklist": receipt,
+            "missing-receipt-checklist": head,
+            "duplicate-head-checklist": head + head + receipt,
+            "duplicate-receipt-checklist": head + receipt + receipt,
+        }.get(change, head + receipt)
+        text = flow.checklist.read_text(encoding="utf-8")
+        flow.checklist.write_text(text.replace(head + receipt, binding), encoding="utf-8")
     state = release_flow.State(SHA, RUN_ID, release_id=RELEASE_ID, staged_asset_id=99, dry_run_id=51)
     release = draft(names=())
     release.update(updated_at="2026-12-03T00:00:00Z", name="Release")
@@ -1637,7 +1656,11 @@ def test_publish_rejects_changed_verified_draft(monkeypatch, tmp_path, change):
         return subprocess.CompletedProcess(args, 0, b"")
 
     monkeypatch.setattr(flow, "api_request", patch)
-    if change in ("none", "signed-checklist"):
+    if change == "dry-run":
+        flow.publish(state, authorized=False)
+        assert f"Head: {SHA}\nReceipt SHA256: {CHECKLIST_DIGEST}\n" in capsys.readouterr().out
+        assert release["draft"] is True
+    elif change in ("none", "signed-checklist"):
         flow.publish(state, authorized=True)
         assert release["draft"] is False
     else:

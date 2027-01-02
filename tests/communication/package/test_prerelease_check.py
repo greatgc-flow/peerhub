@@ -103,7 +103,8 @@ def _report(**changes: object) -> Report:
 
 
 def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
-    text = prerelease_check.render(_report())
+    binding = {"head": "a" * 40, "receipt_sha256": "b" * 64}
+    text = prerelease_check.render(_report(), receipt_sha256=binding["receipt_sha256"])
     assert "Version: 1.2.3\nSince: v1.2.2\n" in text
     assert "| cc | 2.1.345 | 2.1.340 | drift |" in text and "| ag | UNKNOWN | 1.0.0 | CLI not found |" in text
     assert "| `python -m tools.cli_surface status` | unchanged |" in text and "USED-BY impacts" not in text
@@ -113,14 +114,22 @@ def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
     boxes = re.findall(r"^- \[ \] ([\w-]+):", text, re.MULTILINE)
     assert boxes == [key for key, _, _ in prerelease_check.JUDGMENT_ITEMS]
     assert "(sign-off: lead + one independent peer)" in text
-    assert prerelease_check.signoff_errors(text, "1.2.3") == [f"judgment item {key} is not ticked" for key in boxes]
-    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [x] "), "1.2.3") == []
-    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [X] "), "1.2.4") == ["report is for version 1.2.3, not 1.2.4"]
+    assert prerelease_check.signoff_errors(text, "1.2.3", **binding) == [f"judgment item {key} is not ticked" for key in boxes]
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [x] "), "1.2.3", **binding) == []
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [X] "), "1.2.4", **binding) == [
+        "report Version does not match 1.2.4"]
 
     empty = prerelease_check.render(_report(surface=None, sources=[], fragments=[], probes=[]))
     assert "No golden CLI snapshot at v1.2.2" in empty and "Changed CLI and guidance sources: none" in empty
     assert "## 4. Pending changelog fragments\n\nNone." in empty and "peerhub probe --live --only PEER.OPTION" in empty
     assert "No help or explain output changed." in prerelease_check.render(_report(surface=[]))
+
+
+def test_prerelease_report_records_receipt_digest(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(prerelease_check, "collect", lambda *args, **kwargs: _report())
+    digest = "b" * 64
+    assert prerelease_check.main(["--offline", "--since", "v1.2.2", "--receipt-sha256", digest]) == 0
+    assert f"Head: {'a' * 40}\nReceipt SHA256: {digest}\n" in capsys.readouterr().out
 
 
 def test_surface_diff_and_offline_collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

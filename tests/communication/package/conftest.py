@@ -39,7 +39,7 @@ def signed_prerelease_checklist(monkeypatch: pytest.MonkeyPatch) -> None:
     """Release-flow fakes reach the flip; only the checklist pins in test_release_flow.py exercise the real gate."""
     flow = sys.modules.get("tools.release_flow")
     if flow is not None:
-        monkeypatch.setattr(flow, "require_checklist", lambda _path, _version: None)
+        monkeypatch.setattr(flow, "require_checklist", lambda _path, _version, *, head, receipt_sha256: None)
 
 
 @pytest.fixture(scope="session")
