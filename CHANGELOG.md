@@ -29,6 +29,9 @@ they do not claim new validation or publication evidence.
 - Require pre-release sign-off for the verified candidate commit and staged receipt before publication.
 - Include prepared changelog entries and pending fragments in the pre-release report, and require a clean checkout with unchanged HEAD across collection.
 - Document how to check the installed PeerHub version from a Windows source checkout.
+- Save each monitor quota result as its provider finishes and stop promptly on confirmed agy token use, including at the final frame.
+- Preserve agy exit grace for automatic quota probes and identify the slash command in token warnings.
+- Clear a live retry after a newer complete same-account reading and keep quota report and plan pacing aligned after a slow refill capture.
 
 ## [0.47.30] - 2027-01-01
 
