@@ -314,8 +314,10 @@ _ALLOWED_EXTENSION_IMPORTS = {"peerhub.extensions.observation", "peerhub.extensi
 _ALLOWED_BY_FILE = {
     # The plan reads the reset-credit capability a ProviderSpec declares (#546).
     "diag_read_model.py": {"peerhub.extensions.adapters"},
-    # Quota capture shares the adapter version cache and sanitizes version output before caching it.
-    "quota_capture.py": {"peerhub.extensions.adapters.common", "peerhub.extensions.adapters.sanitize"},
+    # Quota readers classify failed captures using ProviderSpec facts.
+    "diag_quota.py": {"peerhub.extensions.adapters.common", "peerhub.extensions.adapters.registry"},
+    # Quota capture uses ProviderSpec probe policy and the shared version cache and sanitizer.
+    "quota_capture.py": {"peerhub.extensions.adapters.common", "peerhub.extensions.adapters.registry", "peerhub.extensions.adapters.sanitize"},
     # Every provider probe uses the launch switches its ProviderSpec declares.
     "quota_probes/common.py": {"peerhub.extensions.adapters"},
 }

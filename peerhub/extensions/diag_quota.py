@@ -486,13 +486,18 @@ def quota_probe_outcome(db_path: str | Path, peer: str, *, read_at: float | None
                         max_age_seconds: float = QUOTA_MAX_AGE_SECONDS, scope: str | None = None) -> tuple[int, float | None]:
     """Return the failure streak and age of the newest capture across same-account aliases.
 
-    A probe is one `quota_capture_id`; it failed when every row it wrote is ERROR. The count stops at the first probe that
-    wrote any other state (a reading, or an explicit absence), so a good reading restarts it. A fact read only: it never
+    A probe is one `quota_capture_id`; it failed when every row it wrote is in a provider's failure state.
+    The count stops at the first probe that wrote any other state, so a good reading restarts it. A fact read only: it never
     makes an old reading fresh. Unreadable evidence counts as no failure, so it can never delay a probe.
     """
+    from peerhub.extensions.adapters.common import ProviderSpec
+    from peerhub.extensions.adapters.registry import SPECS
+
     now_us = round((time.time() if read_at is None else read_at) * 1_000_000)
     cutoff_us = now_us - round(max_age_seconds * 1_000_000)
     provider = ALIASES.get(peer, peer)
+    spec = SPECS.get(provider)
+    failure_states = spec.quota_failure_states if spec is not None else ProviderSpec.quota_failure_states
     subjects = (provider, CLI_PEER_ALIASES.get(provider, provider))
     probes: dict[str, list[tuple[bool, int]]] = {}
     try:
@@ -513,8 +518,7 @@ def quota_probe_outcome(db_path: str | Path, peer: str, *, read_at: float | None
                 if foreign_scope(obs.payload, scope) or not cutoff_us <= at <= now_us:
                     continue
                 key = str(obs.payload.get("quota_capture_id") or obs.observation_id)
-                failed = obs.state.value == "ERROR" or (provider == "cc" and obs.state.value == "UNAVAILABLE")
-                probes.setdefault(key, []).append((failed, at))
+                probes.setdefault(key, []).append((obs.state.value in failure_states, at))
     except (OSError, sqlite3.Error, DiagReadOnlyError, SchemaVersionError):
         return 0, None
     streak = 0

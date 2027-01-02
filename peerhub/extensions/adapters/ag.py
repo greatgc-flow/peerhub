@@ -1139,6 +1139,8 @@ def check_windows_argv(argv: list[str]) -> None:
 
 
 class AgSpec(common.ProviderSpec):
+    quota_exit_grace = True
+    quota_pool_check = "ag_pools"
     supports_web = True
     has_page_reader = False  # #1347: see READ_ONLY_AGENT_WEB_TOOLS
     include_tools_in_prompt = True

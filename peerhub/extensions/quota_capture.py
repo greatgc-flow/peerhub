@@ -24,14 +24,15 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
 from peerhub.core.models import utc_now_iso
 from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_account_scope
-from peerhub.core.quota_policy import CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS, QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS
+from peerhub.core.quota_policy import QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS
 from peerhub.core.workspace import quota_refresh_lock_path
+from peerhub.extensions.adapters.registry import SPECS
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
     ABSENT_FACT_REASONS, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, EvidenceState, Observation,
     ResourcePool, changed_account_plan, epoch_to_iso, quota_probe_timed_out,
 )
-from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved, normalize_probe_failure
+from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_probes import AccountObserved, ClaudeProbeLauncher, ProbeCancellation
@@ -39,14 +40,6 @@ if TYPE_CHECKING:
 VERSION_PROBE_TIMEOUT_SECONDS = 3.0
 QUOTA_LOCK_WAIT_SECONDS = 3.0
 QUOTA_LOCK_POLL_SECONDS = .05
-_CLAUDE_FAILURE_REASONS = frozenset({
-    "timeout", "quota_probe_timeout", QUOTA_PROBE_LOAD_DELAY, "claude_usage_timeout", "claude_usage_tree_exit_unconfirmed",
-    "claude_usage_spawn_failed", "claude_usage_settings_unsupported", "claude_usage_unparseable",
-    "timezone_database_missing", "unsupported_timezone",
-})
-_CLAUDE_ERROR_TYPES: dict[type[Exception], str] = {error: error.__name__ for error in (
-    OSError, PermissionError, FileNotFoundError, RuntimeError, ValueError, TimeoutError, subprocess.TimeoutExpired,
-)}
 
 
 def _try_file_lock(file: BinaryIO) -> bool:
@@ -379,8 +372,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                              f"(or {aliases}), e.g. --peers {kinds_text}")
         kinds.append(kind)
     timeout_factor = probe_timeout_factor(resource_reader)
-    deadlines = {kind: timeout_factor * (deadline_sec if deadline_sec is not None else
-                 CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS if kind == "cc" else QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS)
+    deadlines = {kind: timeout_factor * (deadline_sec if deadline_sec is not None else SPECS[kind].quota_usage_timeout_seconds)
                  for kind in kinds}
     account_deadline = timeout_factor * (QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS if deadline_sec is None else deadline_sec)
     from peerhub.extensions.quota_probes import common
@@ -444,7 +436,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 version = None
             configured = {"cx": cx_pools, "cc": cc_pools, "ag": ag_pools}[kind]
             pool_options: dict[str, Any] = {"configured_pools": configured} if configured is not None else {}
-            if kind == "ag" and owns_cancellation:
+            if owns_cancellation and SPECS[kind].quota_exit_grace:
                 pool_options["allow_exit_grace"] = True
             _check_cancelled(cancellation)
             readings: _QuotaReadings
@@ -541,8 +533,6 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                   account_scopes: Mapping[str, str | None] | None = None,
                   completed_at: Mapping[str, float] | None = None) -> dict[str, Any]:
     _check_cancelled(cancellation)
-    kinds = probed_versions.keys()
-
     observed_versions = _packaged_observed_versions()
     prior_report = _read_latest_facts_report(store)
     prior_checks: dict[str, str] = prior_report.get("checks", {}) if isinstance(prior_report, dict) else {}
@@ -550,8 +540,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
     prior_reasons: list[str] = prior_report.get("reasons", []) if isinstance(prior_report, dict) else []
     prior_unknown_pools: list[str] = [str(p) for p in prior_report.get("unknown_pools", [])] if isinstance(prior_report, dict) else []
 
-    ag_probed_ok = False
-    ag_unknown_pools: list[str] = []
+    pool_check_ok: dict[str, bool] = {}
+    unknown_pools: dict[str, list[str]] = {}
     pending_obs: list[tuple[str, str | None, str, EvidenceState, dict[str, Any], str, str, str]] = []  # last item: observation kind
     warnings: list[str] = []
 
@@ -562,6 +552,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
     capture_ids = {kind: uuid.uuid4().hex for kind in dict.fromkeys(kind for _, kind, _ in targets)}
     for peer, kind, readings in targets:
         _check_cancelled(cancellation)
+        spec = SPECS[kind]
         capture_id = capture_ids[kind]
         scope = (account_scopes or {}).get(kind)
         collected = (completed_at or {}).get(kind, time.time())
@@ -571,9 +562,9 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 raise readings
             if not readings:
                 raise ValueError("probe returned no evidence")
-            if kind == "ag":
+            if spec.quota_pool_check is not None:
                 # "not reported by provider" ABSENT rows come from a complete report, so they do not make the probe incomplete.
-                ag_probed_ok = all(
+                pool_check_ok[kind] = all(
                     not isinstance(r, ResetCreditObserved)
                     and r.evidence.state == EvidenceState.MEASURED and r.evidence.value is not None
                     for r in readings
@@ -585,13 +576,11 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     extra_dict: dict[str, Any] = cast(dict[str, Any], extra_obj) if isinstance(extra_obj, dict) else {}
                     raw_pools: object = extra_dict.get("unknown_pools")
                     if isinstance(raw_pools, list):
-                        ag_unknown_pools.extend(str(p) for p in cast(list[object], raw_pools))
+                        unknown_pools.setdefault(kind, []).extend(str(p) for p in cast(list[object], raw_pools))
         except Exception as exc:
             details: dict[str, Any] = {"condition": "probe_failed",
                                        "quota_capture_id": capture_id, "account_scope": scope, "capture_complete": complete}
-            error_type = type(exc)
-            details["error_type"] = (_CLAUDE_ERROR_TYPES.get(error_type, "Exception") if kind == "cc"
-                                     else error_type.__name__)
+            details["error_type"] = spec.quota_error_type(type(exc))
             if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
                 if busy:
                     report_load_delay(peer, details)
@@ -635,25 +624,13 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 if isinstance(pool_scope, str) and pool_scope and isinstance(reason, str):
                     pool_ref = f"quota:{kind}:{pool_scope}"
                     store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
-                    if kind == "cc":
-                        reason = ("not reported by provider; plan=unknown" if state == EvidenceState.ABSENT
-                                  else "claude_usage_partial")
-                    payload["reason"] = reason
+                    payload["reason"] = spec.quota_missing_reasons.get(state.value, reason)
             elif state in (EvidenceState.ERROR, EvidenceState.UNAVAILABLE):
                 payload["condition"] = "provider_probe_" + state.value.lower()
-                if kind == "cc":
-                    reason = extra.get("reason")
-                    if isinstance(reason, str) and reason in _CLAUDE_FAILURE_REASONS:
-                        payload["reason"] = reason
-                    if probe_failure := normalize_probe_failure(extra.get("probe_failure")):
-                        payload["probe_failure"] = probe_failure
-                else:
-                    for key in ("reason", "consumed_tokens", "num_turns"):
-                        if key in extra:
-                            payload[key] = extra[key]
+                payload.update(spec.quota_failure_payload(extra))
                 if busy and quota_probe_timed_out(payload.get("reason")):
                     report_load_delay(peer, payload)
-                elif kind != "cc" and extra.get("warning"):
+                elif spec.reports_quota_warnings and extra.get("warning"):
                     warnings.append(f"{peer}: {extra.get('reason', 'probe_warning')}: {extra['warning']}")
             source_at = extra.get("source_observed_at", evidence.observed_at)
             pending_obs.append((
@@ -678,30 +655,29 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
     reasons: set[str] = set()
 
     sanitized_unknown_pools: list[str] = []
-    ag_pool_reason = "ag: unknown_pool"
-
-    if "ag" in kinds and ag_probed_ok:
-        check_dates["ag_pools"] = today
-        if ag_unknown_pools:
-            checks["ag_pools"] = "drift"
-            reasons.add(ag_pool_reason)
-            cleaned = [re.sub(r"[^\w\-\:\.]", "", p).strip() for p in ag_unknown_pools]
-            sanitized_unknown_pools = sorted(list(dict.fromkeys(c for c in cleaned if c)))[:5]
+    for kind, spec in SPECS.items():
+        if (check := spec.quota_pool_check) is None:
+            continue
+        pool_reason = f"{kind}: unknown_pool"
+        if kind in probed_versions and pool_check_ok.get(kind):
+            check_dates[check] = today
+            if pools := unknown_pools.get(kind):
+                checks[check] = "drift"
+                reasons.add(pool_reason)
+                cleaned = [re.sub(r"[^\w\-\:\.]", "", p).strip() for p in pools]
+                sanitized_unknown_pools.extend(sorted({pool for pool in cleaned if pool})[:5])
+            else:
+                checks[check] = "ok"
+        elif prior_checks.get(check) == "drift":
+            checks[check] = "drift"
+            check_dates[check] = prior_check_dates.get(check, today)
+            sanitized_unknown_pools.extend(prior_unknown_pools[:5])
+            if pool_reason in prior_reasons:
+                reasons.add(pool_reason)
         else:
-            checks["ag_pools"] = "ok"
-            sanitized_unknown_pools = []
-    else:
-        if prior_checks.get("ag_pools") == "drift":
-            checks["ag_pools"] = "drift"
-            check_dates["ag_pools"] = prior_check_dates.get("ag_pools", today)
-            sanitized_unknown_pools = prior_unknown_pools[:5]
-            if ag_pool_reason in prior_reasons:
-                reasons.add(ag_pool_reason)
-        else:
-            checks["ag_pools"] = prior_checks.get("ag_pools", "unknown")
-            sanitized_unknown_pools = []
-            if "ag_pools" in prior_check_dates:
-                check_dates["ag_pools"] = prior_check_dates["ag_pools"]
+            checks[check] = prior_checks.get(check, "unknown")
+            if check in prior_check_dates:
+                check_dates[check] = prior_check_dates[check]
 
     ver_targets = [("ag", "ag_version", "agy"), ("cc", "cc_version", "claude"), ("cx", "cx_version", "codex-cli")]
     for p_kind, chk_key, obs_key in ver_targets:

@@ -14,20 +14,20 @@ from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Sequence, cast
 
 from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS
-from peerhub.core.quota_policy import CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS, QUOTA_TTL_SECONDS
+from peerhub.core.quota_policy import (
+    CLAUDE_QUOTA_MAX_AGE_SECONDS as CLAUDE_QUOTA_MAX_AGE_SECONDS,
+    CLAUDE_REFRESH_LEAD_SECONDS as CLAUDE_REFRESH_LEAD_SECONDS,
+    MONITOR_QUOTA_MAX_AGE_SECONDS,
+    MONITOR_REFRESH_LEAD_SECONDS as MONITOR_REFRESH_LEAD_SECONDS,
+    QUOTA_TTL_SECONDS,
+)
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
     from peerhub.extensions.quota_probes.common import ProbeCancellation
 
 MONITOR_REFRESH_JOIN_SECONDS = .75
-MONITOR_REFRESH_LEAD_SECONDS = 90
 MONITOR_TICK_SECONDS = 1.0
-MONITOR_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - MONITOR_REFRESH_LEAD_SECONDS
-# Allow the default Claude read plus startup, publication and a UI tick before evidence expires.
-CLAUDE_REFRESH_LEAD_SECONDS = CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS + 10
-CLAUDE_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - CLAUDE_REFRESH_LEAD_SECONDS
-assert 0 < MONITOR_REFRESH_LEAD_SECONDS < CLAUDE_REFRESH_LEAD_SECONDS < QUOTA_TTL_SECONDS
 
 QUOTA_REFRESH_COOLDOWN_SECONDS = 60
 # A peer whose refreshes keep answering without every required window (an agy pool it does not report, #1201) waits
@@ -37,9 +37,16 @@ PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS = MONITOR_QUOTA_MAX_AGE_SECONDS
 assert QUOTA_REFRESH_COOLDOWN_SECONDS <= PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
 
 
+def _quota_refresh_age(kind: str | None) -> int:
+    from peerhub.extensions.adapters.registry import SPECS
+
+    spec = SPECS.get(kind) if kind is not None else None
+    return spec.quota_refresh_age_seconds if spec is not None else MONITOR_QUOTA_MAX_AGE_SECONDS
+
+
 def partial_refresh_cooldown(streak: int, *, peer: str | None = None) -> int:
     """Double the cooldown up to the provider's normal refresh age."""
-    cap = CLAUDE_QUOTA_MAX_AGE_SECONDS if peer == "cc" else PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
+    cap = _quota_refresh_age(peer)
     return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), cap)
 
 
@@ -340,7 +347,7 @@ class RefreshSchedule:
                 elif item["stored_state"] == "ABSENT" and str(payload.get("reason", "")).startswith(ABSENT_FACT_REASONS):
                     usable[pool] = age
             needed = required or pools.keys()
-            max_age = CLAUDE_QUOTA_MAX_AGE_SECONDS if kind == "cc" else MONITOR_QUOTA_MAX_AGE_SECONDS
+            max_age = _quota_refresh_age(kind)
             self._evidence_due[peer] = (now + max_age - max(usable[p] for p in needed)
                                         if needed and all(p in usable for p in needed) else now)
 

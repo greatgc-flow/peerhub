@@ -177,22 +177,24 @@ def _money(value: float, unit: str) -> str:
 
 
 def lead_cache_line(sessions: Sequence[Mapping[str, Any]], now: float) -> str | None:
-    """Show one cache-expiry cue for the largest eligible Claude lead."""
+    """Show one cache-expiry cue for the largest eligible lead."""
     from peerhub.extensions.adapters.profiles import _model_rates, cache_facts  # pyright: ignore[reportPrivateUsage]
+    from peerhub.extensions.adapters.registry import SPECS
 
-    leads = [row for row in sessions if row.get("tool") == "cc" and row.get("alive") is True
+    leads = [row for row in sessions if isinstance(kind := row.get("tool"), str)
+             and (spec := SPECS.get(kind)) is not None and spec.has_prompt_cache_estimate and row.get("alive") is True
              and row.get("state") != "busy" and not row.get("compacted_since_sample")
              and type(row.get("context_tokens")) is int and row["context_tokens"] >= 100_000]
     if not leads:
         return None
     try:
         layers = load_layers()
-        cache = cache_facts(layers).get("cc")
-        if cache is None:
-            return None
-        ttl = cache["ttl_seconds"]
+        caches = cache_facts(layers)
         rates = _model_rates(layers)
         for row in sorted(leads, key=lambda row: row["context_tokens"], reverse=True):
+            if (cache := caches.get(row["tool"])) is None:
+                continue
+            ttl = cache["ttl_seconds"]
             model = row.get("model")
             rate = rates.get(model) if isinstance(model, str) else None
             sampled = finite_number(row.get("context_at"))
