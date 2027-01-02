@@ -16,7 +16,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 from tempfile import NamedTemporaryFile
 from threading import Thread
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Mapping, Sequence, cast
@@ -165,7 +165,8 @@ class AccountCollection:
     `finish()` joins all providers, or one given `kind`, and returns {peer: AccountObserved} for the peers due for a probe. A probe that
     raises or outlives `start + budget + 1 s` becomes an ERROR reading with a fixed reason."""
 
-    def __init__(self, store: ObservationStore, targets: Sequence[tuple[str, str]], pollers: dict[str, Callable[[], Any]], budget: float) -> None:
+    def __init__(self, store: ObservationStore, targets: Sequence[tuple[str, str]], pollers: dict[str, Callable[[], Any]],
+                 budget: float, *, on_ready: Callable[[str], None] | None = None) -> None:
         peers_by_kind: dict[str, list[str]] = {}
         for peer, kind in targets:
             if kind in pollers and peer not in peers_by_kind.setdefault(kind, []):
@@ -179,11 +180,27 @@ class AccountCollection:
                 self._readings[kind] = pollers[kind]()
             except Exception as exc:
                 self._readings[kind] = _account_error(kind, "probe_exception", type(exc).__name__)
+            finally:
+                if on_ready is not None:
+                    on_ready(kind)
 
         self._threads = {kind: Thread(target=run, args=(kind,), daemon=True) for kind in self._due}
         self._end = time.monotonic() + budget + 1.0  # the pollers themselves honour `budget`
         for thread in self._threads.values():
             thread.start()
+
+    @property
+    def providers(self) -> set[str]:
+        return set(self._due)
+
+    def remaining(self) -> float:
+        return max(0.0, self._end - time.monotonic())
+
+    def readings(self, kind: str, *, timed_out: bool = False) -> dict[str, AccountObserved]:
+        reading = self._readings.get(kind)
+        if reading is None and timed_out:
+            reading = _account_error(kind, "timeout")
+        return dict.fromkeys(self._due[kind], reading) if reading is not None else {}
 
     def finish(self, kind: str | None = None) -> dict[str, AccountObserved]:
         if kind is not None and kind not in self._threads:
@@ -192,10 +209,8 @@ class AccountCollection:
         results: dict[str, AccountObserved] = {}
         for provider in providers:
             thread = self._threads[provider]
-            thread.join(max(0.0, self._end - time.monotonic()))
-            reading = _account_error(provider, "timeout") if thread.is_alive() else self._readings.get(provider)
-            if reading is not None:
-                results.update(dict.fromkeys(self._due[provider], reading))
+            thread.join(self.remaining())
+            results.update(self.readings(provider, timed_out=thread.is_alive()))
         return results
 
 
@@ -317,7 +332,7 @@ _QuotaReadings = Sequence[UsageObserved | ResetCreditObserved] | Exception
 @dataclass(frozen=True)
 class _ProviderResult:
     version: str | None
-    readings: _QuotaReadings
+    readings: _QuotaReadings | None
     accounts: dict[str, AccountObserved]
     account_scope: str | None
     completed_at: float
@@ -414,18 +429,27 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 if kind in default_polls:
                     default_polls[kind] = partial(default_polls[kind], launcher=launcher)
             account_pollers = default_polls
-        initial_scopes = {kind: launcher.account_scope() for kind, launcher in launchers.items()}
-        accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, account_deadline)
+        def current_scope(kind: str) -> str | None:
+            launcher = launchers.get(kind)
+            return (launcher.account_scope() if launcher is not None
+                    else _probe_account_scope(kind, workspace=probe_workspace))
+
+        def scope_matches(kind: str, scope: str | None) -> bool:
+            launcher = launchers.get(kind)
+            return scope == current_scope(kind) and (launcher is None or launcher.login_path_matches())
+
+        initial_scopes = {kind: current_scope(kind) for kind in positions}
+        ready: Queue[tuple[str, _ProviderResult | BaseException | None]] = Queue()
+
+        def account_ready(kind: str) -> None:
+            ready.put((kind, None))
+
+        accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, account_deadline,
+                                     on_ready=account_ready if incremental else None)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
-            launcher = launchers.get(kind)
-
-            def current_scope() -> str | None:
-                return (launcher.account_scope() if launcher is not None
-                        else _probe_account_scope(kind, workspace=probe_workspace))
-
-            account_scope = initial_scopes[kind] if launcher is not None else current_scope()
+            account_scope = initial_scopes[kind]
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
                 timeout = min(deadlines[kind], timeout)
@@ -445,50 +469,72 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 readings = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
                                        instance_id=peers[positions[kind][0]], profile_id="default",
                                        deadline_sec=deadlines[kind], sys_dir=sys_dir, **probe_options, **pool_options)
+                if not readings:
+                    _check_cancelled(cancellation)
             except Exception as exc:
+                _check_cancelled(cancellation)
                 readings = exc
-            account_readings = accounts.finish(kind)
-            _check_cancelled(cancellation)
-            if account_scope != current_scope() or (launcher is not None and not launcher.login_path_matches()):
+            account_readings = {} if incremental else accounts.finish(kind)
+            if not incremental:
+                _check_cancelled(cancellation)
+            if not scope_matches(kind, account_scope):
                 failure = RuntimeError("quota account changed during collection")
                 return _ProviderResult(version, failure, {}, None, time.time())
             return _ProviderResult(version, readings, account_readings, account_scope, time.time())
 
         def commit(results: dict[str, _ProviderResult]) -> dict[str, Any]:
+            readings = {kind: result.readings for kind, result in results.items() if result.readings is not None}
             return _commit_quota(
-                store, [(peer, kind, results[kind].readings) for peer, kind in zip(peers, kinds) if kind in results],
+                store, [(peer, kind, readings[kind]) for peer, kind in zip(peers, kinds) if kind in readings],
                 {peer: account for result in results.values() for peer, account in result.accounts.items()},
-                {kind: result.version for kind, result in results.items()}, busy=timeout_factor > 1,
+                {kind: results[kind].version for kind in readings}, busy=timeout_factor > 1,
                 cancellation=None if incremental else cancellation,
                 account_scopes={kind: result.account_scope for kind, result in results.items()},
                 completed_at={kind: result.completed_at for kind, result in results.items()})
 
-        def commit_provider(kind: str, result: _ProviderResult) -> dict[str, Any]:
+        def publish(kind: str, result: _ProviderResult) -> dict[str, Any]:
             try:
                 return commit({kind: result})
             except Exception as exc:
-                _check_cancelled(cancellation)
-                return {"status": "FAILED", "warnings": [type(exc).__name__]}
+                if cancellation is not None and cancellation.token_use is not None:
+                    cancellation.token_use.write_failed(exc)
+                return {"status": "FAILED", "warnings": [f"evidence write failed: {type(exc).__name__}"]}
 
         def completed(polls: dict[str, Callable[..., Any]]) -> Iterator[tuple[str, _ProviderResult]]:
-            if not parallel:
+            pending_accounts: set[str] = accounts.providers if incremental else set()
+            if not parallel and not pending_accounts:
                 yield kinds[0], collect(kinds[0], polls)
                 return
-            done: Queue[tuple[str, _ProviderResult | BaseException]] = Queue()
 
             def worker(kind: str) -> None:
                 try:
-                    result = collect(kind, polls)
+                    ready.put((kind, collect(kind, polls)))
                 except BaseException as exc:
-                    done.put((kind, exc))
-                else:
-                    done.put((kind, result))
+                    ready.put((kind, exc))
+
+            def account_result(kind: str, *, timed_out: bool = False) -> _ProviderResult:
+                scope = initial_scopes[kind]
+                readings = accounts.readings(kind, timed_out=timed_out) if scope_matches(kind, scope) else {}
+                return _ProviderResult(None, None, readings, scope, time.time())
 
             # Bounded by the supported providers. Daemon workers preserve the monitor's bounded exit on interruption.
             for kind in positions:
                 Thread(target=worker, args=(kind,), name=f"peerhub-quota-{kind}", daemon=True).start()
-            for _ in positions:
-                kind, result = done.get()
+            pending_quota = len(positions)
+            while pending_quota or pending_accounts:
+                try:
+                    kind, result = ready.get(timeout=accounts.remaining() if pending_accounts else None)
+                except Empty:
+                    for kind in sorted(pending_accounts):
+                        yield kind, account_result(kind, timed_out=True)
+                    pending_accounts.clear()
+                    continue
+                if result is None:
+                    if kind in pending_accounts:
+                        pending_accounts.remove(kind)
+                        yield kind, account_result(kind)
+                    continue
+                pending_quota -= 1
                 if isinstance(result, BaseException):
                     if incremental and isinstance(result, OSError) and cancellation is not None and cancellation.cancelled():
                         continue
@@ -496,16 +542,29 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 yield kind, result
 
         results: dict[str, _ProviderResult] = {}
-        committed: dict[str, dict[str, Any]] = {}
+        committed: dict[str, list[dict[str, Any]]] = {kind: [] for kind in positions}
         try:
             for kind, result in completed(pollers):
-                if on_collected is not None:
-                    on_collected(kind, result.completed_at)
+                write_warning = None
+                if on_collected is not None and result.readings is not None:
+                    try:
+                        on_collected(kind, result.completed_at)
+                    except OSError as exc:
+                        if not incremental:
+                            raise
+                        write_warning = f"refresh attempt write failed: {type(exc).__name__}"
+                        if cancellation is not None and cancellation.token_use is not None:
+                            cancellation.token_use.write_failed(exc)
                 if incremental:
-                    # A completed provider passed the cancellation check in collect().
-                    committed[kind] = commit_provider(kind, result)
-                    if on_published is not None:
-                        on_published(committed[kind])
+                    if result.readings is None and not result.accounts:
+                        continue
+                    # Deliver completed evidence even if cancellation interrupted its sibling probe.
+                    publication = publish(kind, result)
+                    if write_warning is not None:
+                        publication["warnings"].append(write_warning)
+                    committed[kind].append(publication)
+                    if result.readings is not None and on_published is not None:
+                        on_published(publication)
                 else:
                     results[kind] = result
         except BaseException as exc:
@@ -524,13 +583,14 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 result["warnings"].extend(cancellation.take_warnings())
             return result
         _check_cancelled(cancellation)
-        statuses = {result["status"] for result in committed.values()}
+        publications = [result for group in committed.values() for result in group]
+        statuses = {result["status"] for result in publications}
         status = "OK" if statuses == {"OK"} else "FAILED" if statuses == {"FAILED"} else "PARTIAL"
-        warnings = [warning for kind in positions for warning in committed[kind].get("warnings", [])]
+        warnings = [warning for result in publications for warning in result.get("warnings", [])]
         warnings.extend(cleanup_warnings())
         if cancellation is not None:
             warnings.extend(cancellation.take_warnings())
-        return {"status": status, "observations": [obs for kind in positions for obs in committed[kind].get("observations", [])],
+        return {"status": status, "observations": [obs for result in publications for obs in result.get("observations", [])],
                 "warnings": warnings}
 
 

@@ -658,6 +658,7 @@ def monitor_effect(e, option):
     def refresh(db_path, peers, **kwargs):
         captured.append((peers, kwargs))
         if option == "--allow-agy-token-use":
+            kwargs["cancellation"].token_use.report("agy /usage")
             return {"status": "PARTIAL", "observations": [
                 {"subject_ref": "ag", "kind": "quota", "state": "ERROR",
                  "payload": {"evidence_ref": "agy_usage_consumed_tokens"}},

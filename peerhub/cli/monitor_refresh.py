@@ -24,7 +24,7 @@ from peerhub.core.quota_policy import (
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
-    from peerhub.extensions.quota_probes.common import ProbeCancellation
+    from peerhub.extensions.quota_probes.common import ProbeCancellation, ProbeTokenUse
 
 MONITOR_REFRESH_JOIN_SECONDS = .75
 MONITOR_TICK_SECONDS = 1.0
@@ -163,14 +163,12 @@ def _automatic_due(
 
 def _run_automatic_refresh(
     db: str | Path, due: Mapping[str, _QuotaAttempt], guard: QuotaRefreshGuard | bool,
-    attempts: dict[str, tuple[float, int]], *, on_published: Callable[[dict[str, Any]], None] | None = None,
-    **options: Any,
+    attempts: dict[str, tuple[float, int]], **options: Any,
 ) -> dict[str, Any]:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
 
     if not isinstance(guard, QuotaRefreshGuard):
-        return refresh_with_profile_pools(db, tuple(due), **options,
-                                          **({"on_published": on_published} if on_published is not None else {}))
+        return refresh_with_profile_pools(db, tuple(due), **options)
     started = time.time()
     for attempt in due.values():
         attempts[attempt.key] = started, attempt.streak
@@ -193,8 +191,6 @@ def _run_automatic_refresh(
                 published.add(kind)
                 if item.get("state") not in {"ERROR", "UNAVAILABLE"}:
                     published_success.add(kind)
-        if on_published is not None:
-            on_published(result)
 
     if options.get("incremental"):
         options["on_published"] = record_published
@@ -222,8 +218,7 @@ def _read_attempts(guard: QuotaRefreshGuard | bool) -> dict[str, tuple[float, in
     return guard.read_attempts(time.time(), QUOTA_MAX_AGE_SECONDS) if isinstance(guard, QuotaRefreshGuard) else {}
 
 
-def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancellation | None = None,
-                          on_published: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
+def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancellation | None = None) -> dict[str, Any] | None:
     """Preserve group freshness while giving failed providers their own retry deadline."""
     from peerhub.extensions import quota_capture
 
@@ -242,7 +237,7 @@ def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancel
                 return None
             return _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
                                           deadline_sec=args.timeout, retry_timeouts=True, caller="monitor_scripted",
-                                          incremental=True, on_published=on_published,
+                                          incremental=True,
                                           **({"cancellation": cancellation} if cancellation is not None else {}))
     except (OSError, sqlite3.Error):
         return None
@@ -295,16 +290,8 @@ def refresh_dispatch_quota(db_path: Path, peer: str) -> None:
         Thread(target=cancel_at_exit, daemon=True).start()
 
 
-def agy_token_command(result: dict[str, Any]) -> str | None:
-    """The agy slash command that consumed model tokens in this refresh (`/credits` for an account probe, else `/usage`), or None."""
-    hits = [o for o in result.get("observations", []) if o.get("payload", {}).get("evidence_ref") == "agy_usage_consumed_tokens"]
-    if not hits:
-        return None
-    return "/credits" if any(o.get("kind") == "account" for o in hits) else "/usage"
-
-
 def agy_token_stop_message(command: str) -> str:
-    return (f"error: agy {command} consumed model tokens; stopping watch mode so quota is not burned every interval "
+    return (f"error: {command} consumed model tokens; stopping watch mode so quota is not burned every interval "
             "(pass --allow-agy-token-use to continue)")
 
 
@@ -483,33 +470,32 @@ class RefreshSchedule:
 
 
 class RefreshJob:
-    """One daemon collects quota and reports confirmed token use as providers publish."""
+    """One daemon owns the provider probes and their evidence writes."""
 
     _lock = Lock()
     _active: ClassVar[RefreshJob | None] = None
 
     def __init__(self, args: argparse.Namespace, peers: tuple[str, ...], required: Mapping[str, set[str]], *,
-                 retry: Mapping[str, float] | None = None, scripted: bool = False) -> None:
-        from peerhub.extensions.quota_probes.common import ProbeCancellation
+                 retry: Mapping[str, float] | None = None, scripted: bool = False,
+                 token_use: ProbeTokenUse | None = None) -> None:
+        from peerhub.extensions.quota_probes.common import ProbeCancellation, ProbeTokenUse
 
         self.peers = peers
         self.backed_off: tuple[str, ...] = ()
         self.result: dict[str, Any] | None = None
-        self.token_command: str | None = None
-        self._token_reported = Event()
-        self._cancel = ProbeCancellation()
+        self._cancel = ProbeCancellation(token_use or ProbeTokenUse(), stop_on_token_use=token_use is not None)
         target, options = (self._run_scripted, (args,)) if scripted else (self._run, (args, required, retry))
         self._worker = Thread(target=target, args=options, name="peerhub-quota-refresh", daemon=True)
 
     @classmethod
     def start(cls, args: argparse.Namespace, peers: tuple[str, ...], *,
               required: Mapping[str, set[str]] | None = None, retry: Mapping[str, float] | None = None,
-              scripted: bool = False) -> RefreshJob | None:
+              scripted: bool = False, token_use: ProbeTokenUse | None = None) -> RefreshJob | None:
         job = cls(args, peers, required if required is not None else required_quota_pools(args.db, peers),
-                  retry=retry, scripted=scripted)
+                  retry=retry, scripted=scripted, token_use=token_use)
         try:
             with cls._lock:
-                if cls._active is not None:
+                if cls._active is not None or (token_use is not None and token_use.command is not None):
                     return None
                 cls._active = job
             job._worker.start()
@@ -528,21 +514,17 @@ class RefreshJob:
     def _run_scripted(self, args: argparse.Namespace) -> None:
         try:
             with closing(self._cancel):
-                self.result = refresh_monitor_quota(args, cancellation=self._cancel, on_published=self._published)
+                self.result = refresh_monitor_quota(args, cancellation=self._cancel)
         except Exception as exc:
             if not self.cancelled():
                 self.result = {"status": "FAILED", "warnings": [type(exc).__name__], "_worker_exception": True}
         finally:
             self._release()
 
-    def _published(self, result: dict[str, Any]) -> None:
-        if command := agy_token_command(result):
-            self.token_command = command
-            self._token_reported.set()
-
     def wait_for_token(self, seconds: float) -> None:
-        """Wake a watch between frames as soon as a violation is published."""
-        self._token_reported.wait(seconds)
+        """Wake a watch between frames as soon as a violation is parsed."""
+        if self._cancel.token_use is not None:
+            self._cancel.token_use.wait(seconds)
 
     def _run(self, args: argparse.Namespace, required: Mapping[str, set[str]], retry: Mapping[str, float] | None) -> None:
         from peerhub.extensions import quota_capture
@@ -567,7 +549,7 @@ class RefreshJob:
                 if self.peers:
                     result = _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
                                                     deadline_sec=args.timeout, cancellation=self._cancel, incremental=True,
-                                                    caller="monitor_watch", on_published=self._published)
+                                                    caller="monitor_watch")
                     if not self.cancelled():
                         self.result = result
         except Exception as exc:

@@ -24,7 +24,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.decision_options import add_pace_options, parse_pace_ceiling
 from peerhub.cli.monitor_legend import MONITOR_LEGEND, POOL_LEGEND
 from peerhub.cli.monitor_refresh import (
-    MONITOR_TICK_SECONDS, agy_token_command, agy_token_stop_message, monitor_auto_probe,
+    MONITOR_TICK_SECONDS, agy_token_stop_message, monitor_auto_probe,
 )
 from peerhub.cli.support import error_line, print_warnings, store_busy_line
 from peerhub.core.store import is_storage_busy
@@ -492,6 +492,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     from peerhub.extensions.monitor_read_model import render_monitor_frame
     from peerhub.extensions.monitor_alerts import merge_activity_frame
     from peerhub.extensions.monitor_system import GpuWatchSampler, system_group
+    from peerhub.extensions.quota_probes.common import ProbeTokenUse
     from peerhub.core.schema_version import SchemaVersionError
     from peerhub.core.store import storage_errors
     from peerhub._console import FrameOutput, KeyTrace, use_color
@@ -500,6 +501,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     gpu_sampler = GpuWatchSampler() if watch_system else None
     cpu_primed = False
     auto_probe = monitor_auto_probe(args)
+    token_use = None if args.allow_agy_token_use else ProbeTokenUse()
+
+    def stop_command() -> str | None:
+        return token_use.command if token_use is not None else None
+
     effective_view = ("rich" if output.live else "plain") if args.view == "auto" else args.view
     color = effective_view == "rich" and use_color(output.live, os.environ)
     links = color and output.vt
@@ -511,7 +517,6 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     key_enabled = False  # the live loop opened a key reader: frames are windows onto the document
     key_trace: KeyTrace | None = None
     rejection_report = ""
-    rejected_stop: str | None = None
 
     def read_groups(groups: list[str]) -> dict[str, Any]:
         try:
@@ -554,6 +559,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
     def write_frame(payload: dict[str, Any]) -> None:
         nonlocal cpu_primed
         rejected = _schema_rejected(payload)
+        rejected_stop = rejected and stop_command() is not None
         if watch_system and not rejected:
             group = system_group(args.db, cpu_interval=None, cpu_primed=cpu_primed, gpu_sampler=gpu_sampler)
             cpu_primed = True
@@ -572,7 +578,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         terminal_frame = None
         if rejected and bounded and (width <= len(AGY_STOP_ROW) or height < 2):
             terminal_frame = ""
-        elif rejected_stop is not None:
+        elif rejected_stop:
             terminal_frame = AGY_STOP_ROW + ("\n" if output.live else "")
         if key_enabled:
             write_view(payload, width, _live_rows(height, alternate=output.alt_screen), terminal_frame)
@@ -582,7 +588,7 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                                              color=color, expand=expand, adaptive=adaptive, links=links, prepared=not rejected))
         elif terminal_frame or output.started:
             output.write(terminal_frame)
-        if rejected_stop is not None and terminal_frame and output.live and output.alt_screen:
+        if rejected_stop and terminal_frame and output.live and output.alt_screen:
             # Replay on the restored screen starts in column one even if the original cursor was mid-line.
             output.last_frame = f"\r{AGY_STOP_ROW}\r\n"
 
@@ -688,17 +694,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             display["_refresh_outcomes"] = refresh_outcomes
         write_frame(display)
 
-    shutdown_token: str | None = None
-
-    def report_token_stop(command: str) -> int:
-        if output.live and last_payload is not None:
-            redraw("STOPPED · AGY TOKEN USE")
-        else:
-            print(agy_token_stop_message(command), file=sys.stderr, flush=True)
-        return 1
-
     def watch_live() -> int:
-        nonlocal last_payload, focus, key_trace, key_enabled, rejected_stop, shutdown_token
+        nonlocal last_payload, focus, key_trace, key_enabled
         collect = auto_probe
         peers = tuple(cast(list[str], getattr(args, "peers", list(QUOTA_CAPABLE_PEERS))))
         required = required_quota_pools(args.db, peers) if collect else dict.fromkeys(peers, set[str]())
@@ -742,9 +739,10 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                                   details={"db": db_detail, "tokens": tokens_detail})
                 key_enabled = True
             while True:
+                if stop_command() is not None:
+                    return 1
                 tick = monotonic()
-                redraw_due = tick >= next_tick or (
-                    not args.allow_agy_token_use and bool(getattr(job, "token_command", None)))
+                redraw_due = tick >= next_tick
                 completed = job if redraw_due and job is not None and job.done() else None
                 payload = None
                 if redraw_due and (completed is not None or tick >= next_read):
@@ -769,38 +767,31 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     pause(min(next_tick, next_activity))
                     continue
                 now = monotonic()
-                stop = (getattr(job, "token_command", None) if not args.allow_agy_token_use else None)
                 if completed is not None:
                     job = None
                     schedule.deferred(completed.backed_off, now, lock=False)  # stored failures say wait (#1245)
                     if completed.result is not None:
                         schedule.completed(completed.peers, completed.result, now)
                         warnings = completed.result.get("warnings", [])
-                        if not stop and not args.allow_agy_token_use:
-                            stop = agy_token_command(completed.result)
                     elif not completed.cancelled():
                         schedule.deferred(completed.peers, now)
                 schema_error = payload is not None and _schema_rejected(payload)
-                if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):
+                if collect and job is None and not schema_error and (due := schedule.due(now)) and stop_command() is None:
                     job = RefreshJob.start(args, due, required=required,
-                                           retry=schedule.failures(due))
+                                           retry=schedule.failures(due), token_use=token_use)
                     if job is None:
                         schedule.deferred(due, now)
                     job_started = now
-                if payload is not None and schema_error and stop is not None:
-                    rejected_stop = stop
-                    write_frame(payload)
-                    return 1
                 if last_payload is not None:
                     last_payload["refresh_warnings"] = warnings
-                redraw("STOPPED · AGY TOKEN USE" if stop else None, live_refresh={
+                redraw(live_refresh={
                     "heartbeat": heartbeat, "selected_pools": required,
                     "next_in": schedule.next_in(now) if collect else None,
                     "peers": job.peers if job is not None else (), "elapsed": now - job_started,
                     "failed_ago": schedule.failed_ago(now), "retry_in": schedule.retry_in(now),
                 }, refresh_outcomes=schedule.outcomes(now, active=job.peers if job is not None else (),
                                                        started=job_started) if collect else None)
-                if stop:
+                if stop_command() is not None:
                     return 1
                 if payload is not None and read_code(payload) == 6:
                     return 6
@@ -808,29 +799,26 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 next_tick = tick + MONITOR_TICK_SECONDS
                 pause(min(next_tick, next_activity))
         finally:
-            if keys is not None:
-                keys.close()
-            if job is not None:
-                job.stop()
-                if not args.allow_agy_token_use:
-                    shutdown_token = getattr(job, "token_command", None)
+            try:
+                if keys is not None:
+                    keys.close()
+            finally:
+                if job is not None:
+                    job.stop()
 
     if not Path(args.db).exists() and report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
         return 5
     scripted_job: RefreshJob | None = None
-    scripted_started = 0.0
 
-    def finish_scripted() -> str | None:
+    def finish_scripted() -> None:
         nonlocal scripted_job
         job, scripted_job = scripted_job, None
         if job is not None and not job.done():
             job.stop()
-        return None if args.allow_agy_token_use else getattr(job, "token_command", None)
 
-    try:
-        if not args.json and args.cycles == 0 and sys.stdout.isatty():
-            code = watch_live()
-            return report_token_stop(shutdown_token) if shutdown_token and code != 1 else code
+    def watch_scripted() -> int:
+        nonlocal scripted_job
+        scripted_started = 0.0
         if args.json or sys.stdout.isatty():
             code = emit(0, "initial", {"status": "NOT_STARTED"})
             if code == 6:
@@ -841,11 +829,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         next_deadline = monotonic() + args.interval
         while True:
             if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
-                return report_token_stop(command) if (command := finish_scripted()) else 5
+                return 5
             result = None
             refresh_outcomes = None
-            if not args.allow_agy_token_use and (command := getattr(scripted_job, "token_command", None)):
-                return report_token_stop(command)
+            if stop_command() is not None:
+                return 1
             if scripted_job is not None and scripted_job.done():
                 result, scripted_job = scripted_job.result, None
             if result is not None:
@@ -855,9 +843,6 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 if not args.json and not output.live:
                     print(f"refresh: {result['status']}", file=sys.stderr, flush=True)
                     print_warnings(result)
-                token_command = agy_token_command(result)
-                if token_command and not args.allow_agy_token_use:
-                    return report_token_stop(token_command)
                 if scripted_schedule is None:
                     scripted_schedule = RefreshSchedule(required_quota_pools(args.db, args.peers))
                 readings = read_quota_readings(args.db, getattr(args, "sys_dir", None))
@@ -866,10 +851,12 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 scripted_schedule.completed(args.peers, result, now)
             else:
                 refresh = {"skipped": True}
-            if auto_probe and scripted_job is None and (args.cycles == 0 or done + 1 < args.cycles):
+            if (auto_probe and scripted_job is None and (args.cycles == 0 or done + 1 < args.cycles)
+                    and stop_command() is None):
                 if scripted_schedule is None:
                     scripted_schedule = RefreshSchedule(required_quota_pools(args.db, args.peers))
-                scripted_job = RefreshJob.start(args, tuple(args.peers), required=scripted_schedule.required, scripted=True)
+                scripted_job = RefreshJob.start(args, tuple(args.peers), required=scripted_schedule.required,
+                                                scripted=True, token_use=token_use)
                 scripted_started = monotonic()
             if result is None and scripted_job is not None:
                 refresh = {"status": "REFRESHING"}
@@ -881,9 +868,9 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             code = emit(done, "complete", refresh, refresh_outcomes=refresh_outcomes)
             done += 1
             if code == 6 or args.cycles > 0 and done >= args.cycles:
-                if command := finish_scripted():
-                    return report_token_stop(command)
                 return code or last_refresh_code
+            if stop_command() is not None:
+                return 1
             remaining = next_deadline - monotonic()
             if remaining > 0 and (output.live or scripted_job is not None and not args.allow_agy_token_use):
                 wait = sleep
@@ -891,8 +878,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                     wait = getattr(scripted_job, "wait_for_token", sleep)
                 while remaining > 0:
                     wait(min(1.0, remaining) if output.live else remaining)
-                    if not args.allow_agy_token_use and (command := getattr(scripted_job, "token_command", None)):
-                        return report_token_stop(command)
+                    if stop_command() is not None:
+                        return 1
                     remaining = next_deadline - monotonic()
                     if remaining > 0 and output.live:
                         redraw()
@@ -901,15 +888,31 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             now = monotonic()
             while next_deadline <= now:
                 next_deadline += args.interval
-    except KeyboardInterrupt:
-        command = finish_scripted() or shutdown_token
-        return report_token_stop(command) if command else 0
-    except (FileNotFoundError, sqlite3.Error):
-        if report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
-            return report_token_stop(command) if (command := finish_scripted()) else 5
-        raise
+    command = None
+    try:
+        try:
+            if not args.json and args.cycles == 0 and sys.stdout.isatty():
+                code = watch_live()
+            else:
+                code = watch_scripted()
+        except KeyboardInterrupt:
+            code = 0
+        except (FileNotFoundError, sqlite3.Error):
+            finish_scripted()
+            if stop_command() is not None:
+                code = 1
+            elif report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
+                code = 5
+            else:
+                raise
+        finally:
+            finish_scripted()
+        if (command := stop_command()) is not None:
+            if output.live and last_payload is not None:
+                redraw("STOPPED · AGY TOKEN USE")
+            return 1
+        return code
     finally:
-        finish_scripted()
         try:
             try:
                 output.close()
@@ -917,11 +920,13 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 if key_trace is not None:
                     key_trace.emit()
         finally:
+            if command is not None and token_use is not None:
+                print(agy_token_stop_message(command), file=sys.stderr, flush=True)
+                for error in token_use.failures():
+                    print(f"warning: evidence write failed ({error})", file=sys.stderr, flush=True)
             if rejection_report:
-                if rejected_stop is not None:
-                    print(agy_token_stop_message(rejected_stop), file=sys.stderr, flush=True)
                 print(rejection_report, file=sys.stderr, flush=True)
-                if rejected_stop is not None:
+                if command is not None:
                     print(AGY_STOP_ROW, file=sys.stderr, flush=True)
 
 

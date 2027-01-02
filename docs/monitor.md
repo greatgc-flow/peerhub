@@ -16,8 +16,11 @@ required quota reading reaches 210 seconds (90 seconds before expiry) or is miss
 A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 210 seconds (170 seconds for Claude), which leaves time to refresh the reported windows before they expire. Any other refresh outcome resets it.
 A watch also does not start a probe while the store shows the peer's newest probes only failed (a timeout or a load delay): it waits 60 seconds after one failed probe, then 120 and 210, counted in consecutive failed probes of any process, so several watches and asks do not stack probes on a loaded host (#1245). The readings keep their age; the wait never makes them fresh.
 A newer complete capture from the same account clears a watch's pending retry, including a capture stored under a provider alias.
-Watch saves each provider's completed reading while other probes continue. If agy reports model-token use, watch stops with
-exit code 1 unless `--allow-agy-token-use` was passed. This check also runs when the last frame finishes.
+Watch latches the first confirmed model-token use as soon as it parses an agy slash-command result, before waiting for
+another probe, writing evidence, or processing cancellation. Unless `--allow-agy-token-use` was passed, the watch launches
+no further probes and exits with code 1, including when the final frame finishes or the shutdown join times out.
+Completed readings can be saved independently during cancellation, without making frames wait for probes. A failed
+evidence write is reported and leaves the stop in force.
 The agy `/usage` probe gets two seconds after its CLI timeout to deliver its final envelope, including when watch or
 ask dispatch owns probe cancellation. Token warnings identify the slash command that produced them.
 Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh.

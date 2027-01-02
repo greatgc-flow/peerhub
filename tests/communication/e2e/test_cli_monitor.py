@@ -958,6 +958,7 @@ def test_guard_stop_after_first_violation(tmp_path, capsys, finish_monitor_worke
     calls = []
     def fake_refresh(*a, **kw):
         calls.append("refresh")
+        kw["cancellation"].token_use.report("agy /usage")
         return {
             "status": "PARTIAL",
             "observations": [{"payload": {"evidence_ref": "agy_usage_consumed_tokens"}}],
@@ -980,6 +981,7 @@ def test_guard_stop_message_names_the_command_that_consumed_tokens(tmp_path, cap
     calls = []
     def fake_refresh(*a, **kw):
         calls.append("refresh")
+        kw["cancellation"].token_use.report(f"agy {command}")
         return {"status": "PARTIAL", "observations": [{"kind": kind, "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}], "warnings": []}
 
     with patch("peerhub.cli.monitor.monitor_auto_probe", return_value=True), \
@@ -998,6 +1000,7 @@ def test_guard_continue_with_flag(tmp_path, capsys, finish_monitor_worker):
     calls = []
     def fake_refresh(*a, **kw):
         calls.append("refresh")
+        kw["cancellation"].token_use.report("agy /usage")
         return {
             "status": "PARTIAL",
             "observations": [{"subject_ref": "ag", "kind": "quota", "state": "ERROR",

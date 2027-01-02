@@ -132,10 +132,39 @@ class ProbeTreeExitUnconfirmed(OSError):
     """The owner could not confirm that a strict probe tree exited."""
 
 
+class ProbeTokenUse:
+    """Latch the first parsed token violation for the lifetime of a watch."""
+
+    def __init__(self) -> None:
+        self._reported = Event()
+        self._lock = Lock()
+        self.command: str | None = None
+        self._write_failures: set[str] = set()
+
+    def report(self, command: str) -> None:
+        with self._lock:
+            if self.command is None:
+                self.command = command
+                self._reported.set()
+
+    def wait(self, seconds: float) -> None:
+        self._reported.wait(seconds)
+
+    def write_failed(self, exc: Exception) -> None:
+        with self._lock:
+            self._write_failures.add(type(exc).__name__)
+
+    def failures(self) -> list[str]:
+        with self._lock:
+            return sorted(self._write_failures)
+
+
 class ProbeCancellation:
     """Own the subprocesses of one cancellable collection, including account probes."""
 
-    def __init__(self) -> None:
+    def __init__(self, token_use: ProbeTokenUse | None = None, *, stop_on_token_use: bool = False) -> None:
+        self.token_use = token_use
+        self._stop_on_token_use = stop_on_token_use
         self._stopped = Event()
         self._lock = Lock()
         self._closed = False
@@ -154,7 +183,7 @@ class ProbeCancellation:
 
     def spawn(self, command: Sequence[str], *, require_tree: bool = False, **options: Any) -> subprocess.Popen[str]:
         with self._lock:
-            if self._closed or self.cancelled():
+            if self._closed or self.cancelled() or self._token_stop():
                 raise OSError("quota collection cancelled")
             if os.name == "nt":
                 try:
@@ -197,7 +226,7 @@ class ProbeCancellation:
                 if require_tree:
                     raise win_job.ProbeResumeError("Windows probe job assignment failed") from exc
                 self._warnings.append(f"Windows quota probe has no tree containment ({exc})")
-            if self.cancelled():  # stop() sets the event before it takes the lock this spawn holds: never start a cancelled probe
+            if self.cancelled() or self._token_stop():
                 raise OSError("quota collection cancelled")
             resume(handle)
             self._processes[proc] = job
@@ -230,6 +259,9 @@ class ProbeCancellation:
                         with suppress(Exception):
                             pipe.close()
             raise
+
+    def _token_stop(self) -> bool:
+        return self._stop_on_token_use and self.token_use is not None and self.token_use.command is not None
 
     @staticmethod
     def _terminate(proc: subprocess.Popen[str], job: win_job.Job | None, *,

@@ -267,7 +267,8 @@ def _agy_report_is_clean(text: str) -> bool:
     return True
 
 
-def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage") -> Optional[tuple[str, dict[str, Any]]]:
+def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage", *,
+                         cancellation: ProbeCancellation | None = None) -> Optional[tuple[str, dict[str, Any]]]:
     """Evaluate the RAW print-mode envelope of `agy -p /usage`: a proper slash-command run has command.name == "usage", zero tokens and
     zero turns. Anything else means the text may have gone to a real model turn (quota burn) or is not the command: (evidence_ref, extra)
     or None when the run is clean/unparseable (unparseable keeps the legacy non-JSON behaviour)."""
@@ -283,6 +284,8 @@ def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage"
         extra["num_turns"] = turns
     consumed = (isinstance(tokens, (int, float)) and not isinstance(tokens, bool) and not tokens <= 0) or                (isinstance(turns, (int, float)) and not isinstance(turns, bool) and not turns <= 0)
     if consumed:
+        if cancellation is not None and cancellation.token_use is not None:
+            cancellation.token_use.report(f"agy /{command_name}")
         extra["reason"] = "agy_usage_consumed_tokens"
         extra["warning"] = (f"agy /{command_name} consumed tokens (total_tokens={tokens!r}, num_turns={turns!r}): a model turn was dispatched, "
                             "the response is NOT used as quota")
@@ -376,7 +379,7 @@ def poll_agy_usage(
                     timeout=deadline_sec + (AGY_USAGE_EXIT_GRACE_SECONDS if grace else 0),
                     cancellation=cancellation,
                 )
-                violation = _agy_usage_violation(common.json_object_from_output(completed.stdout))
+                violation = _agy_usage_violation(common.json_object_from_output(completed.stdout), cancellation=cancellation)
                 if violation is not None:
                     ref, extra = violation
                     return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at_now, freshness_ttl, peer="ag",
@@ -619,7 +622,7 @@ def poll_agy_account(*, clock: Optional[Callable[[], float]] = None, deadline_se
             )]
             if all(type(value) in (int, float) and value == 0 for value in values):
                 return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "no_credit_information")
-    violation = _agy_usage_violation(envelope, "credits")  # tokens may be spent regardless of the exit code
+    violation = _agy_usage_violation(envelope, "credits", cancellation=cancellation)
     if violation is not None:
         violation_ref, extra = violation
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, str(extra.get("reason") or "envelope_violation"),

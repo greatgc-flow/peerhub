@@ -270,6 +270,9 @@ def test_scripted_watch_keeps_completed_token_violation(tmp_path, monkeypatch, c
         else:
             calls.append(instance_id)
             launch.wait(5)
+            cancellation = options["cancellation"]
+            if instance_id == "ag" and cancellation.token_use is not None:
+                cancellation.token_use.report("agy /usage")
         return [common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, NOW, 300,
                                   peer=instance_id,
                                   evidence_ref_override="agy_usage_consumed_tokens" if instance_id == "ag" else None)]
@@ -325,6 +328,130 @@ def test_scripted_watch_keeps_completed_token_violation(tmp_path, monkeypatch, c
         job = monitor_refresh.RefreshJob._active
         if job is not None:
             job.stop()
+
+
+@pytest.mark.parametrize("mode", ["live", "scripted"])
+@pytest.mark.parametrize("scenario", ["blocked-credits", "blocked-usage", "account-write-error", "slow-write"])
+def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch, capsys, mode, scenario):
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.quota_probes import agy
+
+    db = tmp_path / "quota.db"
+    CoreStore(db)
+    parse_now, parsed, blocked, release, written = Event(), Event(), Event(), Event(), Event()
+    jobs, calls = [], []
+    clock = [100.]
+    command = "/credits" if scenario == "blocked-usage" else "/usage"
+    evidence_kind = "account" if command == "/credits" else "quota"
+    refresh = monitor_refresh.refresh_with_profile_pools
+    start = monitor_refresh.RefreshJob.start
+    persist = quota_capture.ObservationStore.persist
+    check = agy._agy_usage_violation
+
+    def run(argv, **options):
+        slash = argv[argv.index("-p") + 1]
+        calls.append(slash)
+        if (slash, scenario) in {("/credits", "blocked-credits"), ("/usage", "blocked-usage")}:
+            blocked.set()
+            assert release.wait(5)
+        if slash == "/credits" and scenario == "account-write-error":
+            written.wait(.5)
+        if slash == command and scenario != "account-write-error":
+            assert parse_now.wait(5)
+        body = {"status": "SUCCESS", "command": {"name": slash[1:]},
+                "usage": {"total_tokens": int(slash == command)}, "num_turns": 0}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(body), "")
+
+    def check_envelope(envelope, command_name="usage", **options):
+        result = check(envelope, command_name, **options)
+        if result is not None and result[0] == "agy_usage_consumed_tokens":
+            parsed.set()
+        return result
+
+    def record(store, observation):
+        if observation.kind == "account" and scenario == "account-write-error":
+            assert written.is_set()
+            raise sqlite3.OperationalError("injected account write failure")
+        if observation.kind == evidence_kind and scenario == "slow-write":
+            blocked.set()
+            assert release.wait(5)
+        row = persist(store, observation)
+        if observation.kind == evidence_kind and observation.payload.get("evidence_ref") == "agy_usage_consumed_tokens":
+            written.set()
+        return row
+
+    def launch(*args, **kwargs):
+        job = start(*args, **kwargs)
+        assert job is not None
+        jobs.append(job)
+        return job
+
+    def synchronize():
+        parse_now.set()
+        assert parsed.wait(5)
+        if scenario == "account-write-error":
+            jobs[0]._worker.join(5)
+            assert jobs[0].done()
+        else:
+            assert blocked.wait(5)
+
+    frames = []
+
+    def render(*args, **kwargs):
+        frames.append(None)
+        if mode == "scripted" and scenario != "account-write-error" and len(frames) == 3:
+            synchronize()
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {}}
+
+    def advance(seconds):
+        if mode == "live":
+            if clock[0] > 100 or scenario != "account-write-error":
+                synchronize()
+                raise KeyboardInterrupt
+            synchronize()
+        elif scenario == "account-write-error":
+            synchronize()
+        clock[0] += seconds
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: False)
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_open_keys", lambda *a: None)
+    monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
+    monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
+    monkeypatch.setattr(common, "launch_command", lambda *a: ["offline-agy"])
+    monkeypatch.setattr(common, "run_text_probe", run)
+    monkeypatch.setattr(agy, "_agy_usage_violation", check_envelope)
+    monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: None)
+    monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1)
+    monkeypatch.setattr(quota_capture.ObservationStore, "persist", record)
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: refresh(
+        *a, **kw, pollers={"ag": agy.poll_agy_usage}, version_checker=lambda _: None,
+        account_pollers={"ag": lambda: agy.poll_agy_account(cancellation=kw["cancellation"])}))
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "wait_for_token", lambda self, seconds: advance(seconds))
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", render)
+    cycles = "0" if mode == "live" else "3" if scenario == "account-write-error" else "2"
+    try:
+        code = main(["--db", str(db), "monitor", "--cycles", cycles, "--peers", "ag",
+                     "--group", "capacity", "--view", "plain"])
+        output = capsys.readouterr()
+        assert code == 1
+        assert f"agy {command} consumed model tokens" in output.err
+        assert len(jobs) == 1 and calls.count("/usage") == 1
+        if scenario == "account-write-error":
+            assert "OperationalError" in output.err
+        if scenario != "slow-write":
+            assert written.is_set()
+    finally:
+        parse_now.set()
+        release.set()
+        for job in jobs:
+            job._worker.join(5)
+            assert job.done()
+    assert written.is_set()
 
 
 def test_live_retry_is_cleared_by_a_newer_complete_alias_capture(tmp_path, monkeypatch):
@@ -408,7 +535,7 @@ def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, sec
     assert job.result["status"] == ("OK" if second_state == EvidenceState.ABSENT else "PARTIAL")
     assert [(item["subject_ref"], item["state"]) for item in job.result["observations"]] == (
         [("cc", second_state.value)] if second_state is not None else []) + [("cx", "ABSENT")]
-    assert job.result["warnings"] == (["OSError"] if second_state is None else [])
+    assert job.result["warnings"] == (["evidence write failed: OSError"] if second_state is None else [])
 
 
 def test_job_reports_failed_if_every_peer_fails(monkeypatch):
@@ -426,7 +553,8 @@ def test_job_reports_failed_if_every_peer_fails(monkeypatch):
     job = RefreshJob(args, peers, required)
     job._run(args, required, None)
 
-    assert job.result == {"status": "FAILED", "observations": [], "warnings": ["OSError", "OSError"]}
+    assert job.result == {"status": "FAILED", "observations": [],
+                          "warnings": ["evidence write failed: OSError"] * 2}
 
 
 def test_job_cancellation_discards_results_in_flight(monkeypatch):
@@ -1170,6 +1298,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     pages_seen = []
     requests = []
     outputs = []
+    token_signals = []
 
     rejected_geometry = case if competing else (100, 28) if case == "warning" else (32, 2)
     terminal = acceptance.TerminalCapture(rejected_geometry if cold else (100, 28), stderr_tty=stderr_tty)
@@ -1179,6 +1308,8 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     def read(path, *a, **kw):
         assert Path(path) == db
         if clock.now >= rejected_at:
+            if competing:
+                token_signals[0].report("agy /credits")
             raise SchemaVersionError("database schema version 99 is newer than supported 4")
         payload = full_payload()
         payload["groups"] = {**payload["groups"], "capacity": {"status": "OK", "data": {
@@ -1254,7 +1385,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
         launches.append(due)
         result = {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
         if competing:
-            result["observations"] = [{"kind": "account", "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}]
+            token_signals.append(kwargs["token_use"])
         return SimpleNamespace(done=lambda: clock.now >= 1, peers=due, backed_off=(), result=result, stop=lambda: None)
 
     monkeypatch.setattr(_console.FrameOutput, "write", write)
@@ -1303,7 +1434,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     assert all(tick < rejected_at for tick in uses)
     if competing:
         assert frames[0][0] == 0 and len(frames[0][1].splitlines()) > 2
-        detail = monitor.agy_token_stop_message("/credits")
+        detail = monitor.agy_token_stop_message("agy /credits")
         if case == (9, 2) and stderr_tty and not decoded.restored_stderr.endswith("AGY STOP\n"):
             # The report is long enough to scroll out the replay without the final summary.
             assert decoded.replay.strip() == "AGY STOP" and "AGY STOP" not in decoded.final
@@ -1677,14 +1808,14 @@ def test_g10_a1_source_omissions(tmp_path, monkeypatch):
             'for key in ("refresh_state", "_live_refresh"',
             lambda: live_pin("warning"), function="_human_payload"),
         "durable_reporting": skip("                print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
-        "priority_paint": omit("        elif rejected_stop is not None:",
-                              "        elif rejected_stop is not None and False:", lambda: live_pin((32, 2))),
-        "agy_detail": skip("                    print(agy_token_stop_message(rejected_stop), file=sys.stderr, flush=True)",
+        "priority_paint": omit("        elif rejected_stop:",
+                              "        elif rejected_stop and False:", lambda: live_pin((32, 2))),
+        "agy_detail": skip("                print(agy_token_stop_message(command), file=sys.stderr, flush=True)",
                            lambda: live_pin((9, 2))),
         "final_summary": skip("                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
         "reserve_column": omit("width <= len(AGY_STOP_ROW)", "width < len(AGY_STOP_ROW)", lambda: live_pin((8, 2))),
-        "scheduler_guard": omit("if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):",
-                                "if collect and job is None and not stop and (due := schedule.due(now)):", scheduler_pin),
+        "scheduler_guard": omit(" and not schema_error and (due := schedule.due(now))",
+                                " and (due := schedule.due(now))", scheduler_pin),
     }
     acceptance.qualify_omissions(monitor, cases, monkeypatch)
 
