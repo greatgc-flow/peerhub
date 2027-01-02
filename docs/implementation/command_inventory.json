@@ -1566,7 +1566,7 @@
           "takes_value": true
         },
         {
-          "default": 15,
+          "default": null,
           "dest": "timeout_seconds",
           "flags": [
             "--timeout-seconds"
@@ -3263,7 +3263,7 @@
           "takes_value": true
         },
         {
-          "default": 15.0,
+          "default": null,
           "dest": "timeout",
           "flags": [
             "--timeout-seconds"

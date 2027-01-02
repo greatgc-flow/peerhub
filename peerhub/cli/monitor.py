@@ -29,6 +29,7 @@ from peerhub.cli.monitor_refresh import (
 from peerhub.cli.support import error_line, print_warnings, store_busy_line
 from peerhub.core.store import is_storage_busy
 from peerhub.core.peer_kinds import QUOTA_CAPABLE_PEERS
+from peerhub.core.quota_policy import QUOTA_PROBE_TIMEOUT_HELP
 from peerhub.core.monitor_groups import DEFAULT_GROUPS, GROUP_DESCRIPTIONS, GROUP_IDS
 
 if TYPE_CHECKING:
@@ -70,8 +71,7 @@ def register_monitor_parser(subparsers: Any) -> None:
                    help=f"Peers to refresh quota for during watch (default: {' '.join(QUOTA_CAPABLE_PEERS)})")
     p.add_argument("--no-probe", action="store_true",
                        help="Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)")
-    p.add_argument("--timeout-seconds", dest="timeout", type=float, default=15.0,
-                   help="Probe timeout in seconds (default %(default)s)")
+    p.add_argument("--timeout-seconds", dest="timeout", type=float, help=QUOTA_PROBE_TIMEOUT_HELP)
     p.add_argument("--json", action="store_true", help="Emit schema 2.0 JSON for a snapshot or NDJSON for watch")
     p.add_argument("--allow-agy-token-use", action="store_true",
                    help="Keep collecting after agy /usage or /credits consumed model tokens")
@@ -130,7 +130,7 @@ def validate_monitor_args(parser: argparse.ArgumentParser, args: argparse.Namesp
         parser.error("--interval-seconds must be a finite positive number")
     if args.cycles is not None and args.cycles < 0:
         parser.error("--cycles must be >= 0")
-    if not math.isfinite(args.timeout) or not args.timeout > 0:
+    if args.timeout is not None and (not math.isfinite(args.timeout) or not args.timeout > 0):
         parser.error("--timeout-seconds must be a finite positive number")
     if (getattr(args, "expand", False) or getattr(args, "compact", False)) and args.json:
         option = "--expand" if getattr(args, "expand", False) else "--compact"

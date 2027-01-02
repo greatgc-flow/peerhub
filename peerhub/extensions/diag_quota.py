@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from peerhub.core.models import iso_timestamp
-from peerhub.core.peer_kinds import QUOTA_ACCOUNT_SCOPE_PREFIX, quota_account_scope
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_ACCOUNT_SCOPE_PREFIX, quota_account_scope
 from peerhub.core.quota_policy import format_left_percent, human_duration
 from peerhub.core.schema_version import SchemaVersionError
 from peerhub.core.scalars import finite_number
@@ -113,9 +113,9 @@ def probe_capture(row: Mapping[str, Any]) -> bool:
     return any(key in payload for key in ("quota_capture_id", "account_scope", "capture_complete"))
 
 
-def probe_quota_scope(peer: str) -> str | None:
+def probe_quota_scope(peer: str, *, workspace: Path | None = None) -> str | None:
     """Resolve the local probe account, honoring probe-only config overrides."""
-    return quota_account_scope(peer, probe=True)
+    return quota_account_scope(peer, probe=True, workspace=workspace)
 
 
 PLAN_HISTORY_ROWS = 200
@@ -427,27 +427,30 @@ def quota_items(db_path: str | Path, *, peer: str | None = None) -> list[dict[st
 
 
 def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float = QUOTA_MAX_AGE_SECONDS,
-                     read_at: float | None = None) -> bool:
+                     read_at: float | None = None, scope: str | None = None) -> bool:
     """Look up recent quota evidence for one subject without building a diagnostic report."""
     now_us = round((time.time() if read_at is None else read_at) * 1_000_000)
     cutoff_us = now_us - round(max_age_seconds * 1_000_000)
+    provider = ALIASES.get(peer, peer)
+    subjects = (provider, CLI_PEER_ALIASES.get(provider, provider))
     try:
         # Reuse the diagnostic snapshot's schema, integrity and read-only checks.
         with closing(ReadonlyDiag(db_path)._open()) as conn:  # pyright: ignore[reportPrivateUsage]
             has_rollups = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_rollups'").fetchone()
-            scope = probe_quota_scope(peer)
+            scope = scope if scope is not None else probe_quota_scope(peer)
             # The rollup keeps one newest row per pool whatever its account; a known scope reads the window itself so
             # another account's newer row cannot hide this account's reading (#823).
             if has_rollups and scope is None:
                 rows = conn.execute(
                     "SELECT o.* FROM observation_rollups AS h JOIN observations AS o ON o.capture_seq=h.latest_capture_seq "
-                    "WHERE h.subject_ref=? AND h.kind='quota' AND o.effective_at_us BETWEEN ? AND ?", (peer, cutoff_us, now_us))
+                    "WHERE h.subject_ref IN (?, ?) AND h.kind='quota' AND o.effective_at_us BETWEEN ? AND ?",
+                    (*subjects, cutoff_us, now_us))
             else:
                 # Uses the subject/kind/effective-time index. A newer future row for a pool masks an old one.
                 rows = conn.execute(
-                    "SELECT * FROM observations WHERE subject_ref=? AND kind='quota' AND effective_at_us>=? "
-                    "ORDER BY effective_at_us DESC, capture_seq DESC", (peer, cutoff_us))
-            seen: set[str | None] = set()
+                    "SELECT * FROM observations WHERE subject_ref IN (?, ?) AND kind='quota' AND effective_at_us>=? "
+                    "ORDER BY effective_at_us DESC, capture_seq DESC", (*subjects, cutoff_us))
+            seen: set[tuple[str, str | None]] = set()
             for row in rows:
                 try:
                     obs, _ = row_to_observation(row)
@@ -455,7 +458,7 @@ def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float =
                     continue
                 if foreign_scope(obs.payload, scope):
                     continue  # another account's probe is no evidence that this account was read (#816)
-                pool = obs.resource_pool_ref
+                pool = (obs.subject_ref, obs.resource_pool_ref)
                 if pool not in seen and cutoff_us <= effective_us(obs) <= now_us:
                     return True
                 seen.add(pool)
@@ -466,7 +469,14 @@ def has_recent_quota(db_path: str | Path, peer: str, *, max_age_seconds: float =
 
 def quota_probe_failures(db_path: str | Path, peer: str, *, read_at: float | None = None,
                          max_age_seconds: float = QUOTA_MAX_AGE_SECONDS) -> tuple[int, float | None]:
-    """Count the newest consecutive probes of one subject that only failed, and the age of the latest one (#1245).
+    """Count consecutive failed captures and report the age of the newest failure (#1245)."""
+    streak, age = quota_probe_outcome(db_path, peer, read_at=read_at, max_age_seconds=max_age_seconds)
+    return streak, age if streak else None
+
+
+def quota_probe_outcome(db_path: str | Path, peer: str, *, read_at: float | None = None,
+                        max_age_seconds: float = QUOTA_MAX_AGE_SECONDS, scope: str | None = None) -> tuple[int, float | None]:
+    """Return the failure streak and age of the newest capture across same-account aliases.
 
     A probe is one `quota_capture_id`; it failed when every row it wrote is ERROR. The count stops at the first probe that
     wrote any other state (a reading, or an explicit absence), so a good reading restarts it. A fact read only: it never
@@ -474,13 +484,18 @@ def quota_probe_failures(db_path: str | Path, peer: str, *, read_at: float | Non
     """
     now_us = round((time.time() if read_at is None else read_at) * 1_000_000)
     cutoff_us = now_us - round(max_age_seconds * 1_000_000)
+    provider = ALIASES.get(peer, peer)
+    subjects = (provider, CLI_PEER_ALIASES.get(provider, provider))
     probes: dict[str, list[tuple[bool, int]]] = {}
     try:
         with closing(ReadonlyDiag(db_path)._open()) as conn:  # pyright: ignore[reportPrivateUsage]
-            scope = probe_quota_scope(peer)
+            scope = scope if scope is not None else probe_quota_scope(peer)
             rows = conn.execute(
-                "SELECT * FROM observations WHERE subject_ref=? AND kind='quota' AND effective_at_us>=? "
-                "ORDER BY effective_at_us DESC, capture_seq DESC LIMIT ?", (peer, cutoff_us, PLAN_HISTORY_ROWS))
+                "SELECT * FROM observations WHERE subject_ref IN (?, ?) AND kind='quota' AND effective_at_us BETWEEN ? AND ? "
+                "AND (? IS NULL OR COALESCE(NULLIF(CASE WHEN json_valid(payload_json) "
+                "THEN json_extract(payload_json, '$.account_scope') END, ''), ?) = ?) "
+                "ORDER BY effective_at_us DESC, capture_seq DESC LIMIT ?",
+                (*subjects, cutoff_us, now_us, scope, scope, scope, PLAN_HISTORY_ROWS))
             for row in rows:
                 try:
                     obs, _ = row_to_observation(row)
@@ -490,16 +505,18 @@ def quota_probe_failures(db_path: str | Path, peer: str, *, read_at: float | Non
                 if foreign_scope(obs.payload, scope) or not cutoff_us <= at <= now_us:
                     continue
                 key = str(obs.payload.get("quota_capture_id") or obs.observation_id)
-                probes.setdefault(key, []).append((obs.state.value == "ERROR", at))
+                failed = obs.state.value == "ERROR" or (provider == "cc" and obs.state.value == "UNAVAILABLE")
+                probes.setdefault(key, []).append((failed, at))
     except (OSError, sqlite3.Error, DiagReadOnlyError, SchemaVersionError):
         return 0, None
     streak = 0
     newest: int | None = None
     for rows_of_probe in probes.values():  # dicts keep the newest-first order of their first row
+        if newest is None:
+            newest = max(at for _, at in rows_of_probe)
         if not all(failed for failed, _ in rows_of_probe):
             break
         streak += 1
-        newest = max(at for _, at in rows_of_probe) if newest is None else newest
     return streak, None if newest is None else max(0.0, (now_us - newest) / 1_000_000)
 
 

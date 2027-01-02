@@ -2,17 +2,23 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock, Thread
-from typing import Any, Callable, ClassVar, Mapping, Sequence, cast
+from threading import Event, Lock, Thread
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Sequence, cast
 
 from peerhub._model_config import QUOTA_HEAD_START_SECONDS
-from peerhub.core.peer_kinds import ALIASES, QUOTA_CAPABLE_PEERS
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS
 from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+
+if TYPE_CHECKING:
+    from peerhub.extensions.quota_capture import QuotaRefreshGuard
 
 MONITOR_REFRESH_JOIN_SECONDS = .75
 MONITOR_REFRESH_LEAD_SECONDS = 90
@@ -72,19 +78,23 @@ def refresh_with_profile_pools(db_path: str | Path, peers: Sequence[str], **opti
         cc_pools=configured_pools(db_path, peers, "cc"), ag_pools=configured_pools(db_path, peers, "ag"), **options)
 
 
-def _recent_quota_peers(db_path: str | Path, max_age: float) -> set[str]:
+def _recent_quota_peers(db_path: str | Path, max_age: float,
+                        scopes: Mapping[str, str | None] | None = None) -> set[str]:
     from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope, quota_items
 
-    scopes: dict[str, str | None] = {}
+    account_scopes = dict(scopes or {})
     recent: set[str] = set()
     for item in quota_items(db_path):
         peer = item["subject_ref"]
-        if peer is None or item["age_seconds"] is None or item["age_seconds"] > max_age:
+        if not isinstance(peer, str) or item["age_seconds"] is None or item["age_seconds"] > max_age:
             continue
-        if peer not in scopes:
-            scopes[peer] = probe_quota_scope(peer)
-        if not foreign_scope(item, scopes[peer]):  # another account's probe does not refresh this one (#816)
-            recent.add(peer)
+        kind = ALIASES.get(peer, peer)
+        if scopes is not None and kind not in scopes:
+            continue
+        if kind not in account_scopes:
+            account_scopes[kind] = probe_quota_scope(kind)
+        if not foreign_scope(item, account_scopes[kind]):
+            recent.add(kind)
     return recent
 
 
@@ -93,51 +103,176 @@ def monitor_auto_probe(args: argparse.Namespace) -> bool:
             and os.environ.get("PEERHUB_MONITOR_PROBE", "").strip().lower() not in {"off", "0", "false", "no"})
 
 
+@dataclass(frozen=True)
+class _QuotaAttempt:
+    key: str
+    streak: int
+    includes_unpublished_failure: bool = False
+
+
+def _automatic_due(
+    db: str | Path, peers: Sequence[str], fresh_kinds: Callable[[Mapping[str, str | None]], set[str]],
+    *, group: bool = False, attempts: Mapping[str, tuple[float, int]], sys_dir: Path | None = None,
+) -> tuple[dict[str, _QuotaAttempt], tuple[str, ...]]:
+    from peerhub.extensions.diag_quota import probe_quota_scope, quota_probe_outcome
+    from peerhub.extensions.quota_probes.common import resolve_sys_dir, resolve_workspace_root
+
+    now = time.time()
+    workspace = resolve_workspace_root(resolve_sys_dir(sys_dir)).resolve()
+    scopes: dict[str, str | None] = {}
+    retries: dict[str, _QuotaAttempt] = {}
+    ordinary: dict[str, _QuotaAttempt] = {}
+    backed_off: list[str] = []
+    for peer in peers:
+        kind = ALIASES.get(peer, peer)
+        if kind in scopes or kind not in QUOTA_CAPABLE_PEERS:
+            continue
+        scope = scopes[kind] = probe_quota_scope(kind, workspace=workspace)
+        streak, age = quota_probe_outcome(db, kind, read_at=now, scope=scope)
+        observed_streak = streak
+        key = f"{kind}:{scope or ''}"
+        if (attempt := attempts.get(key)) is not None:
+            stamp, count = attempt
+            # Observations round capture clocks to microseconds. At equality, keep any extra unpublished failures.
+            attempt_us = round(stamp * 1_000_000)
+            observed_us = None if age is None else round(now * 1_000_000) - round(age * 1_000_000)
+            if observed_us is None or attempt_us > observed_us or (attempt_us == observed_us and 0 < streak < count):
+                streak, age = count, now - stamp
+        if streak and age is not None:
+            if age < partial_refresh_cooldown(streak):
+                backed_off.append(peer)
+            else:
+                retries[peer] = _QuotaAttempt(key, min(streak + 1, 16), streak > observed_streak)
+        else:
+            ordinary[peer] = _QuotaAttempt(key, 1)
+    if ordinary:
+        fresh = fresh_kinds(scopes)
+        if not group or not fresh & scopes.keys():
+            retries.update((peer, attempt) for peer, attempt in ordinary.items() if ALIASES[peer] not in fresh)
+    return retries, tuple(backed_off)
+
+
+def _run_automatic_refresh(
+    db: str | Path, due: Mapping[str, _QuotaAttempt], guard: QuotaRefreshGuard | bool,
+    attempts: dict[str, tuple[float, int]], **options: Any,
+) -> dict[str, Any]:
+    from peerhub.extensions.quota_capture import QuotaRefreshGuard
+
+    if not isinstance(guard, QuotaRefreshGuard):
+        return refresh_with_profile_pools(db, tuple(due), **options)
+    started = time.time()
+    for attempt in due.values():
+        attempts[attempt.key] = started, attempt.streak
+    guard.write_attempts(attempts)
+    by_kind = {ALIASES[peer]: attempt for peer, attempt in due.items()}
+    completed: set[str] = set()
+    published: set[str] = set()
+    published_success: set[str] = set()
+
+    def record_completion(kind: str, stamp: float) -> None:
+        attempt = by_kind[kind]
+        attempts[attempt.key] = stamp, attempt.streak
+        guard.write_attempts(attempts)
+        completed.add(kind)
+
+    try:
+        result = refresh_with_profile_pools(db, tuple(due), on_collected=record_completion, **options)
+        for item in result.get("observations", ()):
+            subject = item.get("subject_ref")
+            if item.get("kind") == "quota" and isinstance(subject, str) and (kind := ALIASES.get(subject, subject)) in by_kind:
+                published.add(kind)
+                if item.get("state") not in {"ERROR", "UNAVAILABLE"}:
+                    published_success.add(kind)
+        if result.get("status") == "OK":
+            published_success.update(by_kind.keys() - published)
+            published.update(by_kind)
+        return result
+    finally:
+        settled = time.time()
+        for kind, attempt in by_kind.items():
+            if kind in published and (kind in published_success or not attempt.includes_unpublished_failure):
+                attempts.pop(attempt.key, None)
+            elif kind not in completed:
+                attempts[attempt.key] = settled, attempt.streak
+        guard.write_attempts(attempts)
+
+
+def _read_attempts(guard: QuotaRefreshGuard | bool) -> dict[str, tuple[float, int]]:
+    from peerhub.extensions.observation_model import QUOTA_MAX_AGE_SECONDS
+    from peerhub.extensions.quota_capture import QuotaRefreshGuard
+
+    return guard.read_attempts(time.time(), QUOTA_MAX_AGE_SECONDS) if isinstance(guard, QuotaRefreshGuard) else {}
+
+
 def refresh_monitor_quota(args: argparse.Namespace, before_probe: Callable[[], None] | None = None) -> dict[str, Any] | None:
-    """Preserve the automatic collection cadence of the scripted monitor."""
+    """Preserve group freshness while giving failed providers their own retry deadline."""
     from peerhub.extensions import quota_capture
 
-    peers = set(args.peers)
-    peers.update(ALIASES.get(peer, peer) for peer in args.peers)
+    def fresh(scopes: Mapping[str, str | None]) -> set[str]:
+        return _recent_quota_peers(args.db, QUOTA_TTL_SECONDS, scopes)
+
     try:
-        if peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
-            return None
-        due = [p for p in args.peers if not probe_backed_off(args.db, p)]  # failed ones wait (#1245)
-        if not due:
-            return None
         with quota_capture.quota_refresh_lock(args.db) as acquired:
-            if not acquired or peers & _recent_quota_peers(args.db, QUOTA_TTL_SECONDS):
+            if not acquired:
                 return None
-            due = [p for p in due if not probe_backed_off(args.db, p)]
+            attempts = _read_attempts(acquired)
+            due, _ = _automatic_due(args.db, args.peers, fresh, group=True, attempts=attempts, sys_dir=args.sys_dir)
             if not due:
                 return None
             if before_probe is not None:
                 before_probe()
-            return refresh_with_profile_pools(args.db, due, sys_dir=args.sys_dir,
-                                              deadline_sec=args.timeout, retry_timeouts=True)
+            return _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
+                                          deadline_sec=args.timeout, retry_timeouts=True, caller="monitor_scripted")
     except (OSError, sqlite3.Error):
         return None
 
 
 def refresh_dispatch_quota(db_path: Path, peer: str) -> None:
     """Give advisory quota collection a short head start before dispatch."""
+    from peerhub.extensions.quota_probes.common import ProbeCancellation
+
+    cancel = ProbeCancellation()
+    settled = Event()
+    stopping = Event()
+
     def refresh() -> None:
         try:
             from peerhub.extensions.diag_quota import has_recent_quota
+            from peerhub.extensions.quota_capture import quota_refresh_lock
 
-            if has_recent_quota(db_path, peer):
-                return
-            from peerhub.extensions import quota_capture
+            def fresh(scopes: Mapping[str, str | None]) -> set[str]:
+                kind = ALIASES.get(peer, peer)
+                return {kind} if has_recent_quota(db_path, peer, scope=scopes[kind]) else set()
 
-            with quota_capture.quota_refresh_lock(db_path, wait=False) as acquired:
-                if acquired and not has_recent_quota(db_path, peer):
-                    refresh_with_profile_pools(db_path, (peer,))
+            with quota_refresh_lock(db_path, wait=False) as acquired, closing(cancel):
+                if acquired and not cancel.cancelled():
+                    attempts = _read_attempts(acquired)
+                    due, _ = _automatic_due(db_path, (peer,), fresh, attempts=attempts)
+                    if due:
+                        _run_automatic_refresh(db_path, due, acquired, attempts, caller="dispatch", cancellation=cancel)
         except Exception:
             pass
+        finally:
+            settled.set()
+            stopping.set()
+            atexit.unregister(stop)
+
+    def stop() -> None:
+        stopping.set()
+        worker.join(MONITOR_REFRESH_JOIN_SECONDS)
+
+    def cancel_at_exit() -> None:
+        stopping.wait()
+        if not settled.is_set():
+            cancel.stop()
 
     worker = Thread(target=refresh, daemon=True)
+    atexit.register(stop)
     worker.start()
     worker.join(DISPATCH_QUOTA_WAIT_SECONDS)
+    if worker.is_alive():
+        # Python only permits starting the cancellation thread before interpreter shutdown.
+        Thread(target=cancel_at_exit, daemon=True).start()
 
 
 def agy_token_command(result: dict[str, Any]) -> str | None:
@@ -191,7 +326,8 @@ class RefreshSchedule:
             if item.get("kind") == "quota" and (pool := item.get("resource_pool_ref")):
                 by_peer.setdefault(item["subject_ref"], {})[pool] = item
         for peer, required in self.required.items():
-            pools = by_peer.get(peer, by_peer.get(ALIASES.get(peer, peer), {}))
+            kind = ALIASES.get(peer, peer)
+            pools = by_peer.get(peer) or by_peer.get(kind) or by_peer.get(CLI_PEER_ALIASES.get(kind, kind), {})
             usable: dict[str, float] = {}
             for pool, item in pools.items():
                 age, payload = item.get("age_seconds"), item["payload"]
@@ -242,9 +378,10 @@ class RefreshSchedule:
         incomplete_peers: set[str] = set()
         delayed: set[str] = set()
         for item in cast(list[dict[str, Any]], result.get("observations", [])):
-            if item.get("kind") != "quota":
+            subject = item.get("subject_ref")
+            if item.get("kind") != "quota" or not isinstance(subject, str):
                 continue
-            peer = item["subject_ref"]
+            peer = ALIASES.get(subject, subject)
             pool = item.get("resource_pool_ref")
             payload = cast(Mapping[str, object], item.get("payload") or {})
             if refresh_outcome(item["state"], payload.get("reason") or payload.get("condition"))[0] == "delayed_by_load":
@@ -256,15 +393,15 @@ class RefreshSchedule:
             else:
                 incomplete_peers.add(peer)
         for peer in peers:
-            alias = ALIASES.get(peer, peer)
-            pools = reported.get(peer, reported.get(alias))
-            if peer in delayed or alias in delayed:
+            kind = ALIASES.get(peer, peer)
+            pools = reported.get(kind)
+            if kind in delayed:
                 state, reason = "delayed_by_load", "quota_probe_delayed_by_load"
-            elif result["status"] not in {"OK", "PARTIAL"} or peer in failed_peers or alias in failed_peers:
+            elif result["status"] not in {"OK", "PARTIAL"} or kind in failed_peers:
                 state, reason = "failed", "worker_exception" if result.get("_worker_exception") else "probe_failed"
             elif pools is None or not self.required[peer] <= pools:
                 state, reason = "incomplete", "missing_windows"
-            elif peer in incomplete_peers or alias in incomplete_peers:
+            elif kind in incomplete_peers:
                 state, reason = "incomplete", "probe_incomplete"
             elif self._evidence_due.get(peer, now) <= now:
                 state, reason = "incomplete", "stale_commit"
@@ -343,16 +480,20 @@ class RefreshJob:
                     return
                 check = RefreshSchedule({peer: required[peer] for peer in self.peers})
                 check.update(read_quota_readings(args.db), 0)
-                due = set(check.due(0)) | set(retry)
-                self.peers = tuple(peer for peer in self.peers if peer in due)
-                self.backed_off = tuple(peer for peer in self.peers if probe_backed_off(args.db, peer))
-                self.peers = tuple(peer for peer in self.peers if peer not in self.backed_off)
+                due_now = set(check.due(0)) | set(retry)
+                attempts = _read_attempts(acquired)
+                due, self.backed_off = _automatic_due(
+                    args.db, self.peers, lambda _: {ALIASES.get(peer, peer) for peer in self.peers if peer not in due_now},
+                    attempts=attempts, sys_dir=args.sys_dir,
+                )
+                self.peers = tuple(due)
                 timeout = args.timeout
-                if timeout >= MONITOR_REFRESH_LEAD_SECONDS:
+                if timeout is not None and timeout >= MONITOR_REFRESH_LEAD_SECONDS:
                     timeout = MONITOR_PROBE_MAX_TIMEOUT_SECONDS
                 if self.peers:
-                    result = refresh_with_profile_pools(args.db, self.peers, sys_dir=args.sys_dir, deadline_sec=timeout,
-                                                        cancellation=self._cancel, incremental=True)
+                    result = _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
+                                                    deadline_sec=timeout, cancellation=self._cancel, incremental=True,
+                                                    caller="monitor_watch")
                     if not self.cancelled():
                         self.result = result
         except Exception as exc:

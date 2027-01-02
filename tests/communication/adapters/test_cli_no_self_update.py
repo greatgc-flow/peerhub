@@ -174,7 +174,7 @@ def test_the_version_probe_and_the_catalog_read_launch_with_the_switch(monkeypat
         return subprocess.CompletedProcess(command, 0, "tool 1.2.3", "")
 
     monkeypatch.setattr(quota_probes, "run_text_probe", version_probe)
-    monkeypatch.setattr(claude.ClaudeProbeLauncher, "_cwd", lambda _: nullcontext(isolated_cwd))
+    monkeypatch.setattr(claude.ClaudeProbeLauncher, "_cwd", lambda *_: nullcontext(isolated_cwd))
     monkeypatch.setattr(common, "finish_probe", lambda *_: True)
 
     def spawn_version(_cancellation, command, **options):

@@ -1,12 +1,47 @@
 """Provider probe evidence DTOs. No v0 dispatch, telemetry projection or runtime imports."""
 from dataclasses import dataclass, field
 import math
-from typing import Any, Generic, NewType, Protocol, TypeVar
+from typing import Any, Generic, NewType, Protocol, TypeVar, cast
 
 import peerhub.extensions.observation_model as observation_model
 
 T = TypeVar("T")
 EvidenceRef = NewType("EvidenceRef", str)
+
+
+PROBE_FAILURE_CALLERS = frozenset({"direct", "explicit", "dispatch", "monitor_scripted", "monitor_watch", "other"})
+PROBE_FAILURE_MAX_TIMING_MS = 86_400_000
+PROBE_FAILURE_MAX_OS_CODE = 0xFFFFFFFF
+_PROBE_FAILURE_LABELS = {
+    "caller": PROBE_FAILURE_CALLERS,
+    "phase": frozenset({"launcher", "login", "scratch", "launch_gate", "companion_exit", "spawn", "response",
+                        "tree_exit", "parse"}),
+    "detail": frozenset({"login_path_unresolved", "login_path_changed", "previous_tree_exit_unconfirmed",
+                         "unsupported_timezone", "timezone_database_missing"}),
+}
+_PROBE_FAILURE_LIMITS = {
+    "elapsed_ms": PROBE_FAILURE_MAX_TIMING_MS,
+    "timeout_ms": PROBE_FAILURE_MAX_TIMING_MS,
+    "response_budget_ms": PROBE_FAILURE_MAX_TIMING_MS,
+    "errno": PROBE_FAILURE_MAX_OS_CODE,
+    "winerror": PROBE_FAILURE_MAX_OS_CODE,
+}
+
+
+def normalize_probe_failure(value: object) -> dict[str, str | int]:
+    if not isinstance(value, dict):
+        return {}
+    fields = cast(dict[str, object], value)
+    result: dict[str, str | int] = {}
+    for key, allowed in _PROBE_FAILURE_LABELS.items():
+        label = fields.get(key)
+        if type(label) is str and label in allowed:
+            result[key] = label
+    for key, limit in _PROBE_FAILURE_LIMITS.items():
+        number = fields.get(key)
+        if type(number) is int and 0 <= number <= limit:
+            result[key] = number
+    return result if {"caller", "phase", "elapsed_ms", "timeout_ms"} <= result.keys() else {}
 
 
 class IdSource(Protocol):

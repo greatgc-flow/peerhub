@@ -519,6 +519,8 @@ def fail_closed(
     evidence_ref_override: Optional[str] = None,
     extra: Optional[dict[str, Any]] = None,
     source_tag_override: Optional[str] = None,
+    *,
+    captured_at: int | None = None,
 ) -> UsageObserved:
     if peer == "cx":
         source_tag = "codex_app_server"
@@ -539,7 +541,7 @@ def fail_closed(
         provider_id=provider_id,
         provider_version="1.0",
         observed_at=observed_at,
-        captured_at=observed_at,
+        captured_at=observed_at if captured_at is None else captured_at,
         freshness_ttl=freshness_ttl,
         evidence_ref=EvidenceRef(evidence_ref_override) if evidence_ref_override else evidence_ref,
         value=None,

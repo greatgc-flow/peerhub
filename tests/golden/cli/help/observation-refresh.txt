@@ -9,5 +9,5 @@ options:
                         wave.
   --system-dir SYS_DIR  Explicit portable provider installation directory
   --timeout-seconds TIMEOUT_SECONDS
-                        Probe timeout in seconds (default 15)
+                        Probe timeout in seconds (default 25 for Claude, 15 for other providers)
   --json                Machine-readable JSON output

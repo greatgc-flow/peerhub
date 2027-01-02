@@ -25,7 +25,7 @@ options:
                         Peers to refresh quota for during watch (default: cx cc ag)
   --no-probe            Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)
   --timeout-seconds TIMEOUT
-                        Probe timeout in seconds (default 15.0)
+                        Probe timeout in seconds (default 25 for Claude, 15 for other providers)
   --json                Machine-readable JSON output
   --allow-agy-token-use
                         Keep collecting after agy /usage or /credits consumed model tokens

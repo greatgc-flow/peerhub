@@ -49,7 +49,7 @@ def test_cli_ask_dispatches_despite_quota_refresh_value_error(tmp_path, monkeypa
     runtime = FakeRuntimeTarget()
     runtime.script_deliver(("started", "exec-1"), ("terminal", {"response": "answer"}))
     monkeypatch.setattr(module, "CliRuntimeTarget", lambda *a, **kw: runtime)
-    monkeypatch.setattr(diag_quota, "has_recent_quota", lambda *a: False)
+    monkeypatch.setattr(diag_quota, "has_recent_quota", lambda *a, **kw: False)
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
     calls = []
 

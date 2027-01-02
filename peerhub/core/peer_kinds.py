@@ -143,7 +143,7 @@ def _quota_auth_identity(kind: str, root: Path, *, default_home: Path | None, en
 
 def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
                         env: Mapping[str, str] | None = None, probe: bool = False,
-                        os_name: str = os.name) -> str | None:
+                        os_name: str = os.name, workspace: Path | None = None) -> str | None:
     """Resolve a quota scope from local auth state, with the existing root digest as fallback."""
     try:
         kind = ALIASES.get(peer)
@@ -151,7 +151,8 @@ def quota_account_scope(peer: str, *, config_root: str | Path | None = None,
         selected = quota_config_root(kind, active_env, probe=probe)
         if kind is None or selected is None:
             return None
-        path = _absolute_quota_path(Path(config_root or selected), env, os_name=os_name)
+        path = _absolute_quota_path(Path(config_root or selected), env if workspace is None else active_env,
+                                    os_name=os_name, workspace=workspace)
         if path is None:
             return None
         root = path.resolve()

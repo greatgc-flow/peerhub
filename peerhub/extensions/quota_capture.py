@@ -4,6 +4,7 @@ Provider parsing/transport is owned by quota_probes; no v0 runtime is loaded.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -11,24 +12,26 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from queue import Queue
+from tempfile import NamedTemporaryFile
 from threading import Thread
 from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Generator, Iterator, Mapping, Sequence, cast
 
 from peerhub.core.load_limits import ResourceSample, probe_timeout_factor
 from peerhub.core.models import utc_now_iso
-from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_account_scope, quota_config_root
+from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS, quota_account_scope
+from peerhub.core.quota_policy import CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS, QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS
 from peerhub.core.workspace import quota_refresh_lock_path
 from peerhub.extensions.observation import ObservationStore
 from peerhub.extensions.observation_model import (
     ABSENT_FACT_REASONS, QUOTA_PROBE_LOAD_DELAY, QUOTA_PROBE_LOAD_LABEL, EvidenceState, Observation,
     ResourcePool, changed_account_plan, epoch_to_iso, quota_probe_timed_out,
 )
-from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved
+from peerhub.extensions.quota_types import ResetCreditObserved, UsageObserved, normalize_probe_failure
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_probes import AccountObserved, ClaudeProbeLauncher, ProbeCancellation
@@ -36,6 +39,14 @@ if TYPE_CHECKING:
 VERSION_PROBE_TIMEOUT_SECONDS = 3.0
 QUOTA_LOCK_WAIT_SECONDS = 3.0
 QUOTA_LOCK_POLL_SECONDS = .05
+_CLAUDE_FAILURE_REASONS = frozenset({
+    "timeout", "quota_probe_timeout", QUOTA_PROBE_LOAD_DELAY, "claude_usage_timeout", "claude_usage_tree_exit_unconfirmed",
+    "claude_usage_spawn_failed", "claude_usage_settings_unsupported", "claude_usage_unparseable",
+    "timezone_database_missing", "unsupported_timezone",
+})
+_CLAUDE_ERROR_TYPES: dict[type[Exception], str] = {error: error.__name__ for error in (
+    OSError, PermissionError, FileNotFoundError, RuntimeError, ValueError, TimeoutError, subprocess.TimeoutExpired,
+)}
 
 
 def _try_file_lock(file: BinaryIO) -> bool:
@@ -52,9 +63,46 @@ def _try_file_lock(file: BinaryIO) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class QuotaRefreshGuard:
+    """Attempt records use the same lock as collection, independent of observation writes."""
+
+    attempts_path: Path
+
+    def read_attempts(self, now: float, max_age: float) -> dict[str, tuple[float, int]]:
+        try:
+            with self.attempts_path.open("rb") as file:
+                raw: object = json.loads(file.read(65_536))
+        except (FileNotFoundError, ValueError):
+            return {}
+        attempts: dict[str, tuple[float, int]] = {}
+        if isinstance(raw, dict):
+            for key, entry in cast(dict[str, object], raw).items():
+                if not isinstance(entry, list) or len(cast(list[object], entry)) != 2:
+                    continue
+                stamp, streak = cast(list[object], entry)
+                if (type(stamp) in (float, int) and now - max_age <= cast(float, stamp) <= now
+                        and type(streak) is int and 1 <= streak <= 16):
+                    attempts[key] = (cast(float, stamp), streak)
+        return attempts
+
+    def write_attempts(self, attempts: Mapping[str, tuple[float, int]]) -> None:
+        replacement = None
+        try:
+            with NamedTemporaryFile(mode="w", dir=self.attempts_path.parent, prefix="quota-attempts-",
+                                    encoding="utf-8", delete=False) as file:
+                replacement = Path(file.name)
+                json.dump(attempts, file)
+            replacement.replace(self.attempts_path)
+        finally:
+            if replacement is not None:
+                with suppress(FileNotFoundError):
+                    replacement.unlink()
+
+
 @contextmanager
 def quota_refresh_lock(db_path: str | Path, *, cancelled: Callable[[], bool] | None = None,
-                       wait: bool = True) -> Generator[bool, None, None]:
+                       wait: bool = True) -> Generator[QuotaRefreshGuard | bool, None, None]:
     """Hold a PID lock until the refresh finishes or its process exits."""
     import psutil
 
@@ -83,7 +131,7 @@ def quota_refresh_lock(db_path: str | Path, *, cancelled: Callable[[], bool] | N
         file.write(str(os.getpid()).encode("ascii"))
         file.flush()
         try:
-            yield True
+            yield QuotaRefreshGuard(lock.with_name(f"{Path(db_path).name}.quota-attempts.json"))
         finally:
             file.seek(0)
             file.truncate()  # Closing releases the OS lock. An interrupted owner leaves its PID for the next caller.
@@ -279,13 +327,12 @@ class _ProviderResult:
     readings: dict[int, _QuotaReadings]
     accounts: dict[str, AccountObserved]
     account_scope: str | None
+    completed_at: float
 
 
 def _probe_account_scope(kind: str, *, workspace: Path | None = None) -> str | None:
     """Resolve the quota account used by the actual probe."""
-    root = quota_config_root(kind, os.environ, probe=True)
-    config_root = (workspace / root if workspace is not None and root and not root.startswith("~") else root)
-    return quota_account_scope(kind, config_root=config_root, probe=True)
+    return quota_account_scope(kind, probe=True, workspace=workspace)
 
 
 def _complete_capture(readings: Sequence[UsageObserved | ResetCreditObserved]) -> bool:
@@ -307,15 +354,16 @@ def _complete_capture(readings: Sequence[UsageObserved | ResetCreditObserved]) -
 
 
 def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None = None,
-                  deadline_sec: float = 15, pollers: dict[str, Callable[..., Any]] | None = None,
+                  deadline_sec: float | None = None, pollers: dict[str, Callable[..., Any]] | None = None,
                   version_checker: Callable[[str], str | None] | None = None,
                   cx_pools: Sequence[str] | None = None, cc_pools: Sequence[str] | None = None,
                   ag_pools: Sequence[str] | None = None,
                   account_pollers: dict[str, Callable[[], Any]] | None = None,
                   retry_timeouts: bool = False, cancellation: ProbeCancellation | None = None,
                   resource_reader: Callable[[], ResourceSample] | None = None,
-                  incremental: bool = False) -> dict[str, Any]:
-    if not peers or not math.isfinite(deadline_sec) or deadline_sec <= 0:
+                  incremental: bool = False, caller: str = "direct",
+                  on_collected: Callable[[str, float], None] | None = None) -> dict[str, Any]:
+    if not peers or (deadline_sec is not None and (not math.isfinite(deadline_sec) or deadline_sec <= 0)):
         raise ValueError("provide peers and a positive probe timeout")
     if not Path(db_path).is_file():
         raise FileNotFoundError(f"database not found: {db_path}")
@@ -330,7 +378,10 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                              f"(or {aliases}), e.g. --peers {kinds_text}")
         kinds.append(kind)
     timeout_factor = probe_timeout_factor(resource_reader)
-    deadline_sec *= timeout_factor
+    deadlines = {kind: timeout_factor * (deadline_sec if deadline_sec is not None else
+                 CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS if kind == "cc" else QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS)
+                 for kind in kinds}
+    account_deadline = timeout_factor * (QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS if deadline_sec is None else deadline_sec)
     from peerhub.extensions.quota_probes import common
 
     probe_workspace = common.resolve_workspace_root(common.resolve_sys_dir(sys_dir))
@@ -355,7 +406,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                     launcher = make_launcher(sys_dir)
                     cleanup.callback(launcher.close)
                     launchers[kind] = launcher
-                    poll = partial(poll, launcher=launcher)
+                    poll = partial(poll, launcher=launcher, caller=caller)
                 pollers[kind] = poll
         if owns_cancellation:
             from peerhub.extensions.quota_probes import ProbeCancellation
@@ -364,13 +415,13 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             cleanup.callback(cancellation.close)
         probe_options: dict[str, Any] = {"cancellation": cancellation} if cancellation is not None else {}
         if account_pollers is None:
-            default_polls = {} if injected_pollers else default_account_pollers(sys_dir, deadline_sec, cancellation)
+            default_polls = {} if injected_pollers else default_account_pollers(sys_dir, account_deadline, cancellation)
             for kind, launcher in launchers.items():
                 if kind in default_polls:
                     default_polls[kind] = partial(default_polls[kind], launcher=launcher)
             account_pollers = default_polls
         initial_scopes = {kind: launcher.account_scope() for kind, launcher in launchers.items()}
-        accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, deadline_sec)
+        accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, account_deadline)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
@@ -383,7 +434,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             account_scope = initial_scopes[kind] if launcher is not None else current_scope()
             timeout = VERSION_PROBE_TIMEOUT_SECONDS * timeout_factor
             if cancellation is not None and not owns_cancellation:
-                timeout = min(deadline_sec, timeout)
+                timeout = min(deadlines[kind], timeout)
             try:
                 version_options = {"launcher": launchers[kind]} if kind in launchers else {}
                 version = (version_checker(kind) if version_checker is not None else
@@ -399,7 +450,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 _check_cancelled(cancellation)
                 try:
                     readings[i] = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
-                                              instance_id=peers[i], profile_id="default", deadline_sec=deadline_sec,
+                                              instance_id=peers[i], profile_id="default", deadline_sec=deadlines[kind],
                                               sys_dir=sys_dir, **probe_options, **pool_options)
                 except Exception as exc:
                     readings[i] = exc
@@ -408,8 +459,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             if account_scope != current_scope() or (launcher is not None and not launcher.login_path_matches()):
                 failure = RuntimeError("quota account changed during collection")
                 failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
-                return _ProviderResult(version, failed, {}, None)
-            return _ProviderResult(version, readings, account_readings, account_scope)
+                return _ProviderResult(version, failed, {}, None, time.time())
+            return _ProviderResult(version, readings, account_readings, account_scope, time.time())
 
         def commit(results: dict[str, _ProviderResult]) -> dict[str, Any]:
             readings = {i: reading for result in results.values() for i, reading in result.readings.items()}
@@ -417,7 +468,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 store, [(peers[i], kinds[i], readings[i]) for i in sorted(readings)],
                 {peer: account for result in results.values() for peer, account in result.accounts.items()},
                 {kind: result.version for kind, result in results.items()}, busy=timeout_factor > 1,
-                cancellation=cancellation, account_scopes={kind: result.account_scope for kind, result in results.items()})
+                cancellation=cancellation, account_scopes={kind: result.account_scope for kind, result in results.items()},
+                completed_at={kind: result.completed_at for kind, result in results.items()})
 
         def commit_provider(kind: str, result: _ProviderResult) -> dict[str, Any]:
             try:
@@ -453,6 +505,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
         committed: dict[str, dict[str, Any]] = {}
         try:
             for kind, result in completed(pollers):
+                if on_collected is not None:
+                    on_collected(kind, result.completed_at)
                 if incremental:
                     committed[kind] = commit_provider(kind, result)
                 else:
@@ -486,7 +540,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
 def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _QuotaReadings]],
                   accounts: dict[str, AccountObserved], probed_versions: dict[str, str | None], *,
                   busy: bool, cancellation: ProbeCancellation | None,
-                  account_scopes: Mapping[str, str | None] | None = None) -> dict[str, Any]:
+                  account_scopes: Mapping[str, str | None] | None = None,
+                  completed_at: Mapping[str, float] | None = None) -> dict[str, Any]:
     _check_cancelled(cancellation)
     kinds = probed_versions.keys()
 
@@ -510,6 +565,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         _check_cancelled(cancellation)
         capture_id = uuid.uuid4().hex
         scope = (account_scopes or {}).get(kind)
+        collected = (completed_at or {}).get(kind, time.time())
         complete = False
         try:
             if isinstance(readings, Exception):
@@ -532,8 +588,11 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     if isinstance(raw_pools, list):
                         ag_unknown_pools.extend(str(p) for p in cast(list[object], raw_pools))
         except Exception as exc:
-            details: dict[str, Any] = {"condition": "probe_failed", "error_type": type(exc).__name__,
+            details: dict[str, Any] = {"condition": "probe_failed",
                                        "quota_capture_id": capture_id, "account_scope": scope, "capture_complete": complete}
+            error_type = type(exc)
+            details["error_type"] = (_CLAUDE_ERROR_TYPES.get(error_type, "Exception") if kind == "cc"
+                                     else error_type.__name__)
             if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
                 if busy:
                     report_load_delay(peer, details)
@@ -541,7 +600,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                     details["reason"] = "quota_probe_timeout"
             pending_obs.append((
                 peer, None, f"quota_probe:{kind}", EvidenceState.ERROR, details,
-                utc_now_iso(), utc_now_iso(), "quota",
+                epoch_to_iso(collected), epoch_to_iso(collected), "quota",
             ))
             continue
         complete = _complete_capture(readings)
@@ -577,21 +636,32 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
                 if isinstance(pool_scope, str) and pool_scope and isinstance(reason, str):
                     pool_ref = f"quota:{kind}:{pool_scope}"
                     store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider=kind, kind="QUOTA"))
+                    if kind == "cc":
+                        reason = ("not reported by provider; plan=unknown" if state == EvidenceState.ABSENT
+                                  else "claude_usage_partial")
                     payload["reason"] = reason
             elif state in (EvidenceState.ERROR, EvidenceState.UNAVAILABLE):
                 payload["condition"] = "provider_probe_" + state.value.lower()
-                for key in ("reason", "consumed_tokens", "num_turns"):
-                    if key in extra:
-                        payload[key] = extra[key]
+                if kind == "cc":
+                    reason = extra.get("reason")
+                    if isinstance(reason, str) and reason in _CLAUDE_FAILURE_REASONS:
+                        payload["reason"] = reason
+                    if probe_failure := normalize_probe_failure(extra.get("probe_failure")):
+                        payload["probe_failure"] = probe_failure
+                else:
+                    for key in ("reason", "consumed_tokens", "num_turns"):
+                        if key in extra:
+                            payload[key] = extra[key]
                 if busy and quota_probe_timed_out(payload.get("reason")):
                     report_load_delay(peer, payload)
-                elif extra.get("warning"):
+                elif kind != "cc" and extra.get("warning"):
                     warnings.append(f"{peer}: {extra.get('reason', 'probe_warning')}: {extra['warning']}")
             source_at = extra.get("source_observed_at", evidence.observed_at)
             pending_obs.append((
                 peer, pool_ref, evidence.source_tag, state, payload,
                 epoch_to_iso(evidence.captured_at if source_at is None else source_at),
-                epoch_to_iso(evidence.captured_at), "quota",
+                epoch_to_iso(collected if state in (EvidenceState.ERROR, EvidenceState.UNAVAILABLE)
+                             else evidence.captured_at), "quota",
             ))
 
     # Only normalized account fields reach `pending_obs`.

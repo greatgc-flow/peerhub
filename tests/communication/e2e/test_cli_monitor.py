@@ -963,7 +963,8 @@ def test_guard_continue_with_flag(tmp_path, capsys):
         calls.append("refresh")
         return {
             "status": "PARTIAL",
-            "observations": [{"payload": {"evidence_ref": "agy_usage_consumed_tokens"}}],
+            "observations": [{"subject_ref": "ag", "kind": "quota", "state": "ERROR",
+                              "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}],
             "warnings": []
         }
     
