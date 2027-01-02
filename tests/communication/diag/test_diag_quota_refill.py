@@ -24,6 +24,24 @@ from tests.communication.observation.test_quota_refill import (
 pytestmark = [pytest.mark.unit, pytest.mark.diag]
 
 
+def test_slow_refill_uses_the_measurement_clock_in_plan_and_report(refill_store, monkeypatch, capsys):
+    from tools.quota_report import build_report, read_samples
+
+    real_snapshot = diag_quota.read_quota_snapshot
+    _patch(monkeypatch, [], profiles={f"{PEER}.standard": [POOL.rsplit(":", 1)[1]]})
+    monkeypatch.setattr(diag_quota, "read_quota_snapshot", real_snapshot)
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **kw: {})
+    monkeypatch.setattr(time, "time", lambda: T + 76)
+    refill = reading(T, 1.)
+    seed(refill_store, reading(T - 100, .03), (*refill[:-2], epoch_to_iso(T + 75), (T + 75) * 1_000_000))
+
+    samples = read_samples(refill_store.db_path)
+    (reported,) = build_report(samples, now=T + 76)["open_7d"]
+    (planned,) = json.loads(_cli(capsys, "diag", "--plan", "--json", db=str(refill_store.db_path)))["pools"]
+    assert reported.get("pace_since") == planned.get("pace_since") == BASELINE
+    assert reported["pace_pp"] == planned["health"]["effective_pace_pt"] == 0
+
+
 @pytest.fixture
 def readers(refill_store, monkeypatch, capsys, request):
     real_snapshot = diag_quota.read_quota_snapshot

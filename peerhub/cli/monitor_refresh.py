@@ -163,12 +163,14 @@ def _automatic_due(
 
 def _run_automatic_refresh(
     db: str | Path, due: Mapping[str, _QuotaAttempt], guard: QuotaRefreshGuard | bool,
-    attempts: dict[str, tuple[float, int]], **options: Any,
+    attempts: dict[str, tuple[float, int]], *, on_published: Callable[[dict[str, Any]], None] | None = None,
+    **options: Any,
 ) -> dict[str, Any]:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
 
     if not isinstance(guard, QuotaRefreshGuard):
-        return refresh_with_profile_pools(db, tuple(due), **options)
+        return refresh_with_profile_pools(db, tuple(due), **options,
+                                          **({"on_published": on_published} if on_published is not None else {}))
     started = time.time()
     for attempt in due.values():
         attempts[attempt.key] = started, attempt.streak
@@ -184,14 +186,21 @@ def _run_automatic_refresh(
         guard.write_attempts(attempts)
         completed.add(kind)
 
-    try:
-        result = refresh_with_profile_pools(db, tuple(due), on_collected=record_completion, **options)
+    def record_published(result: dict[str, Any]) -> None:
         for item in result.get("observations", ()):
             subject = item.get("subject_ref")
             if item.get("kind") == "quota" and isinstance(subject, str) and (kind := ALIASES.get(subject, subject)) in by_kind:
                 published.add(kind)
                 if item.get("state") not in {"ERROR", "UNAVAILABLE"}:
                     published_success.add(kind)
+        if on_published is not None:
+            on_published(result)
+
+    if options.get("incremental"):
+        options["on_published"] = record_published
+    try:
+        result = refresh_with_profile_pools(db, tuple(due), on_collected=record_completion, **options)
+        record_published(result)
         if result.get("status") == "OK":
             published_success.update(by_kind.keys() - published)
             published.update(by_kind)
@@ -213,7 +222,8 @@ def _read_attempts(guard: QuotaRefreshGuard | bool) -> dict[str, tuple[float, in
     return guard.read_attempts(time.time(), QUOTA_MAX_AGE_SECONDS) if isinstance(guard, QuotaRefreshGuard) else {}
 
 
-def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancellation | None = None) -> dict[str, Any] | None:
+def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancellation | None = None,
+                          on_published: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any] | None:
     """Preserve group freshness while giving failed providers their own retry deadline."""
     from peerhub.extensions import quota_capture
 
@@ -232,6 +242,7 @@ def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancel
                 return None
             return _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
                                           deadline_sec=args.timeout, retry_timeouts=True, caller="monitor_scripted",
+                                          incremental=True, on_published=on_published,
                                           **({"cancellation": cancellation} if cancellation is not None else {}))
     except (OSError, sqlite3.Error):
         return None
@@ -297,11 +308,23 @@ def agy_token_stop_message(command: str) -> str:
             "(pass --allow-agy-token-use to continue)")
 
 
-def read_quota_readings(db: str | Path) -> list[dict[str, Any]]:
+def read_quota_readings(db: str | Path, sys_dir: Path | None = None) -> list[dict[str, Any]]:
     from peerhub.extensions.diag import ReadonlyDiag
+    from peerhub.extensions.diag_quota import foreign_scope, probe_quota_scope
+    from peerhub.extensions.quota_probes.common import resolve_sys_dir, resolve_workspace_root
 
-    section = ReadonlyDiag(str(db)).render(["observations"]).sections.get("observations")
-    return [item for item in section.data.get("items", []) if item["kind"] == "quota"] if section else []
+    scopes: dict[str, str | None] = {}
+    workspace = resolve_workspace_root(resolve_sys_dir(sys_dir)).resolve()
+
+    def scope(peer: str) -> str | None:
+        kind = ALIASES.get(peer, peer)
+        if kind not in scopes:
+            scopes[kind] = probe_quota_scope(kind, workspace=workspace)
+        return scopes[kind]
+
+    section = ReadonlyDiag(str(db), quota_scope=scope).render(["observations"]).sections.get("observations")
+    return [item for item in section.data.get("items", [])
+            if item["kind"] == "quota" and not foreign_scope(item["payload"], scope(item["subject_ref"]))] if section else []
 
 
 def required_quota_pools(db: str | Path, peers: Sequence[str]) -> dict[str, set[str]]:
@@ -319,11 +342,11 @@ def required_quota_pools(db: str | Path, peers: Sequence[str]) -> dict[str, set[
 class RefreshSchedule:
     """Schedule on monotonic deadlines derived from the last committed readings."""
 
-    def __init__(self, required: Mapping[str, set[str]]) -> None:
+    def __init__(self, required: Mapping[str, set[str]], *, failed_at: Mapping[str, float] | None = None) -> None:
         self.required = dict(required)
         self._evidence_due: dict[str, float] = {}
         self._retry_at: dict[str, float] = {}
-        self._failed_at: dict[str, float] = {}
+        self._failed_at = dict(failed_at or {})
         self._outcomes: dict[str, tuple[str, str | None, float]] = {}
         self._partial_streak: dict[str, int] = {}
 
@@ -336,7 +359,12 @@ class RefreshSchedule:
                 by_peer.setdefault(item["subject_ref"], {})[pool] = item
         for peer, required in self.required.items():
             kind = ALIASES.get(peer, peer)
-            pools = by_peer.get(peer) or by_peer.get(kind) or by_peer.get(CLI_PEER_ALIASES.get(kind, kind), {})
+            pools: dict[str, Mapping[str, Any]] = {}
+            for alias in dict.fromkeys((peer, kind, CLI_PEER_ALIASES.get(kind, kind))):
+                for pool, item in by_peer.get(alias, {}).items():
+                    age = item.get("age_seconds")
+                    if age is not None and (pool not in pools or age < pools[pool]["age_seconds"]):
+                        pools[pool] = item
             usable: dict[str, float] = {}
             for pool, item in pools.items():
                 age, payload = item.get("age_seconds"), item["payload"]
@@ -350,6 +378,15 @@ class RefreshSchedule:
             max_age = _quota_refresh_age(kind)
             self._evidence_due[peer] = (now + max_age - max(usable[p] for p in needed)
                                         if needed and all(p in usable for p in needed) else now)
+            failed_at = self._failed_at.get(peer)
+            if (failed_at is not None and needed and all(
+                pool in usable and now - usable[pool] > failed_at and pools[pool]["payload"].get("capture_complete") is True
+                for pool in needed
+            )):
+                self._failed_at.pop(peer)
+                self._retry_at.pop(peer, None)
+                self._partial_streak.pop(peer, None)
+                self._outcomes[peer] = "measured", None, now - max(usable[p] for p in needed)
 
     def _due_at(self, peer: str) -> float:
         evidence_due = self._evidence_due.get(peer, float("-inf"))
@@ -367,6 +404,9 @@ class RefreshSchedule:
 
     def failed(self, peer: str) -> bool:
         return peer in self._failed_at
+
+    def failures(self, peers: Sequence[str]) -> dict[str, float]:
+        return {peer: self._failed_at[peer] for peer in peers if peer in self._failed_at}
 
     def failed_ago(self, now: float) -> float | None:
         return now - max(self._failed_at.values()) if self._failed_at else None
@@ -443,25 +483,27 @@ class RefreshSchedule:
 
 
 class RefreshJob:
-    """One daemon collects and commits quota; the UI observes its result after exit."""
+    """One daemon collects quota and reports confirmed token use as providers publish."""
 
     _lock = Lock()
     _active: ClassVar[RefreshJob | None] = None
 
     def __init__(self, args: argparse.Namespace, peers: tuple[str, ...], required: Mapping[str, set[str]], *,
-                 retry: tuple[str, ...], scripted: bool = False) -> None:
+                 retry: Mapping[str, float] | None = None, scripted: bool = False) -> None:
         from peerhub.extensions.quota_probes.common import ProbeCancellation
 
         self.peers = peers
         self.backed_off: tuple[str, ...] = ()
         self.result: dict[str, Any] | None = None
+        self.token_command: str | None = None
+        self._token_reported = Event()
         self._cancel = ProbeCancellation()
         target, options = (self._run_scripted, (args,)) if scripted else (self._run, (args, required, retry))
         self._worker = Thread(target=target, args=options, name="peerhub-quota-refresh", daemon=True)
 
     @classmethod
     def start(cls, args: argparse.Namespace, peers: tuple[str, ...], *,
-              required: Mapping[str, set[str]] | None = None, retry: tuple[str, ...] = (),
+              required: Mapping[str, set[str]] | None = None, retry: Mapping[str, float] | None = None,
               scripted: bool = False) -> RefreshJob | None:
         job = cls(args, peers, required if required is not None else required_quota_pools(args.db, peers),
                   retry=retry, scripted=scripted)
@@ -486,33 +528,46 @@ class RefreshJob:
     def _run_scripted(self, args: argparse.Namespace) -> None:
         try:
             with closing(self._cancel):
-                self.result = refresh_monitor_quota(args, cancellation=self._cancel)
+                self.result = refresh_monitor_quota(args, cancellation=self._cancel, on_published=self._published)
         except Exception as exc:
             if not self.cancelled():
                 self.result = {"status": "FAILED", "warnings": [type(exc).__name__], "_worker_exception": True}
         finally:
             self._release()
 
-    def _run(self, args: argparse.Namespace, required: Mapping[str, set[str]], retry: tuple[str, ...]) -> None:
+    def _published(self, result: dict[str, Any]) -> None:
+        if command := agy_token_command(result):
+            self.token_command = command
+            self._token_reported.set()
+
+    def wait_for_token(self, seconds: float) -> None:
+        """Wake a watch between frames as soon as a violation is published."""
+        self._token_reported.wait(seconds)
+
+    def _run(self, args: argparse.Namespace, required: Mapping[str, set[str]], retry: Mapping[str, float] | None) -> None:
         from peerhub.extensions import quota_capture
 
         try:
             with quota_capture.quota_refresh_lock(args.db, cancelled=self._cancel.cancelled) as acquired, closing(self._cancel):
                 if not acquired or self.cancelled():
                     return
-                check = RefreshSchedule({peer: required[peer] for peer in self.peers})
-                check.update(read_quota_readings(args.db), 0)
-                due_now = set(check.due(0)) | set(retry)
+                check = RefreshSchedule({peer: required[peer] for peer in self.peers}, failed_at=retry)
+                now = time.monotonic()
+                check.update(read_quota_readings(args.db, args.sys_dir), now)
+                due_now = set(check.due(now)) | check.failures(self.peers).keys()
+
+                def fresh(_: Mapping[str, str | None]) -> set[str]:
+                    return {ALIASES.get(peer, peer) for peer in self.peers if peer not in due_now}
+
                 attempts = _read_attempts(acquired)
                 due, self.backed_off = _automatic_due(
-                    args.db, self.peers, lambda _: {ALIASES.get(peer, peer) for peer in self.peers if peer not in due_now},
-                    attempts=attempts, sys_dir=args.sys_dir,
+                    args.db, self.peers, fresh, attempts=attempts, sys_dir=args.sys_dir,
                 )
                 self.peers = tuple(due)
                 if self.peers:
                     result = _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
                                                     deadline_sec=args.timeout, cancellation=self._cancel, incremental=True,
-                                                    caller="monitor_watch")
+                                                    caller="monitor_watch", on_published=self._published)
                     if not self.cancelled():
                         self.result = result
         except Exception as exc:

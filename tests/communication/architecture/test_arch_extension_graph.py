@@ -79,6 +79,7 @@ ALLOWED: dict[str, set[str]] = {
     "diag_read_model": {"adapters", "billing_port", "diag", "diag_quota", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "quota_projection": {"observation_model"},
     "quota_read_model": {"observation_model", "pool_health", "quota_windows"},
+    "quota_refill": {"observation_model"},
     "quota_restarts": {"observation_model"},
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},

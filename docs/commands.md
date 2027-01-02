@@ -414,7 +414,8 @@ readings of one window) is paced from that reading instead: PACE, even-left, the
 the rules that read them then use the line from the refill to the reset. `diag --plan` says so under the row
 (`paced from 03-20 01:20Z refill (100% left)`). The JSON field `pace_since` holds the same facts: in
 `diag --plan` pool rows, in the `window` of a `diag quota` item and in the monitor capacity measurements.
-It is absent when no refill is seen. The baseline is read from the stored readings each time; nothing new is
+It is absent when no refill is seen. The plan and utilization report use the refill reading's measurement timestamp,
+so its first post-refill PACE is zero even when collection finishes later. The baseline is read from the stored readings each time; nothing new is
 stored. A rise of 3 points or less, and use between the last reading before a refill and the first one after
 it, are not seen.
 

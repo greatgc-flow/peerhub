@@ -67,6 +67,7 @@ def test_scripted_monitor_cycle_defaults_and_explicit_zero(tmp_path, monkeypatch
     monkeypatch.setattr("peerhub._console.enable_vt", lambda: False)
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota", refresh)
     monkeypatch.setattr("peerhub.cli.monitor.sleep", sleep)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.RefreshJob.wait_for_token", lambda self, seconds: sleep(seconds))
     monkeypatch.setattr("peerhub.cli.monitor.monotonic", lambda: now[0])
     argv = ["--db", str(db), "monitor", "--view", "plain", *options]
     if cycles is not None:

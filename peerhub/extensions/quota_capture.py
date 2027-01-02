@@ -355,7 +355,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                   retry_timeouts: bool = False, cancellation: ProbeCancellation | None = None,
                   resource_reader: Callable[[], ResourceSample] | None = None,
                   incremental: bool = False, caller: str = "direct",
-                  on_collected: Callable[[str, float], None] | None = None) -> dict[str, Any]:
+                  on_collected: Callable[[str, float], None] | None = None,
+                  on_published: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     if not peers or (deadline_sec is not None and (not math.isfinite(deadline_sec) or deadline_sec <= 0)):
         raise ValueError("provide peers and a positive probe timeout")
     if not Path(db_path).is_file():
@@ -436,7 +437,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 version = None
             configured = {"cx": cx_pools, "cc": cc_pools, "ag": ag_pools}[kind]
             pool_options: dict[str, Any] = {"configured_pools": configured} if configured is not None else {}
-            if owns_cancellation and SPECS[kind].quota_exit_grace:
+            if not injected_pollers and SPECS[kind].quota_exit_grace:
                 pool_options["allow_exit_grace"] = True
             _check_cancelled(cancellation)
             readings: _QuotaReadings
@@ -458,7 +459,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 store, [(peer, kind, results[kind].readings) for peer, kind in zip(peers, kinds) if kind in results],
                 {peer: account for result in results.values() for peer, account in result.accounts.items()},
                 {kind: result.version for kind, result in results.items()}, busy=timeout_factor > 1,
-                cancellation=cancellation, account_scopes={kind: result.account_scope for kind, result in results.items()},
+                cancellation=None if incremental else cancellation,
+                account_scopes={kind: result.account_scope for kind, result in results.items()},
                 completed_at={kind: result.completed_at for kind, result in results.items()})
 
         def commit_provider(kind: str, result: _ProviderResult) -> dict[str, Any]:
@@ -488,6 +490,8 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             for _ in positions:
                 kind, result = done.get()
                 if isinstance(result, BaseException):
+                    if incremental and isinstance(result, OSError) and cancellation is not None and cancellation.cancelled():
+                        continue
                     raise result
                 yield kind, result
 
@@ -498,7 +502,10 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                 if on_collected is not None:
                     on_collected(kind, result.completed_at)
                 if incremental:
+                    # A completed provider passed the cancellation check in collect().
                     committed[kind] = commit_provider(kind, result)
+                    if on_published is not None:
+                        on_published(committed[kind])
                 else:
                     results[kind] = result
         except BaseException as exc:

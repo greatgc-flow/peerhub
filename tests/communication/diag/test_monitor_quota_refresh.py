@@ -700,7 +700,7 @@ def _job_args():
 def test_monitor_job_does_not_stack_a_probe_on_a_recent_failure(monkeypatch, failed, launches):
     """#1245: another process's failed probe in the store holds this process back instead of probing again."""
     _probe_store(monkeypatch, [(20, "c1", ["ERROR"])] if failed else [])
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True))
     calls = []
     monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools",
@@ -891,11 +891,15 @@ from peerhub.core.store import CoreStore
 
 db = Path(sys.argv[1])
 CoreStore(db)
+started = Event()
 def collect(*args, **kwargs):
     print('collector started', flush=True)
+    started.set()
     Event().wait(20)
 monitor_refresh.refresh_with_profile_pools = collect
 monitor_refresh.refresh_dispatch_quota(db, 'cc')
+if not started.wait(5):
+    raise RuntimeError('collector did not start')
 raise SystemExit(app.main(['--version']))
 """
     result = subprocess.run([sys.executable, "-c", script, str(db)], capture_output=True, text=True, timeout=8)

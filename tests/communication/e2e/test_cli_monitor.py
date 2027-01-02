@@ -699,6 +699,7 @@ def test_grouped_tty_shows_refreshing_while_provider_call_is_pending(tmp_path, m
 
     monkeypatch.setattr("peerhub.cli.monitor.monotonic", lambda: now)
     monkeypatch.setattr("peerhub.cli.monitor.sleep", sleep)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.RefreshJob.wait_for_token", lambda self, seconds: sleep(seconds))
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota", refresh)
     try:
         assert _run(_db(tmp_path), "--group", "store", "--cycles", "2", "--interval-seconds", "0.5") in (0, 4)
@@ -820,6 +821,8 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota", refresh)
     monkeypatch.setattr(monitor, "monotonic", lambda: now[0])
     monkeypatch.setattr(monitor, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.RefreshJob.wait_for_token",
+                        lambda self, seconds: now.__setitem__(0, now[0] + seconds))
 
     assert main(["--db", str(_db(tmp_path)), "monitor", "--cycles", "2", "--interval-seconds", "2",
                  "--group", "store"]) in (0, 4)
@@ -1119,7 +1122,7 @@ def test_monitor_hides_unavailable_pools_in_human_frames_and_keeps_json_evidence
         monkeypatch.setattr("sys.stdout.isatty", lambda: True)
         monkeypatch.setattr(_console, "enable_vt", lambda: False)
         monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (150, 40)))
-        monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+        monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
         monkeypatch.setattr(monitor, "sleep", interrupt)
 
     args = ["--db", __file__, "monitor", "--group", "capacity", *mode]
@@ -1354,6 +1357,7 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
                         lambda *a, **kw: {"status": "OK", "observations": [], "warnings": []})
     monkeypatch.setattr(monitor, "monotonic", lambda: clock[0])
     monkeypatch.setattr(monitor, "sleep", sleep)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.RefreshJob.wait_for_token", lambda self, seconds: sleep(seconds))
     monkeypatch.setattr("peerhub.cli.monitor_refresh._recent_quota_peers", lambda *a: set())
     monkeypatch.setattr(monitor, "_render_human_frame", spy)
     assert main(["--db", str(h.db_path), "monitor", "--group", "capacity", "--view", "plain", "--cycles", "2",

@@ -284,13 +284,13 @@ def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage"
     consumed = (isinstance(tokens, (int, float)) and not isinstance(tokens, bool) and not tokens <= 0) or                (isinstance(turns, (int, float)) and not isinstance(turns, bool) and not turns <= 0)
     if consumed:
         extra["reason"] = "agy_usage_consumed_tokens"
-        extra["warning"] = (f"agy /usage consumed tokens (total_tokens={tokens!r}, num_turns={turns!r}): a model turn was dispatched, "
+        extra["warning"] = (f"agy /{command_name} consumed tokens (total_tokens={tokens!r}, num_turns={turns!r}): a model turn was dispatched, "
                             "the response is NOT used as quota")
         return "agy_usage_consumed_tokens", extra
     for name, v in (("total_tokens", tokens), ("num_turns", turns)):
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
             extra["reason"] = "agy_usage_unverifiable_tokens"
-            extra["warning"] = f"agy /usage reported a non-numeric {name}; token consumption cannot be ruled out"
+            extra["warning"] = f"agy /{command_name} reported a non-numeric {name}; token consumption cannot be ruled out"
             return "agy_usage_unverifiable_tokens", extra
     if not isinstance(command_raw, dict) or cast(dict[str, Any], command_raw).get("name") != command_name:
         extra["reason"] = "agy_usage_not_a_command"

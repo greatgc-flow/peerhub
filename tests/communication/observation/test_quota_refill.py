@@ -59,7 +59,7 @@ def test_refill_is_invariant_under_all_insert_orders(refill_store):
         for index, order in enumerate(permutations(rows[:7])):
             conn.executemany(INSERT, order + rows[7:] if index % 2 else rows[7:] + order)
             (result,) = conn.execute(query, (rows[3][0],)).fetchone()
-            assert result is not None and json.loads(result) == [T * 1_000_000, 1.0]
+            assert result is not None and json.loads(result) == [epoch_to_iso(T), 1.0]
             conn.execute("ROLLBACK TO permutation")
 
 

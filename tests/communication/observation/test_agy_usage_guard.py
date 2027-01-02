@@ -1,5 +1,6 @@
 """agy `/usage` token-consumption guard: a fake agy executable (python script) stands in for the real binary; no model is ever called."""
 import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -71,6 +72,67 @@ def test_tokens_consumed_is_error_and_prose_never_parsed(fake):
     assert r.evidence.state == EvidenceState.ERROR and r.evidence.value is None
     assert r.evidence.evidence_ref == "agy_usage_consumed_tokens"
     assert r.extra["consumed_tokens"] == 94000 and r.extra["num_turns"] == 1 and "94000" in r.extra["warning"]
+
+
+@pytest.mark.parametrize("command", ["usage", "credits"])
+@pytest.mark.parametrize("tokens", [1, "unverified"])
+def test_token_warning_names_the_command(fake, command, tokens):
+    from peerhub.extensions.quota_probes.agy import poll_agy_account
+
+    fake.emit({**GOOD, "command": {"name": command}, "usage": {"total_tokens": tokens}})
+    if command == "usage":
+        (reading,) = poll(fake)
+        warning = reading.extra["warning"]
+    else:
+        account = poll_agy_account(sys_dir=fake.sys_dir)
+        assert account is not None
+        warning = account.warning
+    assert warning and f"agy /{command} " in warning
+
+
+@pytest.mark.parametrize("scripted", [False, True], ids=["dispatch", "scripted"])
+def test_automatic_usage_keeps_exit_grace(fake, monkeypatch, scripted):
+    from types import SimpleNamespace
+
+    from peerhub.cli import monitor_refresh
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions import quota_capture
+    from peerhub.extensions.quota_probes import common
+
+    db = fake.root / "quota.db"
+    CoreStore(db)
+    monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1)
+    monkeypatch.setattr(quota_capture, "_probe_cli_version", lambda *a, **kw: None)
+    monkeypatch.setattr(quota_capture, "default_account_pollers", lambda *a: {})
+    monkeypatch.setattr(common, "resolve_sys_dir", lambda _: fake.sys_dir)
+    launches = []
+
+    def run(command, *, timeout, **options):
+        launches.append(command)
+        budget = int(command[-1].removesuffix("s"))
+        if timeout < budget + .2:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return subprocess.CompletedProcess(command, 1, stdout=json.dumps(CONSUMED))
+
+    monkeypatch.setattr(common, "run_text_probe", run)
+    if scripted:
+        args = SimpleNamespace(db=db, peers=["ag"], sys_dir=fake.sys_dir, timeout=15)
+        job = monitor_refresh.RefreshJob(args, ("ag",), {"ag": set()}, scripted=True)
+        job._run_scripted(args)
+    else:
+        start = monitor_refresh.Thread.start
+
+        def start_and_finish(worker):
+            start(worker)
+            worker.join(5)
+            assert not worker.is_alive()
+
+        monkeypatch.setattr(monitor_refresh.Thread, "start", start_and_finish)
+        monitor_refresh.refresh_dispatch_quota(db, "ag")
+    assert len(launches) == 1
+    assert launches[0][-5:-1] == ["/usage", "--output-format", "json", "--print-timeout"]
+    (reading,) = monitor_refresh.read_quota_readings(db)
+    assert reading["payload"]["evidence_ref"] == "agy_usage_consumed_tokens"
 
 
 @pytest.mark.parametrize("tokens", [1, 94000, 0.5])

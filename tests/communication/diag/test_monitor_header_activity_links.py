@@ -383,7 +383,7 @@ def test_live_activity_reads_do_not_advance_quota_reads_or_probes(monkeypatch: p
         probes.append(now)
         return SimpleNamespace(done=lambda: False, stop=lambda: None, peers=("cc",))
 
-    def read_quota(db: str) -> list[dict[str, Any]]:
+    def read_quota(db: str, sys_dir: Path | None) -> list[dict[str, Any]]:
         quota_reads.append(now)
         return [{"kind": "quota", "subject_ref": "cc", "resource_pool_ref": pool_ref,
                  "stored_state": "MEASURED", "payload": {"remaining_fraction": 0.5},
@@ -470,7 +470,7 @@ def test_live_activity_refresh_updates_alerts_sources_and_recovers(monkeypatch: 
         snapshots[now] = deepcopy(payload)
         return original_render(payload, **kwargs)
 
-    def read_quota(db: str) -> list[dict[str, Any]]:
+    def read_quota(db: str, sys_dir: Path | None) -> list[dict[str, Any]]:
         quota_reads.append(now)
         return []
 
