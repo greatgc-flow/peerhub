@@ -8,6 +8,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -262,3 +263,24 @@ def test_nvml_loader_uses_fixed_system_paths(platform, monkeypatch):
                 "/usr/lib64", "/usr/lib", "/lib64", "/lib", "/usr/lib/wsl/lib",
             )
         ]
+
+
+def test_system_directory_query_preserves_gpu_lookup(monkeypatch, tmp_path):
+    from peerhub.core import windows_system
+
+    system = tmp_path / "system directory"
+
+    def get_directory(buffer, size):
+        assert size == len(buffer)
+        buffer.value = str(system)
+        return len(buffer.value)
+
+    kernel = Mock(return_value=SimpleNamespace(GetSystemDirectoryW=Mock(side_effect=get_directory)))
+    monkeypatch.setattr(monitor_system.ctypes, "WinDLL", kernel, raising=False)
+    monkeypatch.setattr(monitor_system, "sys", SimpleNamespace(platform="win32"))
+    nvml = Mock()
+    monkeypatch.setattr(monitor_system.ctypes, "CDLL", nvml)
+    assert monitor_system._windows_system_directory is windows_system.windows_system_directory
+    assert monitor_system._load_nvml() is nvml.return_value
+    kernel.assert_called_once_with("kernel32", winmode=0x800)
+    nvml.assert_called_once_with(str(system / "nvml.dll"), winmode=0x900)

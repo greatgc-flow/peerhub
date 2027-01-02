@@ -636,6 +636,124 @@ def test_job_cancellation_discards_results_in_flight(monkeypatch):
     assert job.result is None
 
 
+@pytest.mark.parametrize("phase", ["auth-construction", "auth-lookup", "usage-companion-exit"])
+def test_interrupted_claude_probe_preserves_incremental_monitor_evidence(tmp_path, monkeypatch, phase):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Condition
+    from unittest.mock import Mock
+
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.observation_model import Observation, ResourcePool, epoch_to_iso
+    from peerhub.extensions.quota_probes import claude
+
+    db = tmp_path / "quota.db"
+    CoreStore(db)
+    store = quota_capture.ObservationStore(db)
+    pool_ref = "quota:cc:C-7D"
+    store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider="cc", kind="QUOTA"))
+    old = epoch_to_iso(NOW - 3600)
+    prior_account = Observation(observation_id="prior-account", subject_ref="cc", kind="account",
+                                source="claude_auth_status", state=EvidenceState.MEASURED,
+                                observed_at=old, captured_at=old, payload={"plan": "pro"})
+    prior_usage = Observation(observation_id="prior-usage", subject_ref="cc", kind="quota",
+                              resource_pool_ref=pool_ref, source="claude_cli_usage", state=EvidenceState.MEASURED,
+                              observed_at=old, captured_at=old, payload={"remaining_fraction": .5})
+    for observation in (prior_account, prior_usage):
+        store.persist(observation)
+    persist = Mock(wraps=quota_capture.ObservationStore.persist)
+    monkeypatch.setattr(quota_capture.ObservationStore, "persist", lambda self, row: persist(self, row))
+
+    launcher = claude.ClaudeProbeLauncher(None)
+    owner = common.ProbeCancellation()
+    now = 0.0
+    launches, lookups, waits = [], [], []
+    account_stopped, companion_finishing, release = Event(), Event(), Event()
+    usage_case = phase == "usage-companion-exit"
+
+    def stop():
+        nonlocal now
+        now = 10.0
+        owner.stop()
+        account_stopped.set()
+
+    def construct(_sys_dir):
+        if phase == "auth-construction":
+            stop()
+        return launcher
+
+    def lookup(*_):
+        lookups.append(phase)
+        if phase == "auth-lookup":
+            stop()
+        return ["fake-claude"]
+
+    class CompanionGate(Condition):
+        def wait(self, timeout=None):
+            assert companion_finishing.is_set()
+            waits.append(timeout)
+            stop()
+            return True
+
+    def spawn(_cancellation, command, **_options):
+        launches.append(command)
+        return SimpleNamespace(communicate=lambda **_: ("1.0.0", ""), returncode=0)
+
+    def finish(_process, _cancellation):
+        companion_finishing.set()
+        assert release.wait(5)
+        return True
+
+    def version(_kind):
+        if not usage_case:
+            assert account_stopped.wait(5)
+        return None
+
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(claude, "ClaudeProbeLauncher", construct)
+    monkeypatch.setattr(launcher, "_lock", CompanionGate())
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
+    monkeypatch.setattr(common, "launch_command", lookup)
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", finish)
+    monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1.0)
+    refresh = monitor_refresh.refresh_with_profile_pools
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: refresh(
+        *a, **kw, pollers={"cc": lambda **options: claude.poll_claude_usage(launcher=launcher, **options)},
+        account_pollers={} if usage_case else {"cc": lambda: claude.poll_claude_account(
+            cancellation=owner, deadline_sec=10)}, version_checker=version))
+    guard = quota_capture.QuotaRefreshGuard(tmp_path / "attempts.json")
+    writes = []
+    write_attempts = quota_capture.QuotaRefreshGuard.write_attempts
+
+    def record_attempt(self, attempts):
+        writes.append(dict(attempts))
+        write_attempts(self, attempts)
+
+    monkeypatch.setattr(quota_capture.QuotaRefreshGuard, "write_attempts", record_attempt)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        companion = executor.submit(launcher.run_version, 10, None) if usage_case else None
+        try:
+            if companion is not None:
+                assert companion_finishing.wait(5)
+            with pytest.raises(common.ProbeInterrupted):
+                monitor_refresh._run_automatic_refresh(
+                    db, {"cc": monitor_refresh._QuotaAttempt("cc", 1)}, guard, {},
+                    incremental=True, cancellation=owner, deadline_sec=10)
+        finally:
+            release.set()
+        if companion is not None:
+            assert companion.result(timeout=5).returncode == 0
+
+    assert launches == ([["fake-claude", "--setting-sources=", "--version"]] if usage_case else [])
+    assert lookups == ([] if phase == "auth-construction" else [phase])
+    assert waits == ([0.1] if usage_case else [])
+    persist.assert_not_called()
+    assert store.latest("cc", "account").observation == prior_account
+    assert store.latest("cc", "quota", resource_pool_ref=pool_ref).observation == prior_usage
+    assert len(writes) == 2 and writes[-1] == {}
+    assert json.loads(guard.attempts_path.read_text(encoding="utf-8")) == {}
+
+
 @pytest.mark.parametrize("expand", [False, True])
 def test_watch_defers_a_lock_timeout_without_reporting_failure(monkeypatch, expand):
 

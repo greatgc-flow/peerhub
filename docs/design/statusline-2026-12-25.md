@@ -214,6 +214,14 @@ current window keeps its last-known low warning and reserve bar until reset, rep
 that misses its collection deadline prints the fitted `peerhub: busy` cue. Runtime account selection governs
 the stored quota view. Passive recording and replay remain deferred pending a trusted session-to-account binding.
 
+## 2027-01-02 update
+
+The account check shares one deadline across launcher construction, command discovery and both
+possible auth attempts. Process-tree termination has a separate bounded grace period.
+Unconfirmed native exit prevents a successful reading from that probe, retains its scratch directory
+and blocks further launches from the same launcher.
+Cancellation during launch setup leaves the prior account or quota reading in place.
+
 ## Review
 
 Design: 78 and 86 (one major each round left to fix), then 92 with no major (reviewer: another model than the

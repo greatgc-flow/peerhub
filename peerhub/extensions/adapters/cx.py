@@ -17,6 +17,7 @@ from uuid import uuid4
 from peerhub.core.helper_python import isolated_base_interpreter
 from peerhub.core.load_limits import probe_timeout_factor
 from peerhub.core.temp_names import PROOF, windows_known_folder
+from peerhub.core.windows_system import windows_system_directory as _windows_system_directory
 from peerhub.extensions.adapters.ask_scratch import AskScratch, allocate_ask_scratch, temp_parent_without_probe
 from peerhub.extensions.adapters.common import ProviderSpec, catalog_slug, json_lines
 from peerhub.extensions.adapters.cx_rules import (
@@ -158,6 +159,10 @@ def _contained(base: list[str], args: list[str], workspace: str, env: dict[str, 
         raise
 
 
+class _SystemCmdUnavailable(OSError):
+    pass
+
+
 def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
                  probe: Callable[..., ProcessResult] | None = None, cause: list[str] | None = None,
                  exclusive: bool = False) -> str | None:
@@ -166,9 +171,16 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited.
     The timeout scales with machine load (#1247). The probe only reads, so one timeout is retried once with the load
     read again; any other failure stays final (fail closed). `cause` receives why no answer was complete."""
+    try:
+        shell = _windows_system_directory() / "cmd.exe"
+        available = shell.is_file()
+    except OSError as exc:
+        raise _SystemCmdUnavailable from exc
+    if not available:
+        raise _SystemCmdUnavailable
     mode = "workspace-write" if writable else "read-only"
     settings = _EXCLUSIVE_CONFIG if exclusive else ("-c", "sandbox_mode=" + _toml_literal(mode))
-    args = [*settings, "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+    args = [*settings, "sandbox", "--", str(shell), "/u", "/d", "/c", "cd"]
     factor = 1.0
     reason: str | None = None
     result: ProcessResult | None = None
@@ -442,6 +454,10 @@ class CxSpec(ProviderSpec):
         try:
             observed = _sandbox_cwd(base, workspace, env, writable, probe, cause, exclusive)
             same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
+        except _SystemCmdUnavailable:
+            note("workspace_preflight", status="unverified", cause="system_cmd_unavailable")
+            raise PrespawnError("cx was not launched because the Windows system command interpreter is unavailable.",
+                                reason=WORKSPACE_UNVERIFIED) from None
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
             cause.append(f"probe_error_{type(e).__name__}")
             observed = None
