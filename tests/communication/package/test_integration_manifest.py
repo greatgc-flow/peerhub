@@ -29,7 +29,7 @@ from tools import ci_check_tracked_text, command_inventory
 _INVENTORY_SHA256 = "ca53086d75c10bad0eae115599dafba203e12a31a804f45d2325d60cf5ca99c2"
 _HELP_SHA256 = {
     "peerhub": "d01b18bd96e3efce1af23781eb42cd4482403e5f85b4e3ce4f20576fb2052f91",
-    "monitor": "7170b573fa3db400f9b52c3d6076fa75b85b4ad1e3377c7b1beb5e246fa98991",
+    "monitor": "4e40c455ed60ebe73f626291b53ac5a96511cbc34eaf261cd05b8a5f266f000c",
     "monitor-orphan-override": "f55650392bc066688ff5f657275987270b8c5aba5e9b0742ba22823233dab313",
     "probe": "7c5eccb7aa39631c65e2213344d6941b230873f7b8d31f6359f995d549647dc1",
     "review": "eb2e3e2a8654ee3441a3609a18ee8219a95de199f4b36c0013daddb44c630913",

@@ -70,18 +70,19 @@ def register_monitor_parser(subparsers: Any) -> None:
                         "0 = until interrupted everywhere). A single cycle reads committed evidence. "
                         "Use peerhub observation refresh for explicit collection.")
     p.add_argument("--peers", nargs="+", default=list(QUOTA_CAPABLE_PEERS),
-                   help=f"Peers to refresh quota for during watch (default: {' '.join(QUOTA_CAPABLE_PEERS)})")
+                   help=f"Peers to refresh during multi-cycle terminal watch (default: {' '.join(QUOTA_CAPABLE_PEERS)})")
     p.add_argument("--no-probe", action="store_true",
                        help="Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)")
-    p.add_argument("--timeout-seconds", dest="timeout", type=float, help=QUOTA_PROBE_TIMEOUT_HELP)
+    p.add_argument("--timeout-seconds", dest="timeout", type=float,
+                   help=f"{QUOTA_PROBE_TIMEOUT_HELP}. Applies to automatic refresh during multi-cycle terminal watch.")
     p.add_argument("--json", action="store_true", help="Emit schema 2.0 JSON for a snapshot or NDJSON for watch")
     p.add_argument("--allow-agy-token-use", action="store_true",
-                   help="Keep collecting after agy /usage or /credits consumed model tokens")
+                   help="During multi-cycle terminal watch, keep collecting after agy /usage or /credits consumes model tokens")
     p.add_argument("--view", choices=["auto", "rich", "plain"],
                    default=os.environ.get("PEERHUB_MONITOR_VIEW") or "auto",
                    help="Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII override for ambiguous-width box, arrow and block glyphs in Korean/East-Asian locales). Set PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at most 1 Hz; non-TTY appends completed frames; TTY without VT appends without escapes")
     p.add_argument("--system-dir", dest="sys_dir", type=Path,
-                   help="Explicit portable provider installation directory")
+                   help="Portable provider installation directory for version checks and automatic refresh")
     p.add_argument("--group", action="append", choices=tuple(GROUP_DESCRIPTIONS), default=None, metavar=_GROUP_METAVAR,
                    help="Select groups for a snapshot or watch (repeatable, see group meanings below). "
                         "Use --expand for detailed sections. JSON also has a top-level `alerts` list (id, ask) "

@@ -42,12 +42,13 @@ CONTEXTUAL_DEFAULTS = {
     ("diag quota", "--observation-db"): None,  # inherit --db
     ("diag quota", "--max-age-seconds"): None,  # no age filter
     ("monitor", "--cycles"): None,  # cycle count depends on whether stdout is a TTY
+    ("monitor", "--timeout-seconds"): None,  # provider-specific probe deadline
+    ("observation refresh", "--timeout-seconds"): None,  # same provider-specific deadline
     **{(f"profile {action}", flag): None for action in ("list", "show", "stats", "check") for flag in ("--workspace", "-w")},
 }
 REQUIRED_DEFAULTS = {
     ("monitor", "--peers"),
     ("monitor", "--interval-seconds"),
-    ("monitor", "--timeout-seconds"),
 }
 
 
@@ -135,7 +136,11 @@ def test_named_defaults_match_argparse(commands):
     ("ask", "--silence-timeout-seconds", ("seconds",)),
     ("ask", "--receipt-only", ("response_record_id", "evidence_ref", "peerhub result ID --full")),
     ("monitor", "--interval-seconds", ("seconds",)),
-    ("monitor", "--timeout-seconds", ("seconds",)),
+    ("monitor", "--peers", ("multi-cycle terminal watch",)),
+    ("monitor", "--timeout-seconds", ("seconds", "120 for Claude", "15 for other providers", "multi-cycle terminal watch")),
+    ("monitor", "--allow-agy-token-use", ("multi-cycle terminal watch",)),
+    ("monitor", "--system-dir", ("version checks", "automatic refresh")),
+    ("observation refresh", "--timeout-seconds", ("seconds", "120 for Claude", "15 for other providers")),
     ("record append", "--kind", (AppendRequest.model_json_schema()["properties"]["kind"]["pattern"],)),
     ("record append", "--body", ("JSON", "stored as text")),
     ("record append", "--created-at", ("current UTC time",)),

@@ -20,8 +20,11 @@ Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh
 Single-cycle watches (including `--cycles 1` on a terminal), redirected watches and snapshots read committed quota
 evidence. Run `peerhub observation refresh` to collect fresh readings explicitly.
 When the oldest quota reading is more than 60 minutes old, the monitor shows a refresh notice below the header.
-Multi-cycle terminal watches also refresh in the background. A frame shows `REFRESHING` while the worker is active,
-and a later frame shows the outcome when available.
+Multi-cycle terminal watches also refresh in the background. With automatic refresh enabled, `--peers` selects
+providers, `--timeout-seconds` sets their probe deadline, and `--allow-agy-token-use` controls whether collection
+continues after agy reports token use. `--system-dir` supplies the portable provider installation directory for
+version checks and automatic refresh. A frame shows `REFRESHING` while the worker is active, and a later frame shows
+the outcome when available.
 
 On Windows, background quota refresh puts each probe in a Job Object before it can start children.
 Synchronous `peerhub observation refresh` also uses Job Objects for Claude and Codex account and quota probes (#453).
@@ -36,6 +39,9 @@ evidence. Automatic collection rechecks quota under the lock before probing.
 
 The decision board can show a cache cue for a live idle Claude lead with at least 100k measured context and configured
 model rates. When multiple leads qualify, the cue uses the largest context. A newer compaction suppresses the cue until a new sample arrives.
+For a long Claude session, use the plan or monitor cache cue when it appears; compact at a task boundary before a long pause,
+then hand off and start fresh after expiry. Keep model and effort stable, batch tool calls, and resume follow-up on the same files;
+start fresh for new tasks or independent reviews.
 
 Codex and Claude quota readings follow the authenticated account across config roots when both roots expose the same account ID. PeerHub stores a fingerprint and falls back to hashing the config root when account identity is unavailable. After switching to an account fingerprint, refresh quota to populate the current scope. The older root-scoped readings remain in diagnostic history.
 

@@ -588,7 +588,7 @@ def assert_vt_view_effect(e, db):
 def refresh_effect(e, option):
     db = e.fresh()
     captured = []
-    agy_probes = []
+
     def probe(**kw):
         captured.append(kw)
         ev = SimpleNamespace(state=EvidenceState.ABSENT, value=None, evidence_ref="test", source_tag="fake",
@@ -602,20 +602,29 @@ def refresh_effect(e, option):
     elif option == "--timeout-seconds":
         argv += [option, "2"]
     with patch("peerhub.extensions.quota_probes.poll_claude_usage", probe), \
-         patch("peerhub.extensions.quota_probes.poll_codex_usage", probe):
+         patch("peerhub.extensions.quota_probes.poll_codex_usage", probe), \
+         patch("peerhub.extensions.quota_capture.default_account_pollers", return_value={}), \
+         patch("peerhub.extensions.quota_capture._probe_cli_version", return_value=None), \
+         patch("peerhub.extensions.quota_capture.probe_timeout_factor", return_value=1):
         result = e.j(db, *argv)
+        if option == "--json":
+            code, out, _ = e.run(db, *argv)
+            assert code == 0 and out.startswith(f"status: {result['status']}\n")
     assert result["observations"][0]["state"] == "ABSENT"
     if option == "--peers":
         assert captured[0]["instance_id"] == "cx" and result["observations"][0]["subject_ref"] == "cx"
+        assert captured[0]["deadline_sec"] == 15
     elif option == "--system-dir":
         assert captured[0]["sys_dir"] == e.tmp
     elif option == "--timeout-seconds":
         assert captured[0]["deadline_sec"] == 2
     else:
-        assert captured[0]["deadline_sec"] == 15
+        assert [call["deadline_sec"] for call in captured] == [120, 120]
 
 
 def monitor_effect(e, option):
+    from peerhub.cli.monitor_refresh import RefreshJob
+
     db = e.fresh()
     if option == "--view":
         seed_view_pool(db)
@@ -624,22 +633,8 @@ def monitor_effect(e, option):
         seed(db, pools=[("G-7D", "QUOTA"), ("G-5H", "QUOTA")], rows=[
             ("view-peer", "quota", "G-7D", "MEASURED", 6, {"remaining_fraction": 0.9}, "view-fixture"),
             ("view-peer", "quota", "G-5H", "MEASURED", 7, {"remaining_fraction": 0.2}, "view-fixture")])
-    captured = []
-    agy_probes = []
-    def probe(**kw):
-        captured.append(kw)
-        from peerhub.extensions.observation_model import EvidenceState
-        from types import SimpleNamespace
-        ev = SimpleNamespace(state=EvidenceState.ABSENT, value=None, evidence_ref="test", source_tag="fake",
-                             observed_at=100, captured_at=100)
-        return [SimpleNamespace(evidence=ev)]
-    def probe_agy(**kw):
-        agy_probes.append(kw)
-        from peerhub.extensions.observation_model import EvidenceState
-        from types import SimpleNamespace
-        ev = SimpleNamespace(state=EvidenceState.ERROR, value=None, evidence_ref="agy_usage_consumed_tokens", source_tag="fake", observed_at=100, captured_at=100)
-        return [SimpleNamespace(evidence=ev, extra={"reason": "x", "consumed_tokens": 1, "warning": "tokens used"})]
-    argv = ["monitor", "--cycles", "1"]
+    collecting = option in {"--peers", "--system-dir", "--timeout-seconds", "--allow-agy-token-use"}
+    argv = ["monitor", "--cycles", "2" if collecting else "1"]
     if option == "--interval-seconds":
         argv = ["monitor", "--cycles", "2", option, "3.14"]  # the pause happens between cycles: two cycles, one sleep
     elif option == "--cycles":
@@ -651,45 +646,70 @@ def monitor_effect(e, option):
     elif option == "--timeout-seconds":
         argv += [option, "2"]
     elif option == "--allow-agy-token-use":
-        argv = ["monitor", "--cycles", "2", "--peers", "ag", option]
+        argv += ["--peers", "ag", "--json", option]
     elif option == "--json":
         argv += [option]
     elif option == "--view":
         argv += [option, "rich"]
     sleeps = []
     fake_now = [0.0]
+    captured = []
+
+    def refresh(db_path, peers, **kwargs):
+        captured.append((peers, kwargs))
+        if option == "--allow-agy-token-use":
+            return {"status": "PARTIAL", "observations": [
+                {"subject_ref": "ag", "kind": "quota", "state": "ERROR",
+                 "payload": {"evidence_ref": "agy_usage_consumed_tokens"}},
+            ], "warnings": []}
+        return {"status": "OK", "observations": [], "warnings": []}
+
+    start = RefreshJob.start
+
+    def finish_before_next_cycle(*args, **kwargs):
+        job = start(*args, **kwargs)
+        assert job is not None
+        job._worker.join(5)
+        assert job.done()
+        return job
 
     def fake_sleep(seconds):
         sleeps.append(seconds)
         fake_now[0] += seconds
 
-    with patch("peerhub.cli.monitor.monitor_auto_probe", return_value=True), \
-         patch("peerhub.cli.monitor_refresh._recent_quota_peers", return_value=set()), \
-         patch("peerhub.extensions.quota_probes.poll_claude_usage", probe), \
-         patch("peerhub.extensions.quota_probes.poll_codex_usage", probe), \
-         patch("peerhub.extensions.quota_probes.poll_agy_usage", probe_agy if option == "--allow-agy-token-use" else probe), \
+    with patch.object(sys.stdout, "isatty", return_value=collecting), \
+         patch.dict(os.environ, {"PEERHUB_MONITOR_PROBE": "on"}), \
+         patch("peerhub._console.enable_vt", return_value=False), \
+         patch.object(RefreshJob, "start", side_effect=finish_before_next_cycle), \
+         patch("peerhub.extensions.quota_capture.refresh_quota", refresh), \
          patch("peerhub.cli.monitor.monotonic", lambda: fake_now[0]), \
          patch("peerhub.cli.monitor.sleep", fake_sleep):
         code, out, err = e.run(db, *argv)
         if option == "--view":
-            plain_code, plain, plain_err = e.run(db, "monitor", "--cycles", "1", "--view", "plain")
-            assert_vt_view_effect(e, db)
+            plain_code, plain, _ = e.run(db, "monitor", "--cycles", "1", "--view", "plain")
+        elif option == "--allow-agy-token-use":
+            stopped_code, stopped_out, stopped_err = e.run(e.fresh(), *argv[:-1])
     if option == "--view":
-        assert code in (0, 4) and plain_code in (0, 4) and "refresh:" in err and "refresh:" in plain_err
+        assert code in (0, 4) and plain_code == code and not captured
         assert_view_glyph_effect(out, plain)
+        assert_vt_view_effect(e, db)
     elif option == "--interval-seconds":
         import pytest
         assert sleeps == pytest.approx([3.14], abs=0.1)
     elif option == "--cycles": assert len(sleeps) == 1
-    elif option == "--peers": assert captured[0]["instance_id"] == "cx"
+    elif option == "--peers":
+        assert len(captured) == 1 and captured[0][0] == ["cx"]
     elif option == "--system-dir":
-        assert code in (0, 4) and captured
-        assert all(call["sys_dir"] == e.tmp for call in captured)
-    elif option == "--timeout-seconds": assert captured[0]["deadline_sec"] == 2
+        assert code in (0, 4) and len(captured) == 1 and captured[0][1]["sys_dir"] == e.tmp
+    elif option == "--timeout-seconds":
+        assert len(captured) == 1 and captured[0][1]["deadline_sec"] == 2
     elif option == "--allow-agy-token-use":
-        assert code in (1, 4) and len(agy_probes) == 2
-        assert "stopping watch mode" not in err
-    elif option == "--json": import json; assert "cycle" in json.loads(out.splitlines()[0])
+        assert code in (1, 4) and stopped_code == 1
+        assert [peers for peers, _ in captured] == [["ag"], ["ag"]]
+        assert [json.loads(line)["phase"] for line in out.splitlines()] == ["initial", "complete", "complete"]
+        assert [json.loads(line)["phase"] for line in stopped_out.splitlines()] == ["initial", "complete"]
+        assert "stopping watch mode" in stopped_err and "stopping watch mode" not in err
+    elif option == "--json": assert "cycle" in json.loads(out.splitlines()[0])
 
 
 def monitor_management_effect(e, argv, *, needs_bridge=False):
