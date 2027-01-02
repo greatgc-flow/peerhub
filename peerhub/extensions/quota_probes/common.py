@@ -11,7 +11,7 @@ from pathlib import Path
 from shutil import which
 from threading import Event, Lock, local
 from time import monotonic, sleep
-from typing import Any, Iterator, Mapping, Optional, Sequence, TypeGuard, cast
+from typing import Any, Generator, Mapping, Optional, Sequence, TypeGuard, cast
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -183,7 +183,7 @@ class ProbeCancellation:
         return self._stopped.is_set()
 
     @contextmanager
-    def probe(self) -> Iterator[None]:
+    def probe(self) -> Generator[None]:
         if self.cancelled():
             raise ProbeInterrupted("quota collection cancelled")
         marker = self._probe.interrupted = Event()
