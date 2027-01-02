@@ -159,6 +159,10 @@ def _contained(base: list[str], args: list[str], workspace: str, env: dict[str, 
         raise
 
 
+class _SystemCmdUnavailable(OSError):
+    pass
+
+
 def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable: bool,
                  probe: Callable[..., ProcessResult] | None = None, cause: list[str] | None = None,
                  exclusive: bool = False) -> str | None:
@@ -167,9 +171,13 @@ def _sandbox_cwd(base: list[str], workspace: str, env: dict[str, str], writable:
     runtime's contained read-only probe; otherwise the run is contained here. Either way the tree must have exited.
     The timeout scales with machine load (#1247). The probe only reads, so one timeout is retried once with the load
     read again; any other failure stays final (fail closed). `cause` receives why no answer was complete."""
-    shell = _windows_system_directory() / "cmd.exe"
-    if not shell.is_file():
-        raise OSError("Windows system command interpreter unavailable")
+    try:
+        shell = _windows_system_directory() / "cmd.exe"
+        available = shell.is_file()
+    except OSError as exc:
+        raise _SystemCmdUnavailable from exc
+    if not available:
+        raise _SystemCmdUnavailable
     mode = "workspace-write" if writable else "read-only"
     settings = _EXCLUSIVE_CONFIG if exclusive else ("-c", "sandbox_mode=" + _toml_literal(mode))
     args = [*settings, "sandbox", "--", str(shell), "/u", "/d", "/c", "cd"]
@@ -446,6 +454,10 @@ class CxSpec(ProviderSpec):
         try:
             observed = _sandbox_cwd(base, workspace, env, writable, probe, cause, exclusive)
             same = observed is not None and Path(observed).samefile(workspace)  # identity, not spelling
+        except _SystemCmdUnavailable:
+            note("workspace_preflight", status="unverified", cause="system_cmd_unavailable")
+            raise PrespawnError("cx was not launched because the Windows system command interpreter is unavailable.",
+                                reason=WORKSPACE_UNVERIFIED) from None
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, WorkerStartFailure) as e:
             cause.append(f"probe_error_{type(e).__name__}")
             observed = None

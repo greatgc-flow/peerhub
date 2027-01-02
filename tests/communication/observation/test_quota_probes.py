@@ -366,7 +366,8 @@ def test_claude_auth_deadline_expires_during_companion_wait(monkeypatch, retry):
 
 
 @pytest.mark.parametrize("construction_seconds", [4, 10], ids=["lookup-expires", "construction-expires"])
-def test_auth_discovery_consumes_original_deadline(monkeypatch, construction_seconds):
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancel"])
+def test_auth_discovery_consumes_original_deadline(monkeypatch, construction_seconds, cancel):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -374,16 +375,21 @@ def test_auth_discovery_consumes_original_deadline(monkeypatch, construction_sec
     lookups = []
     starts = []
     launcher = claude.ClaudeProbeLauncher(None)
+    owner = common.ProbeCancellation()
 
     def construct(_sys_dir):
         nonlocal now
         now += construction_seconds
+        if cancel and now == 10:
+            owner.stop()
         return launcher
 
     def discover(*_):
         nonlocal now
         lookups.append(now)
         now = 10.0
+        if cancel:
+            owner.stop()
         return [sys.executable]
 
     def spawn(*_a, **_k):
@@ -397,10 +403,75 @@ def test_auth_discovery_consumes_original_deadline(monkeypatch, construction_sec
     monkeypatch.setattr(common, "spawn_probe", spawn)
     monkeypatch.setattr(common, "finish_probe", lambda *_: True)
 
-    reading = claude.poll_claude_account()
+    if cancel:
+        with pytest.raises(common.ProbeInterrupted), owner.probe():
+            claude.poll_claude_account(cancellation=owner)
+    else:
+        reading = claude.poll_claude_account(cancellation=owner)
+        assert reading.payload["reason"] == "timeout"
     assert starts == []
     assert lookups == ([4] if construction_seconds == 4 else [])
-    assert reading.payload["reason"] == "timeout"
+
+
+@pytest.mark.parametrize("mode", ["usage", "auth"])
+@pytest.mark.parametrize("phase", ["construction-error", "lookup-error", "scratch-error", "scratch-deadline", "login"])
+def test_claude_prelaunch_cancellation_does_not_return_failure(monkeypatch, mode, phase):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    now = 0.0
+    owner = common.ProbeCancellation()
+    launcher = claude.ClaudeProbeLauncher(None)
+
+    def stop_and_raise(*_):
+        owner.stop()
+        raise OSError("prelaunch fixture error")
+
+    def lookup(*_):
+        if phase == "lookup-error":
+            stop_and_raise()
+        return [sys.executable]
+
+    @contextmanager
+    def scratch(*_):
+        nonlocal now
+        if phase == "scratch-error":
+            stop_and_raise()
+        if phase == "scratch-deadline":
+            now = 10.0
+            owner.stop()
+        yield "owned-fixture"
+
+    def login():
+        if phase == "login":
+            owner.stop()
+            return False
+        return True
+
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(claude, "ClaudeProbeLauncher", stop_and_raise if phase == "construction-error" else lambda _: launcher)
+    monkeypatch.setattr(common, "launch_command", lookup)
+    monkeypatch.setattr(launcher, "_cwd", scratch)
+    monkeypatch.setattr(launcher, "login_path_matches", login)
+    monkeypatch.setattr(common, "spawn_probe", lambda *a, **kw: pytest.fail("spawned after cancellation"))
+    with pytest.raises(common.ProbeInterrupted), owner.probe():
+        if mode == "usage":
+            claude.poll_claude_usage(DummyIdSource(), "cc", "default", cancellation=owner, deadline_sec=10)
+        else:
+            claude.poll_claude_account(cancellation=owner, deadline_sec=10)
+
+
+def test_usage_cancellation_during_empty_command_lookup(monkeypatch):
+    owner = common.ProbeCancellation()
+
+    def lookup(*_):
+        owner.stop()
+        return None
+
+    monkeypatch.setattr(common, "launch_command", lookup)
+    monkeypatch.setattr(common, "spawn_probe", lambda *a, **kw: pytest.fail("spawned after cancellation"))
+    with pytest.raises(common.ProbeInterrupted), owner.probe():
+        claude.poll_claude_usage(DummyIdSource(), "cc", "default", cancellation=owner)
 
 
 def test_auth_retry_never_rebases_deadline(monkeypatch):

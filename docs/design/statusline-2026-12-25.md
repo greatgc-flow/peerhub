@@ -209,15 +209,18 @@ outside project discovery. `auth status` tries the same flag and retries in that
 command explicitly rejects it. This release was verified on Windows. POSIX verification was not run.
 Status-line draws and `diag --plan` read stored quota.
 
-The account check shares one deadline across launcher construction, command discovery and both
-possible auth attempts. Process-tree termination has a separate bounded grace period.
-Unconfirmed native exit prevents a successful reading from that probe, retains its scratch directory
-and blocks further launches from the same launcher.
-
 The status line displays the oldest fresh quota age once and leaves each stale entry with its own age. A verified
 current window keeps its last-known low warning and reserve bar until reset, replacement, or invalidation. A draw
 that misses its collection deadline prints the fitted `peerhub: busy` cue. Runtime account selection governs
 the stored quota view. Passive recording and replay remain deferred pending a trusted session-to-account binding.
+
+## 2027-01-02 update
+
+The account check shares one deadline across launcher construction, command discovery and both
+possible auth attempts. Process-tree termination has a separate bounded grace period.
+Unconfirmed native exit prevents a successful reading from that probe, retains its scratch directory
+and blocks further launches from the same launcher.
+Cancellation during launch setup leaves the prior account or quota reading in place.
 
 ## Review
 

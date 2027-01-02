@@ -24,7 +24,7 @@ from peerhub.extensions.bridge import Bridge
 from peerhub.extensions.bridge_claims import ClaimStore
 from peerhub.extensions.process_tree import process_created
 from peerhub.extensions.run_launcher import BridgeLauncher, bridge_receipt, owner_alive
-from peerhub.extensions.run_worker import Claim, RunScope, RunStore, Wake, owner_identity, run_pending
+from peerhub.extensions.run_worker import Claim, RunScope, RunStore, Wake, ask_digest, owner_identity, run_pending
 from tests.communication.fakes import CrashInjected
 from tests.communication.integration.test_followup_delivery import CountingRuntime, starts
 
@@ -64,24 +64,31 @@ def test_launch_reserves_then_completes_from_the_verified_receipt(env):
     assert drain(env) == 0 and starts(runtime.counter) == 1
 
 
-def test_result_round_trip_from_real_worker(env, monkeypatch, capsys):
+@pytest.mark.parametrize("text", ["run\nme", "run\r\nme", "run\rme", "\ufeffrun\nme"],
+                         ids=["lf", "crlf", "cr", "bom"])
+def test_result_round_trip_from_real_worker(env, monkeypatch, capsys, text):
     db, store, runtime, _ = env
     monkeypatch.setenv("PEERHUB_OWNER", SCOPE.caller)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     (db.parent / "workspace.generation").write_text(SCOPE.generation, encoding="utf-8")
-    run_id = store.submit(SCOPE, "round-trip", "s", ASK)
+    run_id = store.submit(SCOPE, "round-trip", "s", json.dumps({"peer": "p", "prompt": text}))
     assert drain(env) == 1
     assert store.lookup_run(SCOPE, run_id).state == "completed"
+    with closing(sqlite3.connect(db)) as conn:
+        prompt_id, body = conn.execute("SELECT record_id, body_json FROM records WHERE kind='prompt'").fetchone()
+    assert json.loads(body) == text
+
     args = ["--db", str(db), "result", run_id, "--full", "--json"]
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "verified"
+    assert result["status"] == "verified" and result["prompt_id"] == prompt_id
     assert main(["--db", str(db), "result", result["prompt_id"], "--full", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == result
 
     with closing(sqlite3.connect(db.parent / "runs.db")) as conn, conn:
-        conn.execute("UPDATE runs SET ask_digest='damaged' WHERE run_id=?", (run_id,))
+        changed = json.dumps({"peer": "p", "prompt": text + " changed"})
+        conn.execute("UPDATE runs SET ask_json=?, ask_digest=? WHERE run_id=?", (changed, ask_digest(changed), run_id))
     assert main(args) == 3
     assert json.loads(capsys.readouterr().out) == {
         "run_id": run_id, "locator": run_id, "stream": "s", "state": "completed",

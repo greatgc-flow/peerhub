@@ -10,9 +10,9 @@ they do not claim new validation or publication evidence.
 
 ## [0.47.32] - 2027-01-02
 
-- Detached run results are withheld when the receipt cannot be matched to its reserved invocation and submitted prompt (#1470).
-- The Windows Codex workspace check uses the system command interpreter and refuses the ask when it is unavailable (#1472).
-- Claude account checks share one deadline across discovery and both auth attempts; an unconfirmed probe exit keeps scratch and blocks launcher reuse (#1484, #1459).
+- Detached run results are withheld when the receipt cannot be matched to its reserved invocation and submitted prompt. Prompts containing a BOM, CRLF or lone CR remain readable by run ID when the receipt matches (#1470).
+- The Windows Codex workspace check uses the system command interpreter and identifies an unavailable interpreter as the reason for refusing the ask (#1472).
+- Claude account checks share one deadline across discovery and both auth attempts; an unconfirmed probe exit keeps scratch and blocks launcher reuse. Cancellation during launch setup preserves prior account and quota readings (#1484, #1459).
 
 ## [0.47.31] - 2027-01-02
 

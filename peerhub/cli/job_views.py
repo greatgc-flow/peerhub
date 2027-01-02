@@ -145,7 +145,7 @@ def _matches_run_intent(run: ResultRun, prompt: sqlite3.Row) -> bool:
         peer, text = intent["peer"], intent["prompt"]
         normalized = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
         return (peer == prompt["peer_id"] and json.loads(prompt["targets_json"]) == [peer]
-                and json.loads(prompt["body_json"]) == normalized)
+                and json.loads(prompt["body_json"]) in (text, normalized))
     except (TypeError, ValueError, RecursionError):
         return False
 

@@ -327,18 +327,25 @@ def _change(db: Path, statement: str, *values: Any) -> None:
 
 
 def test_only_the_reply_result_would_print(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peerhub.core.workspace import Workspace
     from peerhub.extensions import delivery_reads, run_worker
+    from peerhub.extensions.run_launcher import BridgeLauncher, bridge_receipt, owner_alive
 
-    asked = world.reply(block([entry()]))
-    prompt, reply = asked["requested_record_id"], asked["response_record_id"]
-    generation = delivery_reads.running_workspace_generation(world.db)
-    assert generation
+    generation = Workspace(world.db.parent).generation()
     scope = run_worker.RunScope("fixture-reader", generation)
+    stream = "run"
+    intent = json.dumps({"peer": "cx", "prompt": "find files"})
+    runtime = FakeRuntimeTarget()
+    runtime.script_deliver(("started", "exec"), ("terminal", {"response": block([entry()])}))
+    launcher = BridgeLauncher(world.db, runtime=runtime, workspace=world.tmp)
     with closing(sqlite3.connect(world.db.parent / "runs.db")) as conn:
         runs = run_worker.RunStore(conn)
-        settled, waiting = (runs.submit(scope, f"request-{n}", asked["stream_id"], "{}") for n in (1, 2))
-        claim = runs.claim(scope, settled)
-        assert claim is not None and runs.reserve_invocation(claim, 7) and runs.complete(claim, 7, "bridge:1")
+        settled = runs.submit(scope, "request-1", stream, intent)
+        assert run_worker.run_pending(runs, scope, launcher, run_worker.Wake(world.tmp / "wake"), owner_alive,
+                                      bridge_receipt(world.db)) == 1
+        waiting = runs.submit(scope, "request-2", stream, intent)
+    with closing(sqlite3.connect(world.db)) as conn:
+        prompt, reply = conn.execute("SELECT record_id, response_record_id FROM bridge_deliveries").fetchone()
     for identifier in (prompt, reply, settled):
         code, out, err = world.run("download", identifier, "--json")
         listed = json.loads(out)

@@ -228,6 +228,11 @@ class _ClaudeProbeAttempt:
     detail: str | None = None
     response_budget: float | None = None
 
+    def check_prelaunch_cancellation(self, cancellation: ProbeCancellation | None) -> None:
+        # Before spawn there is no process registered with the owner's per-probe marker.
+        if self.response_budget is None:
+            _check_cancelled(cancellation)
+
     def failure(self, caller: str, elapsed: float, timeout: float, exc: Exception | None) -> dict[str, str | int]:
         fields: dict[str, object] = {
             "caller": caller if caller in PROBE_FAILURE_CALLERS else "other",
@@ -362,6 +367,7 @@ class ClaudeProbeLauncher:
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(argv, timeout)
         with self._cwd(attempt) as cwd:
+            _check_cancelled(cancellation)
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(argv, timeout)
             attempt.phase = "launch_gate"
@@ -380,11 +386,12 @@ class ClaudeProbeLauncher:
                 if self._closed:
                     raise OSError("Claude probe launcher is closed")
                 attempt.phase = "login"
-                if not self.login_path_matches():
+                login_matches = self.login_path_matches()
+                _check_cancelled(cancellation)
+                if not login_matches:
                     attempt.detail = "login_path_changed"
                     raise OSError("Claude probe login path changed")
                 attempt.phase = "scratch"
-                _check_cancelled(cancellation)
                 if time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
                 attempt.phase = "spawn"
@@ -483,15 +490,20 @@ def poll_claude_usage(
     attempt = _ClaudeProbeAttempt(time.monotonic())
 
     def failure(reason: str, exc: Exception | None = None, *, state: EvidenceState = EvidenceState.ERROR) -> tuple[UsageObserved]:
+        attempt.check_prelaunch_cancellation(cancellation)
         detail = attempt.failure(caller, time.monotonic() - attempt.started, deadline_sec, exc)
         return (common.fail_closed(ids, instance_id, profile_id, state, observed_at, freshness_ttl,
                                    captured_at=max(observed_at, int(clock_fn())),
                                    extra={"reason": reason, "probe_failure": detail}),)
 
     try:
+        _check_cancelled(cancellation)
         probe = launcher if launcher is not None else ClaudeProbeLauncher(sys_dir)
         try:
-            if not probe.command:
+            _check_cancelled(cancellation)
+            command = probe.command
+            _check_cancelled(cancellation)
+            if not command:
                 return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ABSENT, observed_at, freshness_ttl),)
             result = probe.run(["--setting-sources=", "--no-session-persistence", "/usage"], deadline_sec, cancellation,
                                attempt=attempt)
@@ -508,6 +520,8 @@ def poll_claude_usage(
         if attempt.phase == "tree_exit":
             return failure("claude_usage_tree_exit_unconfirmed", exc)
         return failure("claude_usage_timeout", exc)
+    except ProbeInterrupted:
+        raise
     except Exception as exc:
         return failure("claude_usage_spawn_failed", exc)
 
@@ -637,41 +651,48 @@ def poll_claude_account(*, clock: Optional[Callable[[], float]] = None, deadline
     """`claude auth status` for the default account, with the quota probe's CLAUDE_CONFIG_DIR handling. No model turn."""
     started = time.monotonic()
     deadline = started + deadline_sec
+    attempt = _ClaudeProbeAttempt(started)
     ref, source = common.CLAUDE_ACCOUNT_REF, "claude_auth_status"
     observed_at = int((clock if clock else (lambda: datetime.now(timezone.utc).timestamp()))())
+
+    def failure(state: EvidenceState, reason: str) -> AccountObserved:
+        attempt.check_prelaunch_cancellation(cancellation)
+        return common.account_failure(ref, source, observed_at, state, reason)
+
     try:
         _check_cancelled(cancellation)
         if time.monotonic() >= deadline:
-            return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+            return failure(EvidenceState.ERROR, "timeout")
         probe = launcher if launcher is not None else ClaudeProbeLauncher(sys_dir)
         try:
+            _check_cancelled(cancellation)
             if time.monotonic() >= deadline:
-                return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+                return failure(EvidenceState.ERROR, "timeout")
             command = probe.command
+            _check_cancelled(cancellation)
             if time.monotonic() >= deadline:
-                return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+                return failure(EvidenceState.ERROR, "timeout")
             if not command:
-                return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "cli_not_found")
-            result = probe.run(["--setting-sources=", "auth", "status"], deadline_sec, cancellation,
-                               attempt=_ClaudeProbeAttempt(started=started))
+                return failure(EvidenceState.UNAVAILABLE, "cli_not_found")
+            result = probe.run(["--setting-sources=", "auth", "status"], deadline_sec, cancellation, attempt=attempt)
             if _settings_sources_rejected(result):
                 _check_cancelled(cancellation)
                 if time.monotonic() >= deadline:
-                    return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
-                result = probe.run(["auth", "status"], deadline_sec, cancellation,
-                                   attempt=_ClaudeProbeAttempt(started=started))
+                    return failure(EvidenceState.ERROR, "timeout")
+                attempt = _ClaudeProbeAttempt(started)
+                result = probe.run(["auth", "status"], deadline_sec, cancellation, attempt=attempt)
         finally:
             if launcher is None:
                 probe.close()
     except ProbeTreeExitUnconfirmed:
-        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "tree_exit_unconfirmed")
+        return failure(EvidenceState.ERROR, "tree_exit_unconfirmed")
     except subprocess.TimeoutExpired:
-        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
+        return failure(EvidenceState.ERROR, "timeout")
     except ProbeInterrupted:
         raise
     except Exception:
-        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "spawn_failed")
+        return failure(EvidenceState.ERROR, "spawn_failed")
     payload = parse_claude_auth_status(result.stdout or "")  # Logged out can exit 1 with valid JSON.
     if payload is None:
-        return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "unparseable")
+        return failure(EvidenceState.ERROR, "unparseable")
     return AccountObserved(ref, EvidenceState.MEASURED, source, observed_at, payload)

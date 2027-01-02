@@ -1,6 +1,7 @@
 """R-cx-workspace-cwd: a Windows cx ask launches only when its sandbox is confirmed to start in the workspace."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub.cli.app import main
 from peerhub.extensions import monitor_system
 from peerhub.extensions.adapters import cli_runtime, cx
 from peerhub.extensions.adapters.process import SpawnFailure
@@ -89,32 +91,60 @@ if sys.platform == "win32":
 
 
 @pytest.mark.parametrize("failure", ["missing", "directory", "unavailable"])
+@pytest.mark.parametrize("json_output", [False, True], ids=["text", "json"])
 def test_sandbox_cwd_missing_system_cmd_refuses_before_launch(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path, failure: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path, failure: str, json_output: bool,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     fallback = workspace / "cmd.exe"
     fallback.touch()
     env = {"PATH": str(workspace), "ComSpec": str(fallback), "SystemRoot": str(workspace)}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(cli_runtime.registry, "resolve_binary", lambda _: [sys.executable])
     system_cmd.unlink()
     if failure == "directory":
         system_cmd.mkdir()
     if failure == "unavailable":
         system_cmd.touch()
-        monkeypatch.setattr(cx, "_windows_system_directory", Mock(side_effect=OSError("query failed")))
+        monkeypatch.setattr(cx, "_windows_system_directory", Mock(side_effect=OSError(f"query failed at {system_cmd}")))
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
     process = _process(monkeypatch, _result(_utf16(f"{workspace}\r\n")))
     injected = Mock(return_value=_result(_utf16(f"{workspace}\r\n")))
+    notes = []
     for probe in (None, injected):
         note = Mock()
         with pytest.raises(PrespawnError) as caught:
             CX_SPEC.workspace_preflight(base=["codex.cmd"], workspace=str(workspace), env=env,  # pyright: ignore[reportAttributeAccessIssue]
                                         writable=False, note=note, probe=probe)
         assert caught.value.reason == cx.WORKSPACE_UNVERIFIED
-        note.assert_called_once_with("workspace_preflight", status="unverified", cause="probe_error_OSError")
+        notes.append(note)
     process.assert_not_called()
     injected.assert_not_called()
+
+    provider = Mock(side_effect=AssertionError("cx must not launch"))
+    monkeypatch.setattr(cli_runtime, "BoundedProcess", provider)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    args = ["--db", str(tmp_path / "core.db"), "ask", "cx", "work", "--writable", "--workspace", str(workspace),
+            "--stream", "s", "--request-id", "r"]
+    assert main([*args, *(["--json"] if json_output else [])]) != 0
+    captured = capsys.readouterr()
+    if json_output:
+        receipt = json.loads(captured.out)
+        assert receipt["reason"] == cx.WORKSPACE_UNVERIFIED
+        message = receipt["error"]["message"]
+    else:
+        receipt = captured.out + captured.err
+        assert f"class={cx.WORKSPACE_UNVERIFIED}" in receipt
+        message, _ = json.JSONDecoder().raw_decode(receipt.split(" reason=", 1)[1])
+    assert "cx was not launched because the Windows system command interpreter is unavailable." in message
+    assert str(tmp_path) not in message
+    provider.assert_not_called()
+    process.assert_not_called()
+    for note in notes:
+        note.assert_called_once_with("workspace_preflight", status="unverified", cause="system_cmd_unavailable")
 
 
 _CWD = _utf16("C:\\x\r\n")
