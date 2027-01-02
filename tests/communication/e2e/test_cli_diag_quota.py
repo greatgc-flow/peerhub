@@ -51,6 +51,21 @@ def run(capsys, db, *args):
     return code, cap.out, cap.err
 
 
+def test_quota_table_names_stored_failure_and_next_step(tmp_path, capsys):
+    h = ObservationHarness(tmp_path / "failed-quota")
+    failures = {"cc": "claude_usage_timeout", "cx": "codex_usage_timeout", "ag": "agy_usage_timeout"}
+    seed(h.db_path, rows=[
+        (peer, "quota", None, "ERROR", 15, {"condition": "probe_failed", "reason": reason}, f"quota_probe:{peer}")
+        for peer, reason in failures.items()
+    ])
+    code, out, _ = run(capsys, h.db_path, "diag", "quota")
+    assert code == 0
+    for peer, reason in failures.items():
+        row = next(line for line in out.splitlines() if line.split()[:2] == [peer, "quota"])
+        assert "age=" in row and f"reason={reason}" in row
+        assert row.count("next:") == 1 and row.endswith(f"peerhub observation refresh --peers {peer}")
+
+
 def fhash(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 

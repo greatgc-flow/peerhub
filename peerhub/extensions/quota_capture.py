@@ -324,7 +324,7 @@ _QuotaReadings = Sequence[UsageObserved | ResetCreditObserved] | Exception
 @dataclass(frozen=True)
 class _ProviderResult:
     version: str | None
-    readings: dict[int, _QuotaReadings]
+    readings: _QuotaReadings
     accounts: dict[str, AccountObserved]
     account_scope: str | None
     completed_at: float
@@ -367,6 +367,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
         raise ValueError("provide peers and a positive probe timeout")
     if not Path(db_path).is_file():
         raise FileNotFoundError(f"database not found: {db_path}")
+    peers = list(dict.fromkeys(peers))
     kinds: list[str] = []
     for peer in peers:
         kind = ALIASES.get(peer)
@@ -441,31 +442,28 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                            _probe_cli_version(kind, sys_dir, timeout=timeout, cancellation=cancellation, **version_options))
             except Exception:
                 version = None
-            readings: dict[int, _QuotaReadings] = {}
             configured = {"cx": cx_pools, "cc": cc_pools, "ag": ag_pools}[kind]
             pool_options: dict[str, Any] = {"configured_pools": configured} if configured is not None else {}
             if kind == "ag" and owns_cancellation:
                 pool_options["allow_exit_grace"] = True
-            for i in positions[kind]:  # Alias probes share a worker and version check.
-                _check_cancelled(cancellation)
-                try:
-                    readings[i] = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
-                                              instance_id=peers[i], profile_id="default", deadline_sec=deadlines[kind],
-                                              sys_dir=sys_dir, **probe_options, **pool_options)
-                except Exception as exc:
-                    readings[i] = exc
+            _check_cancelled(cancellation)
+            readings: _QuotaReadings
+            try:
+                readings = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
+                                       instance_id=peers[positions[kind][0]], profile_id="default",
+                                       deadline_sec=deadlines[kind], sys_dir=sys_dir, **probe_options, **pool_options)
+            except Exception as exc:
+                readings = exc
             account_readings = accounts.finish(kind)
             _check_cancelled(cancellation)
             if account_scope != current_scope() or (launcher is not None and not launcher.login_path_matches()):
                 failure = RuntimeError("quota account changed during collection")
-                failed: dict[int, _QuotaReadings] = {i: failure for i in readings}
-                return _ProviderResult(version, failed, {}, None, time.time())
+                return _ProviderResult(version, failure, {}, None, time.time())
             return _ProviderResult(version, readings, account_readings, account_scope, time.time())
 
         def commit(results: dict[str, _ProviderResult]) -> dict[str, Any]:
-            readings = {i: reading for result in results.values() for i, reading in result.readings.items()}
             return _commit_quota(
-                store, [(peers[i], kinds[i], readings[i]) for i in sorted(readings)],
+                store, [(peer, kind, results[kind].readings) for peer, kind in zip(peers, kinds) if kind in results],
                 {peer: account for result in results.values() for peer, account in result.accounts.items()},
                 {kind: result.version for kind, result in results.items()}, busy=timeout_factor > 1,
                 cancellation=cancellation, account_scopes={kind: result.account_scope for kind, result in results.items()},
@@ -561,9 +559,10 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
         payload["reason"] = QUOTA_PROBE_LOAD_DELAY
         warnings.append(f"{peer}: {QUOTA_PROBE_LOAD_DELAY}: {QUOTA_PROBE_LOAD_LABEL}")
 
+    capture_ids = {kind: uuid.uuid4().hex for kind in dict.fromkeys(kind for _, kind, _ in targets)}
     for peer, kind, readings in targets:
         _check_cancelled(cancellation)
-        capture_id = uuid.uuid4().hex
+        capture_id = capture_ids[kind]
         scope = (account_scopes or {}).get(kind)
         collected = (completed_at or {}).get(kind, time.time())
         complete = False
@@ -747,6 +746,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
     }
 
     captures: dict[str, list[Observation]] = {}
+    observations_to_write: list[Observation] = []
     for peer_id, pool_ref, src, st, pld, obs_at, cap_at, kind_name in pending_obs:
         _check_cancelled(cancellation)
         if kind_name == "quota":
@@ -763,8 +763,8 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
             captured_at=cap_at,
         )
         captures.setdefault(pld.get("quota_capture_id", obs.observation_id), []).append(obs)
+        observations_to_write.append(obs)
 
-    written: list[dict[str, Any]] = []
     for observations in captures.values():
         _check_cancelled(cancellation)
         if len(observations) == 1:
@@ -774,7 +774,7 @@ def _commit_quota(store: ObservationStore, targets: Sequence[tuple[str, str, _Qu
             with store.write_tx() as conn:
                 for obs in observations:
                     store.append(conn, obs)
-        written.extend(obs.model_dump(mode="json") for obs in observations)
 
+    written = [obs.model_dump(mode="json") for obs in observations_to_write]
     return {"schema_version": "1.0", "status": "PARTIAL" if any(o["state"] == "ERROR" and o["kind"] != "account" for o in written) else "OK",  # account evidence never degrades quota status
             "observations": written, "warnings": warnings}

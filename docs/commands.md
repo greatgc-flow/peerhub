@@ -217,7 +217,7 @@ A pending entry reports `queued_worker_unavailable` until an ask with `--deliver
 | Command | Reads |
 |---|---|
 | `diag` | Read committed evidence. With `--plan`, show per-pool `spend` (PACE <= -10), `hold`, `rest` (PACE > +20 or forecast exhausts before reset) or `blocked`, with quota, pace, budget per hour, exhaustion/reset and live machine load. Decisions use unrounded PACE. Repeat `--peer PEER` to match observation subjects exactly. Built-in aliases and adapters registered in the selected store determine which policies and profiles apply. The plan supports plain text and JSON. |
-| `diag quota` | Stored quota and rate-limit evidence, filtered by `--peer`, `--pool` or `--max-age-seconds`. Missing evidence is `UNKNOWN`. |
+| `diag quota` | Stored quota and rate-limit evidence, filtered by `--peer`, `--pool` or `--max-age-seconds`. Missing evidence is `UNKNOWN`. Failed quota rows show their age, recorded reason code and a refresh command. |
 | `diag health` | Store selection and health, or a stream's health. Without `--stream`, an `OK` or `PARTIAL` result also has `snapshot.last_record_at`, the time the last record was appended (quota readings and other writes do not count; `null`, shown as `-`, if there is none or it cannot be read), and `store_selection.hidden_store`. The latter is a best-effort hint: when `PEERHUB_DB` selects the store, PeerHub looks for another one in the current folder, its parents, and the main checkout of a linked worktree and that checkout's parents, without running Git, so normal discovery can disagree. It is `null`, with no text line, when nothing else is found. With `--stream ID`, `health` judges the session of the stream's latest peer (or `--peer PEER`): verdict `OK`, `HEAVY` (resumed turns at the budget), `DRIFTED` (the workspace HEAD moved since the session's last turn), `TAINTED` (the session was lost) or `UNKNOWN`, with reasons, an action (`resume`, `delta`, `handoff+fresh`, `fresh`) and the facts, including the last model call's context where the peer reports it (ag). Text adds one `health:` line. |
 | `diag permissions` | Static check of each peer CLI's tool rules (chainable agy command rules, readers that open any path, workspace outside agy `trustedWorkspaces`, network in writable Codex lanes, on Windows a Codex `[windows] sandbox` that is `unelevated` or unknown, broad Claude allow rules). Never runs a provider; exit 4 when a peer has a finding. `--json` adds a `fixes` list per peer (replacement rule, deny rule, setting or rule to remove); `update --plan` runs it after an upgrade. See [permissions](permissions.md). |
 | `diag readiness` | Cached profile readiness. `READY` requires fresh positive verified quota and a matching terminal delivery. Legacy account-scope readings are historical. A pool's remaining value expires at its reset even when its observation is still fresh. The text shows a scoped pool's own remaining quota and any effective parent limit. |
@@ -257,7 +257,9 @@ order, then chooses the lowest measured cost per task, breaking ties by measured
 seconds and profile ID. It reports skipped counts and reasons. An empty result
 shows the best score among eligible profiles with a benchmark. Add `--json` for
 the same facts as fields. Default `--pick` uses the plan's recommendation.
-Use `--by pace` to select purely by pace.
+Use `--by pace` to select purely by pace. All PICK modes accept `--json` and
+return `by`, `pick`, `reason` and `skipped`. When no candidate qualifies, `pick`
+is null and `reason` explains why.
 Pact deferrals include the workspace admission reason. Invalid rate or benchmark
 configuration produces a `profile_config_error` for value PICK.
 
@@ -371,6 +373,10 @@ Bare `diag --json` preserves the observation payload's reporting step and relati
 |---|---|
 | `observation` | Collect provider evidence. |
 | `observation refresh` | Write refreshed quota and account evidence. This may contact providers. |
+
+Naming a peer and its alias in one refresh collects quota once for the account
+and reports the result under both names. A failed quota row shows `age=`, the
+recorded reason code and a command to retry.
 
 Claude quota collection isolates `/usage` from project start hooks and keeps the selected login. When
 `diag --plan` recommends a refresh for stale Claude quota, run `peerhub observation refresh --peers cc`

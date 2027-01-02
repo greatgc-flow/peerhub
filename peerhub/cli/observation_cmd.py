@@ -31,6 +31,7 @@ def _format_refresh_text(result: dict[str, Any], *, now: float | None = None) ->
     import time
 
     from peerhub.cli.quota_format import format_left_percent, human_duration
+    from peerhub.extensions.diag_quota import quota_failure_detail
     from peerhub.extensions.observation_model import instant_us
 
     now_us = round((time.time() if now is None else now) * 1_000_000)
@@ -53,6 +54,9 @@ def _format_refresh_text(result: dict[str, Any], *, now: float | None = None) ->
                 age = "-"
         else:
             age = "-"
+        if state in {"ERROR", "UNAVAILABLE"}:
+            reason = payload.get("reason") or payload.get("condition")
+            age = f"age={age} | {quota_failure_detail(peer, reason)}"
         lines.append(f"{peer} {pool} {state} {left} {age}")
     return "\n".join(lines)
 

@@ -320,6 +320,10 @@ def read_quota_snapshot(db_path: str | Path, *, read_at: float | None = None, po
     return reader.render(sections, read_at=read_at)
 
 
+def _quota_failure_code(reason: object) -> str | None:
+    return reason if isinstance(reason, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", reason) else None
+
+
 def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | None = None, max_age_seconds: int | None = None,
                  read_at: float | None = None, policy: FreshnessPolicy | None = None,
                  account_scope: str | None = None) -> dict[str, Any]:
@@ -368,6 +372,11 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
         meas = _measurements(it["payload"])
         der = _derived(meas)
         evidence_state = it["state"]
+        stored_reason = it["payload"].get("reason")
+        if it["kind"] == "quota" and evidence_state in {"ERROR", "UNAVAILABLE"}:
+            stored_reason = _quota_failure_code(stored_reason) or _quota_failure_code(it["payload"].get("condition"))
+        elif evidence_state != "ABSENT" and stored_reason != QUOTA_PROBE_LOAD_DELAY:
+            stored_reason = None
         provenance: dict[str, Any] = {}
         if it["kind"] == "quota":
             provenance = quota_capture_fields(it, it["payload"])
@@ -388,8 +397,7 @@ def quota_report(db_path: str | Path, *, peer: str | None = None, pool: str | No
             **provenance,
             **({"historical_only": True} if provenance.get("quota_reason") == "legacy_scope"
                or (it["subject_ref"], it["resource_pool_ref"]) in retired else {}),
-            **({"reason": it["payload"]["reason"]} if it["payload"].get("reason") == QUOTA_PROBE_LOAD_DELAY
-               or (it["state"] == "ABSENT" and it["payload"].get("reason")) else {}),
+            **({"reason": stored_reason} if stored_reason else {}),
             **({REFRESH_OMITTED_KEY: it[REFRESH_OMITTED_KEY]} if it.get(REFRESH_OMITTED_KEY) is not None else {})})
     _limit_scoped(groups, now)  # before the output filters, so a filtered-out parent still caps its child
     for ref, items in list(groups.items()):
@@ -572,6 +580,12 @@ def observations_summary(db_path: str | Path, *, read_at: float | None = None) -
     return out
 
 
+def quota_failure_detail(peer: str, reason: object) -> str:
+    code = _quota_failure_code(reason) or "probe_failed"
+    target = f" --peers {peer}" if ALIASES.get(peer) in CLI_PEER_ALIASES else ""
+    return f"reason={code} | next: peerhub observation refresh{target}"
+
+
 def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = None) -> str:
     lines = [f"quota/rate-limit evidence (read-only, no refresh) source={rep['source_db']} status={rep['status']} overall={rep['overall']}"]
     if max_age_seconds is not None:
@@ -603,7 +617,9 @@ def format_quota_table(rep: dict[str, Any], *, max_age_seconds: int | None = Non
                 meas = "last observed " + meas
             elif i.get("reason") and state == "ABSENT":
                 meas = clean_text(i["reason"])
-            if state == "STALE" and i.get(REFRESH_OMITTED_KEY) is not None:
+            if i["kind"] == "quota" and i["state"] in {"ERROR", "UNAVAILABLE"}:
+                refresh = " | " + quota_failure_detail(i["subject_ref"] or "", i.get("reason"))
+            elif state == "STALE" and i.get(REFRESH_OMITTED_KEY) is not None:
                 refresh = " | not reported by the last refresh"  # #1201: another refresh would omit it again
             elif state == "STALE" and i.get("subject_ref") and not i.get("historical_only"):
                 refresh = f" | refresh: peerhub observation refresh --peers {i['subject_ref']}"

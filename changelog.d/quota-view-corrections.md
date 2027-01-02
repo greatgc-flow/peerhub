@@ -1,0 +1,3 @@
+- Label the age of failed quota readings and show the recorded reason code and a retry command.
+- Support JSON for default and pace `diag --plan --pick`, including the reason when no profile qualifies.
+- Collect quota once per account when a refresh names both a peer and its alias, and show the result under both names.
