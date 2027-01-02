@@ -177,6 +177,11 @@ holds the stream. It preserves no partial reply. Inspect workspace effects befor
 
 ## Windows sandbox workflow
 
+Before a Windows ask, PeerHub checks the Codex sandbox's working directory using
+`cmd.exe` at its absolute path in the directory returned by `GetSystemDirectoryW`.
+PeerHub refuses the ask with `cx_workspace_unverified` if the query fails or the
+system command interpreter is unavailable.
+
 In restricted unelevated Windows environments, `ask cx --writable` can block
 writes to `.git` (including branch creation and commits), venv creation, and
 pip installs. Observed restrictions also include a refused sandbox proxy, unavailable GitHub credentials and about 30 seconds per shell command. Use a writable session for edits and a supervised background job for long tasks.

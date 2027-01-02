@@ -1,6 +1,8 @@
 """R-cx-workspace-cwd: a Windows cx ask launches only when its sandbox is confirmed to start in the workspace."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from peerhub.extensions import monitor_system
 from peerhub.extensions.adapters import cli_runtime, cx
 from peerhub.extensions.adapters.process import SpawnFailure
 from peerhub.extensions.adapters.registry import CX_SPEC
@@ -20,7 +23,17 @@ FOLDER = "use a workspace folder the Codex sandbox can read whose access is appr
 UNREACHABLE_ACTION = (f"cx_workspace_unreachable: Next: {FOLDER}, or if local Users may read it: "
                       "peerhub sandbox grant-read WORKSPACE.")
 UNVERIFIED_ACTION = f"cx_workspace_unverified: Next: retry the ask; if it repeats, {FOLDER}."
-_ARGS = ["-c", "sandbox_mode='read-only'", "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+_CMD_ARGS = ["/u", "/d", "/c", "cd"]
+
+
+@pytest.fixture
+def system_cmd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    system = tmp_path / "Windows system directory"
+    system.mkdir()
+    shell = system / "cmd.exe"
+    shell.touch()
+    monkeypatch.setattr(cx, "_windows_system_directory", lambda: system)
+    return shell
 
 
 def _result(stdout: bytes, **fields: object) -> SimpleNamespace:
@@ -40,17 +53,68 @@ def _utf16(text: str) -> bytes:
     return text.encode("utf-16-le")
 
 
-def test_sandbox_cwd_probe_runs_contained_cmd_in_the_asks_sandbox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    found = str(tmp_path / "Prüfung ü")
+def test_sandbox_cwd_probe_runs_contained_cmd_in_the_asks_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path,
+) -> None:
+    workspace = tmp_path / "Prüfung ü"
+    workspace.mkdir()
+    found = str(workspace)
+    (workspace / "cmd.exe").touch()
+    env = {"PATH": found, "ComSpec": str(workspace / "cmd.exe"), "SystemRoot": found}
+    command = ["sandbox", "--", str(system_cmd), *_CMD_ARGS]
     process = _process(monkeypatch, _result(_utf16(found + "\r\n")))
     for writable, mode in ((False, "read-only"), (True, "workspace-write")):
-        assert cx._sandbox_cwd(["codex.cmd"], str(tmp_path), {}, writable) == found  # non-ASCII via cmd /u
-        assert process.call_args.args[0] == ["codex.cmd", *_ARGS[:1], f"sandbox_mode='{mode}'", *_ARGS[2:]]
-        assert process.call_args.kwargs["cwd"] == str(tmp_path)
+        settings = ["-c", f"sandbox_mode='{mode}'", *command]
+        assert cx._sandbox_cwd(["codex.cmd"], found, env, writable) == found  # non-ASCII via cmd /u
+        assert process.call_args.args[0] == ["codex.cmd", *settings]
+        assert process.call_args.kwargs["cwd"] == found
         process.return_value.start.assert_called_with(suspended=True, contain_tree=True)
-    probe = Mock(return_value=_result(_utf16(found + "\u00a0\r\n")))  # the runtime's contained read-only probe
-    assert cx._sandbox_cwd(["codex.cmd"], str(tmp_path), {}, False, probe) == found + "\u00a0"  # taken verbatim
-    assert probe.call_args.args == (["codex.cmd"], _ARGS) and probe.call_args.kwargs["cwd"] == str(tmp_path)
+        probe = Mock(return_value=_result(_utf16(found + "\u00a0\r\n")))  # the runtime's contained probe
+        assert cx._sandbox_cwd(["codex.cmd"], found, env, writable, probe) == found + "\u00a0"  # taken verbatim
+        assert probe.call_args.args == (["codex.cmd"], settings) and probe.call_args.kwargs["cwd"] == found
+
+
+if sys.platform == "win32":
+    def test_sandbox_cwd_runs_the_native_system_cmd(tmp_path: Path) -> None:
+        system_cmd = monitor_system._windows_system_directory() / "cmd.exe"
+
+        def probe(_base: list[str], args: list[str], *, cwd: str, timeout_s: float, **_kwargs: object):
+            command = args[args.index("--") + 1:]
+            assert command == [str(system_cmd), *_CMD_ARGS]
+            result = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=timeout_s, check=True)
+            return _result(result.stdout)
+
+        assert cx._sandbox_cwd(["codex"], str(tmp_path), dict(os.environ), False, probe) == str(tmp_path)
+
+
+@pytest.mark.parametrize("failure", ["missing", "directory", "unavailable"])
+def test_sandbox_cwd_missing_system_cmd_refuses_before_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path, failure: str,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    fallback = workspace / "cmd.exe"
+    fallback.touch()
+    env = {"PATH": str(workspace), "ComSpec": str(fallback), "SystemRoot": str(workspace)}
+    system_cmd.unlink()
+    if failure == "directory":
+        system_cmd.mkdir()
+    if failure == "unavailable":
+        system_cmd.touch()
+        monkeypatch.setattr(cx, "_windows_system_directory", Mock(side_effect=OSError("query failed")))
+    monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
+    process = _process(monkeypatch, _result(_utf16(f"{workspace}\r\n")))
+    injected = Mock(return_value=_result(_utf16(f"{workspace}\r\n")))
+    for probe in (None, injected):
+        note = Mock()
+        with pytest.raises(PrespawnError) as caught:
+            CX_SPEC.workspace_preflight(base=["codex.cmd"], workspace=str(workspace), env=env,  # pyright: ignore[reportAttributeAccessIssue]
+                                        writable=False, note=note, probe=probe)
+        assert caught.value.reason == cx.WORKSPACE_UNVERIFIED
+        note.assert_called_once_with("workspace_preflight", status="unverified", cause="probe_error_OSError")
+    process.assert_not_called()
+    injected.assert_not_called()
 
 
 _CWD = _utf16("C:\\x\r\n")
@@ -65,7 +129,9 @@ _CWD = _utf16("C:\\x\r\n")
     _result(_CWD, aborted=True),
 ], ids=["empty", "lone-surrogate", "odd-length", "two-lines", "relative", "message", "no-crlf", "lf", "blank-record",
         "exit-1", "timeout", "tree-alive", "truncated", "stdout-open", "stderr-open", "aborted"])
-def test_sandbox_cwd_without_a_complete_answer_is_none(monkeypatch: pytest.MonkeyPatch, result: SimpleNamespace) -> None:
+def test_sandbox_cwd_without_a_complete_answer_is_none(
+    monkeypatch: pytest.MonkeyPatch, result: SimpleNamespace, system_cmd: Path,
+) -> None:
     _process(monkeypatch, result)
     assert cx._sandbox_cwd(["codex.cmd"], "C:\\ws", {}, False) is None
 
@@ -75,7 +141,7 @@ def _preflight(workspace: Path) -> None:
                                 writable=False, note=Mock())
 
 
-def test_preflight_needs_the_same_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_preflight_needs_the_same_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path) -> None:
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
     workspace = tmp_path / "a long workspace path" / "with spaces in every part"
     other = tmp_path / "pwsh"
@@ -110,7 +176,9 @@ def test_preflight_needs_the_same_directory(monkeypatch: pytest.MonkeyPatch, tmp
 
 
 @pytest.mark.parametrize("outcome", ["none", "spawn-failure", "tree-alive", "stdout-open", "missing-directory"])
-def test_preflight_refuses_an_unverified_cwd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str) -> None:
+def test_preflight_refuses_an_unverified_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str, system_cmd: Path,
+) -> None:
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
     if outcome == "spawn-failure":
         process = Mock(return_value=Mock(start=Mock(side_effect=SpawnFailure("cannot spawn"))))
@@ -154,7 +222,7 @@ def _load(monkeypatch: pytest.MonkeyPatch, factor: float) -> None:
     monkeypatch.setattr(cx, "probe_timeout_factor", lambda: factor)
 
 
-def test_probe_timeout_scales_with_load(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_timeout_scales_with_load(monkeypatch: pytest.MonkeyPatch, system_cmd: Path) -> None:
     """#1247: a busy host gets a longer probe timeout than the fixed 15 s."""
     process = _process(monkeypatch, _result(_utf16("C:\\ws\r\n")))
     for factor, seconds in ((1.0, 15), (2.0, 30)):
@@ -163,7 +231,7 @@ def test_probe_timeout_scales_with_load(monkeypatch: pytest.MonkeyPatch) -> None
         assert process.call_args.kwargs["timeout_s"] == seconds
 
 
-def test_probe_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch, system_cmd: Path) -> None:
     _load(monkeypatch, 1.0)
     waits = [_result(b"", timed_out=True, returncode=None), _result(_utf16("C:\\ws\r\n"))]
     process = Mock(return_value=Mock(wait=Mock(side_effect=waits)))
@@ -173,7 +241,7 @@ def test_probe_timeout_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatc
     assert process.call_count == 2
 
 
-def test_probe_timeout_twice_records_cause_and_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_timeout_twice_records_cause_and_stops(monkeypatch: pytest.MonkeyPatch, system_cmd: Path) -> None:
     _load(monkeypatch, 2.0)
     process = _process(monkeypatch, _result(b"", timed_out=True, returncode=None))
     cause: list[str] = []
@@ -185,7 +253,9 @@ def test_probe_timeout_twice_records_cause_and_stops(monkeypatch: pytest.MonkeyP
     (_result(_CWD, returncode=1), "exit_code_1"), (_result(_CWD, stdout_eof=False), "incomplete_capture"),
     (_result(_CWD, timed_out=True, tree_exited=False), "timeout_tree_alive"), (_result(_CWD, aborted=True), "aborted"), (_result(_CWD, aborted=True, timed_out=True), "aborted"),
     (_result(b"\x00\xd8"), "undecodable_output"), (_result(_utf16("relative\r\n")), "unexpected_output")])
-def test_other_failures_are_final_and_named(monkeypatch: pytest.MonkeyPatch, result: SimpleNamespace, expected: str) -> None:
+def test_other_failures_are_final_and_named(
+    monkeypatch: pytest.MonkeyPatch, result: SimpleNamespace, expected: str, system_cmd: Path,
+) -> None:
     _load(monkeypatch, 1.0)
     process = _process(monkeypatch, result)
     cause: list[str] = []
@@ -193,7 +263,7 @@ def test_other_failures_are_final_and_named(monkeypatch: pytest.MonkeyPatch, res
     assert process.call_count == 1 and cause == [expected]  # no retry: only a clean timeout is retried
 
 
-def test_unverified_refusal_names_the_cause(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_unverified_refusal_names_the_cause(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system_cmd: Path) -> None:
     monkeypatch.setattr(cx, "sys", SimpleNamespace(platform="win32"))
     _load(monkeypatch, 1.0)
     _process(monkeypatch, _result(b"", timed_out=True, returncode=None))

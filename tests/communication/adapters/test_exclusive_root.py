@@ -603,14 +603,25 @@ def test_proof_passes_a_folder_name_the_cmd_shim_cannot_carry(folders: SimpleNam
         base=["codex.cmd"], root=str(folders.root), env={})
 
 
-def test_workspace_probe_runs_with_the_exclusive_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = Mock(return_value=SimpleNamespace(
+def test_workspace_probe_runs_with_the_exclusive_values(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    system = _make(tmp_path / "system directory")
+    command = system / "cmd.exe"
+    command.touch()
+    workspace = _make(tmp_path / "workspace")
+    monkeypatch.setattr(cx, "_windows_system_directory", lambda: system)
+    result = SimpleNamespace(
         aborted=False, timed_out=False, drain_timed_out=False, returncode=0, tree_exited=True, stdout_eof=True,
         stderr_eof=True, stdout_truncated=False, output_truncated=False, output_exceeded=False,
-        stdout="C:\\ws\r\n".encode("utf-16-le")))
+        stdout=f"{workspace}\r\n".encode("utf-16-le"))
+    args = [*FLAGS, "sandbox", "--", str(command), "/u", "/d", "/c", "cd"]
+    process = Mock(return_value=Mock(wait=Mock(return_value=result)))
+    monkeypatch.setattr(cx, "BoundedProcess", process)
+    probe = Mock(return_value=result)
     real = cx._sandbox_cwd  # pyright: ignore[reportPrivateUsage]
-    real(["codex"], "C:\\ws", {}, True, probe, [], True)
-    assert probe.call_args.args[1] == [*FLAGS, "sandbox", "--", "cmd.exe", "/u", "/d", "/c", "cd"]
+    assert real(["codex"], str(workspace), {}, True, exclusive=True) == str(workspace)
+    assert process.call_args.args[0] == ["codex", *args]
+    assert real(["codex"], str(workspace), {}, True, probe, exclusive=True) == str(workspace)
+    assert probe.call_args.args == (["codex"], args)
 
 
 test_workspace_probe_runs_with_the_exclusive_values = pytest.mark.real_cx_cwd(
