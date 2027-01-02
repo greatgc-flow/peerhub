@@ -3,6 +3,8 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 
+import pytest
+
 from peerhub.extensions.quota_projection import quota_used_fraction
 from tools.quota_report import (
     ACCURACY_NOTICE,
@@ -70,6 +72,25 @@ def test_open_window_pace_and_staleness():
     opened = {w["pool"]: w for w in rep["open_7d"]}
     assert opened["quota:cx:X-7D"]["pace_state"] == "fast" and round(opened["quota:cx:X-7D"]["pace_pp"]) == 33
     assert opened["quota:ag:G-7D"]["pace_state"] == "UNKNOWN" and "stale" in opened["quota:ag:G-7D"]["reason"]
+
+
+def test_open_window_uses_refill_pace(tmp_path):
+    reset = 10 * D7
+    now = reset - D7 / 2
+    db = tmp_path / "refills.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE observations (capture_seq INTEGER PRIMARY KEY, resource_pool_ref TEXT, "
+                     "state TEXT, payload_json TEXT, observed_at TEXT, kind TEXT, effective_at_us INTEGER, "
+                     "subject_ref TEXT, source TEXT)")
+        for at, reserve in ((now - 2 * H, .75), (now - H, .85), (now, .8)):
+            payload = dict(remaining_fraction=reserve, window_started_at=reset - D7, resets_at=reset)
+            conn.execute("INSERT INTO observations VALUES(NULL, 'quota:ag:G-7D', 'MEASURED', ?, ?, 'quota', ?, 'ag', 'fixture')",
+                         (json.dumps(payload), datetime.fromtimestamp(at, timezone.utc).isoformat(), int(at * 1e6)))
+    report = build_report(read_samples(db), now=now)
+    (row,) = report["open_7d"]
+    assert row["pace_pp"] == pytest.approx(5 - 85 / 85)
+    assert row["pace_since"] == {"at": now - H, "remaining_fraction": .85}
+    assert "refill (85.0% left)" in render_markdown(report)
 
 
 def test_since_marks_window_incomplete_and_5h_counts():

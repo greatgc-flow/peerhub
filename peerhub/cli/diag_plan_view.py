@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 from math import ceil, floor
 import time
 from typing import Any, Literal, TypedDict, cast
@@ -20,6 +21,7 @@ from peerhub.core.peer_kinds import DISPATCH_PEER_ORDER
 from peerhub.core.quota_policy import PLAN_REST_PACE_PT, PaceValue, format_left_percent, format_pace
 from peerhub.core.scalars import finite_number
 from peerhub.core.text import clean_text, format_duration
+from peerhub.extensions.cache_estimate import lead_cache_line
 from peerhub.extensions.diag import REFRESH_OMITTED_KEY
 from peerhub.extensions.diag_read_model import plan_action
 from peerhub.extensions.dispatch_policy import StartDecision
@@ -346,7 +348,13 @@ def decision_environment(frame: Mapping[str, Any] | None, load: Mapping[str, Any
                 for evidence in [cast(dict[str, Any], session.get("_context_evidence") or {})]]
     _, tokens = max(((at, tokens) for at, tokens in readings if tokens is not None and tokens >= 0),
                     key=lambda reading: reading[0], default=(0, None))
-    return decision_host(_group_data(frame, "system") or load or {}), {"context_tokens": tokens}
+    lead: dict[str, Any] = {"context_tokens": tokens}
+    view = frame or {}
+    if (now := finite_number(view.get("read_at"))) is not None:
+        elapsed = finite_number(view.get("display_elapsed_seconds")) or 0
+        if line := lead_cache_line(sessions, now + max(0, elapsed)):
+            lead["cache_line"] = line
+    return decision_host(_group_data(frame, "system") or load or {}), lead
 
 
 def decision_context(lead: Mapping[str, Any]) -> str:
@@ -752,12 +760,15 @@ def _pool_lines(pools: list[dict[str, Any]], read_at: float) -> list[str]:
         if note := _parent_note(pool, by_ref):
             lines.append("  " * (pool["depth"] + 1) + note)
         if baseline := pool.get("pace_since"):
-            at = datetime.fromtimestamp(baseline["at"], timezone.utc).strftime("%m-%d %H:%MZ")
-            left_at_refill = format_left_percent(baseline["remaining_fraction"])
-            lines.append("  " * (pool["depth"] + 2) + f"paced from {at} refill ({left_at_refill} left)")
+            lines.append("  " * (pool["depth"] + 2) + refill_note(baseline))
     if any(pool["action"] in ("rest", "wait") for pool in pools):
         lines.append(PLAN_DO_LEGEND)
     return lines
+
+
+def refill_note(baseline: Mapping[str, Any]) -> str:
+    at = datetime.fromtimestamp(baseline["at"], timezone.utc).strftime("%m-%d %H:%MZ")
+    return f"paced from {at} refill ({format_left_percent(baseline['remaining_fraction'])} left)"
 
 
 def _parent_note(pool: Mapping[str, Any], by_ref: Mapping[str, Mapping[str, Any]]) -> str | None:
@@ -876,20 +887,23 @@ def _later_instants(data: Mapping[str, object], windows: Sequence[Mapping[str, A
         instants.setdefault(reset, set()).add(ref)
         if not window["moves"]:  # its PACE stays as it is until the reset
             continue
-        used = exact_used_share(0.0, window["remaining_fraction"])
-        budget = Decimal(1)
+        used = Fraction(exact_used_share(0.0, window["remaining_fraction"]))
+        budget = Fraction(1)
         if baseline := window["pace_since"]:
             start = baseline["at"]
-            budget = Decimal(repr(baseline["remaining_fraction"]))
-            used = budget - Decimal(repr(window["remaining_fraction"]))
+            budget = Fraction(str(baseline["remaining_fraction"]))
+            used = budget - Fraction(str(window["remaining_fraction"]))
         limits = (PLAN_REST_PACE_PT, *ceilings.get(ref, ()))
-        shares = [(used - Decimal(repr(limit)) / 100) / budget for limit in limits]
-        shares.append(used * 100 / (budget * Decimal(repr(THREAT_PROJECTED_PERCENT))))
-        for share in shares:
-            crossing = Decimal(repr(start)) + Decimal(repr(reset - start)) * share
-            minute = float((floor(crossing / 60) + 1) * 60)  # the first whole minute strictly after
-            if minute < reset:
-                instants.setdefault(minute, set()).add(ref)
+        shares = [((used - Fraction(str(limit)) / 100) / budget, False) for limit in limits]
+        shares.append((used * 100 / (budget * Fraction(str(THREAT_PROJECTED_PERCENT))), True))
+        start_at, reset_at = Fraction(str(start)), Fraction(str(reset))
+        for share, strict in shares:
+            crossing = (start_at + (reset_at - start_at) * share) * 1_000_000
+            # JSON timestamps have microsecond resolution. Forecast rest includes its threshold.
+            first = floor(crossing) + 1 if strict else ceil(crossing)
+            at = first / 1_000_000
+            if at < reset:
+                instants.setdefault(at, set()).add(ref)
     return sorted((at, refs) for at, refs in instants.items() if at > read_at)
 
 
@@ -902,7 +916,8 @@ def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str
     read_at = float(cast(float, data["read_at"]))
     rows = cast(list[dict[str, Any]], data["pools"])
     for at, instant_refs in _later_instants(data, windows, ceiling):
-        candidates, _ = plan_pick_scan({**later(at), "read_at": at}, deferred_kinds=deferred_kinds,
+        replay = {**later(at), "read_at": at}
+        candidates, _ = plan_pick_scan(replay, deferred_kinds=deferred_kinds,
                                        include_top=include_top, ceiling=ceiling)
         winner = next((entry for entry in candidates if not entry["aged"]), None)
         if winner is not None:
@@ -943,6 +958,11 @@ def _not_before(data: Mapping[str, object], later: Callable[[float], Mapping[str
         reason = f"resets in {format_duration(wait)} ({clock})"
     else:
         reason = f"not before {clock} (in {format_duration(wait)}) if nothing more is used"
+    if ceiling is not None and ceiling.until is not None and at >= ceiling.until:
+        renewed, _ = plan_pick_scan(replay, deferred_kinds=deferred_kinds, include_top=include_top,
+                                    ceiling=replace(ceiling, until=None))
+        if not any(entry["profile"] == name for entry in renewed):
+            reason += (" if" if reason.startswith("resets ") else " and") + " the ceiling is not renewed"
     return {"action": "wait", "pool": named, "reason": reason, "not_before": exact}
 
 
@@ -1023,12 +1043,15 @@ def render_plan_text(decision: Mapping[str, Any], *, admission_lines: list[str])
     running = decision["running"]
     total = _count(running["used"]) + (" (cap n/a)" if running["cap"] is None else f"/{running['cap']}")
     host = _host_line(decision["host"])
+    lead_line = None
     if decision.get("show_board"):
         board = cast(dict[str, Any], decision["board"])
         if board["host"]["hold_new_lanes"]:
             host += " | hold new lanes"
-        host += f" | lead {decision_context(board['lead'])} context"
-    lines = [host, run_line(total, peers, mine=running.get("mine")), *admission_lines]
+        lead_line = board["lead"].get("cache_line")
+        if lead_line is None:
+            host += f" | lead {decision_context(board['lead'])} context"
+    lines = [host, *([lead_line] if lead_line else []), run_line(total, peers, mine=running.get("mine")), *admission_lines]
     alerts = cast(list[dict[str, Any]] | None, decision["alerts"])
     if alerts is None:
         lines.append("ALERT alerts unread -> peerhub monitor")

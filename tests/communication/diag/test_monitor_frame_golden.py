@@ -146,6 +146,15 @@ def test_compact_decision_snapshot_matches_golden(monkeypatch):
     assert "DECIDE" in screen and "COST " not in screen
 
 
+def test_lead_cache_note_replaces_context_in_the_decision_block(monkeypatch):
+    note = "LEAD abcd1234 210k, cache expired 40m ago: hand off, start fresh (next ~$1.68)"
+    monkeypatch.setattr("peerhub.cli.diag_plan_view.lead_cache_line", lambda *_: note)
+    normal = snapshot(monkeypatch, "pipe", "expand", dashboard=True)
+    assert normal.count(" " + note) == 1 and " LEAD   ? context" not in normal
+    short = snapshot(monkeypatch, "tty100", "default", height=16, dashboard=True)
+    assert note not in short
+
+
 def test_bounded_expand_keeps_decision_families_with_many_recent_asks(monkeypatch):
     payload = detail_payload()
     payload["groups"]["activity"]["data"]["asks"] = [ask("done", name=f"recent-{i}") for i in range(50)]

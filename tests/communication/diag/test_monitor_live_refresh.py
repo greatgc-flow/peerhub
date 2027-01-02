@@ -98,10 +98,10 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
     from peerhub.extensions.observation_model import FreshnessPolicy
 
-    lead = monitor_refresh.MONITOR_REFRESH_LEAD_SECONDS
+    lead = monitor_refresh.CLAUDE_REFRESH_LEAD_SECONDS
     due = QUOTA_TTL_SECONDS - lead
     assert FreshnessPolicy().ttl_for("quota") == QUOTA_TTL_SECONDS
-    assert 0 < monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS < lead < QUOTA_TTL_SECONDS
+    assert 120 < lead < QUOTA_TTL_SECONDS
     configured = {"cc": {"quota:cc:C-7D", "quota:cc:C-5H"}, "cx": {"quota:cx:X-7D"}}
     schedule = RefreshSchedule(configured)
     now = 500.0
@@ -115,7 +115,8 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     assert schedule.due(finish) == ()
 
     # A successful cx refresh cannot reset cc's backoff. The missing cc window is due immediately.
-    schedule.update([_reading("cc", "C-7D", 5), _reading("cx", "X-7D", due)], finish)
+    cx_due = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    schedule.update([_reading("cc", "C-7D", 5), _reading("cx", "X-7D", cx_due)], finish)
     assert schedule.due(finish) == ("cc", "cx")
     schedule.update([_reading("cc", "C-7D", 0), _reading("cx", "X-7D", 0)], finish)
     schedule.completed(("cc", "cx"), {"status": "PARTIAL", "observations": [
@@ -125,9 +126,9 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     assert schedule.next_in(finish) == cooldown
     assert schedule.due(finish + cooldown - 1) == ()
     assert schedule.due(finish + cooldown) == ("cc",)
-    assert schedule.due(finish + due) == ("cc", "cx")
+    assert schedule.due(finish + cx_due) == ("cc", "cx")
 
-    finish += due + 1
+    finish += cx_due + 1
     schedule.update([_reading("cc", "C-7D", 0), _reading("cc", "C-5H", 0), _reading("cx", "X-7D", 0)], finish)
     schedule.completed(("cc", "cx"), {"status": "PARTIAL", "observations": [
         {"subject_ref": "cc", "kind": "quota", "state": "ERROR"}, _result("cx", "X-7D"),
@@ -254,7 +255,7 @@ def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, sec
     committed = []
 
     def poll(ids, instance_id, profile_id, **options):
-        assert options["deadline_sec"] == monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS
+        assert options["deadline_sec"] == monitor_refresh.MONITOR_REFRESH_LEAD_SECONDS
         assert get_ident() != writer
         overlap.wait()
         state = EvidenceState.ABSENT
@@ -442,7 +443,7 @@ def test_watch_ticks_while_probe_runs_and_reads_once_at_completion(monkeypatch):
     finally:
         release.set()
     assert len(captures) == 1 and captures[0][0] != ui_thread
-    assert list(captures[0][1]) == ["cc"] and captures[0][2] == monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS
+    assert list(captures[0][1]) == ["cc"] and captures[0][2] == 120
     assert len(reads) == 2
     assert len(geometries) == len(frames) >= 4 and all(thread == ui_thread for thread, _ in frames)
     titles = [frame.splitlines()[1] for _, frame in frames]
@@ -733,20 +734,31 @@ def test_scripted_json_keeps_the_per_peer_refresh_outcome(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
     monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
-    monkeypatch.setattr(monitor, "monotonic", lambda: 100.0)
+    now = 100.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "sleep", sleep)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: {
         "schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
     })
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["G-7D"])
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *a: {
+    result = {
         "status": "FAILED", "observations": [{"kind": "quota", "subject_ref": "ag", "state": "ERROR",
                                              "payload": {"reason": "quota_probe_delayed_by_load"}}],
-    })
-    assert main(["--db", __file__, "monitor", "--json", "--cycles", "1", "--peers", "ag",
+    }
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", lambda *a, **kw:
+                        SimpleNamespace(peers=("ag",), done=lambda: now > 100.0, result=result))
+    assert main(["--db", __file__, "monitor", "--json", "--cycles", "2", "--peers", "ag",
                  "--group", "capacity"]) == 1
-    initial, complete = map(json.loads, capsys.readouterr().out.splitlines())
+    initial, pending, complete = map(json.loads, capsys.readouterr().out.splitlines())
     assert initial["snapshot"]["decision"]["quota_refresh"]["live"] is None
+    assert pending["refresh"]["status"] == "REFRESHING"
+    assert pending["snapshot"]["decision"]["quota_refresh"]["live"]["ag"]["state"] == "refreshing"
     assert complete["refresh"] == {"status": "FAILED", "warnings": [], "observations": 1}
     snapshot = complete["snapshot"]
     assert "_refresh_outcomes" not in snapshot
@@ -1140,7 +1152,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     monkeypatch.setattr(monitor, "_usable_rows", lambda _: uses.append(clock.now) or token_rows)
     required = {"cx": {"quota:cx:X-7D"}, "cc": {"quota:cc:C-7D"}}
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
-    stale = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    stale = monitor_refresh.CLAUDE_QUOTA_MAX_AGE_SECONDS
     if competing:
         oracle = monitor_refresh.RefreshSchedule(required)
         oracle.update([_reading("cc", "C-7D", stale - 1)], 0)
@@ -1210,7 +1222,7 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     required = {"cx": {"quota:cx:X-7D"}}
     if warm:
         required["cc"] = {"quota:cc:C-7D"}
-    age = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    age = monitor_refresh.CLAUDE_QUOTA_MAX_AGE_SECONDS
     readings = [_reading("cc", "C-7D", age - 1)] if warm else []
     failed = {"status": "ERROR", "warnings": ["cx: probe_timeout"]}
     oracle = monitor_refresh.RefreshSchedule(required)
@@ -1277,11 +1289,9 @@ def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys)
             raise SchemaVersionError("future schema")
         return full_payload()
 
-    def probe(args, before_probe):
+    def sleep(seconds):
         nonlocal rejected
-        before_probe()
         rejected = True
-        return {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
 
     def capture(payload, **options):
         result = prepare(payload, **options)
@@ -1295,11 +1305,14 @@ def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys)
     monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: frames.append(frame))
     monkeypatch.setattr(monitor, "_human_payload", capture)
     monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", probe)
+    monkeypatch.setattr(monitor, "sleep", sleep)
+    monkeypatch.setattr(monitor, "monotonic", lambda: float(rejected))
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", lambda *a, **kw: SimpleNamespace(
+        peers=("cx",), done=lambda: rejected, result={"status": "ERROR", "warnings": ["cx: probe_timeout"]}))
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cx": {"quota:cx:X-7D"}})
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: [])
-    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=1, interval=1,
+    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=2, interval=1,
                               peers=["cx"], no_probe=False, sys_dir=None, allow_agy_token_use=False)
     assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 6
     assert len(frames) == 3 and "REFRESHING" in frames[1]
@@ -2309,11 +2322,6 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
         now += seconds
         return []
 
-    def fake_refresh(args, before_probe=None):
-        if before_probe is not None:
-            before_probe()
-        return {"status": "OK", "observations": [], "warnings": []}
-
     monkeypatch.chdir(caller)
     monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
     monkeypatch.delenv("PEERHUB_MONITOR_PROBE", raising=False)
@@ -2367,7 +2375,6 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cc": {"C-5H"}})
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
     monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(lambda *a, **kw: PendingJob()))
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", fake_refresh)
 
     argv_by_case = {
         "kb-collect-explicit-hit": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain", "--expand"],
@@ -2390,7 +2397,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
         assert len(prep_times) == 6 and full_reads == 1 and activity_reads == 1
         assert samplers_created == 1 and watch_samples == 6
     elif case == "scripted-1cycle-collect-miss":
-        assert len(prep_times) == 3 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
+        assert len(prep_times) == 2 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
     elif case == "redirected-1cycle-disabled-miss":
         assert len(prep_times) == 1 and full_reads == 1 and read_model_system_samples == 1 and samplers_created == 0
     elif case == "expanded-rich-snapshot-explicit-hit":

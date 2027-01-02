@@ -52,7 +52,7 @@ The `reset_credit` kind extends the Observation kind list of the frozen M1 contr
 
 ## Claude Code quota probe failures
 
-Claude `/usage` defaults to 25 seconds to allow for startup and the CLI's transcript scan. Each attempt uses a single
+Claude `/usage` defaults to 120 seconds to allow for startup and the CLI's transcript scan. Each attempt uses a single
 monotonic deadline through launch and response. Time in the launch gate, waiting for a companion's exit, and starting the
 process reduces the response budget. Owned process cleanup still runs if startup uses the whole budget. At 80% CPU load
 or higher, PeerHub doubles the probe timeout and uses `quota_probe_delayed_by_load` for a timeout.
@@ -68,3 +68,7 @@ refresh lock. A failure waits 60 seconds after collection completes, then 120 af
 further failures. A successful alias capture clears the failure streak. A due retry can proceed while an earlier quota
 reading or another provider's reading is still fresh. An attempt record under the same lock carries the cooldown when
 the observation write fails.
+
+Ask dispatch and monitor rendering continue while an automatic probe runs. Explicit `peerhub observation refresh`
+waits for the requested collection. The refresh lock is held by the collecting worker through publication and has
+no time-based lease expiry.

@@ -351,6 +351,8 @@ def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] 
 
 
 def render_plan_brief(data: dict[str, object]) -> str:
+    from peerhub.cli.diag_plan_view import refill_note
+
     lines: list[str] = []
     blocked: list[str] = []
     omitted: set[str] = set()
@@ -358,7 +360,9 @@ def render_plan_brief(data: dict[str, object]) -> str:
         label = f"{clean_text(row['peer'])} {clean_text(row['pool'])}"
         if row["group"] == "eligible":
             left = format_left_percent(row["effective_left_pct"] / 100)
-            lines.append(f"{label} LEFT {left} {row['action']}")
+            baseline = row.get("pace_since")
+            note = f" | {refill_note(baseline)}" if baseline else ""
+            lines.append(f"{label} LEFT {left} {row['action']}{note}")
         elif row["group"] == "blocked":
             blocked.append(label)
         else:

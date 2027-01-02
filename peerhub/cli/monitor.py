@@ -24,7 +24,7 @@ from peerhub._exit_codes import INVALID_ARGUMENTS_EXIT
 from peerhub.cli.decision_options import add_pace_options, parse_pace_ceiling
 from peerhub.cli.monitor_legend import MONITOR_LEGEND, POOL_LEGEND
 from peerhub.cli.monitor_refresh import (
-    MONITOR_TICK_SECONDS, agy_token_command, agy_token_stop_message, monitor_auto_probe, refresh_monitor_quota,
+    MONITOR_TICK_SECONDS, agy_token_command, agy_token_stop_message, monitor_auto_probe,
 )
 from peerhub.cli.support import error_line, print_warnings, store_busy_line
 from peerhub.core.store import is_storage_busy
@@ -654,10 +654,11 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
         payload = read_frame()
         if refresh_outcomes is not None:
             payload["_refresh_outcomes"] = refresh_outcomes
-        if output.live and refresh.get("status") not in (None, "NOT_STARTED"):
+        if refresh.get("status") == "REFRESHING" or output.live and refresh.get("status") not in (None, "NOT_STARTED"):
             warnings = refresh.get("warnings", [])
             warning_count = len(cast(list[Any], warnings)) if isinstance(warnings, list) else 0
-            payload["refresh_state"] = (f"REFRESH {refresh['status']}"
+            status = refresh["status"]
+            payload["refresh_state"] = (("REFRESHING" if status == "REFRESHING" else f"REFRESH {status}")
                                          + (f" · {warning_count} warnings" if warning_count else ""))
             if warning_count:
                 payload["refresh_warnings"] = warnings
@@ -801,6 +802,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
 
     if not Path(args.db).exists() and report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
         return 5
+    scripted_job: RefreshJob | None = None
+    scripted_started = 0.0
     try:
         if not args.json and args.cycles == 0 and sys.stdout.isatty():
             return watch_live()
@@ -817,8 +820,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 return 5
             result = None
             refresh_outcomes = None
-            if auto_probe:
-                result = refresh_monitor_quota(args, (lambda: redraw("REFRESHING")) if output.live else None)
+            if scripted_job is not None and scripted_job.done():
+                result, scripted_job = scripted_job.result, None
             if result is not None:
                 last_refresh_code = 1 if result["status"] != "OK" else 0
                 refresh = {"status": result["status"], "warnings": result.get("warnings", []),
@@ -842,10 +845,18 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
                 scripted_schedule.completed(args.peers, result, now)
             else:
                 refresh = {"skipped": True}
+            if auto_probe and scripted_job is None and (args.cycles == 0 or done + 1 < args.cycles):
+                if scripted_schedule is None:
+                    scripted_schedule = RefreshSchedule(required_quota_pools(args.db, args.peers))
+                scripted_job = RefreshJob.start(args, tuple(args.peers), required=scripted_schedule.required, scripted=True)
+                scripted_started = monotonic()
+            if result is None and scripted_job is not None:
+                refresh = {"status": "REFRESHING"}
             if scripted_schedule is not None:
-                # Scripted watches keep their interval and do not use the live cooldown.
+                active = scripted_job.peers if result is None and scripted_job is not None else ()
                 refresh_outcomes = {peer: {**row, "retry_in_s": None}
-                                    for peer, row in scripted_schedule.outcomes(monotonic()).items()}
+                                    for peer, row in scripted_schedule.outcomes(monotonic(), active=active,
+                                                                                started=scripted_started).items()}
             code = emit(done, "complete", refresh, refresh_outcomes=refresh_outcomes)
             done += 1
             if code == 6:
@@ -871,6 +882,8 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             return 5
         raise
     finally:
+        if scripted_job is not None and not scripted_job.done():
+            scripted_job.stop()
         try:
             try:
                 output.close()

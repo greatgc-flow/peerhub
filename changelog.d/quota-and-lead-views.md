@@ -1,0 +1,4 @@
+- Claude quota reads allow 120 seconds by default. Ask dispatch and monitor frames continue during automatic quota collection, and monitor shows when a read is still running.
+- `diag --plan` reports the first eligible PACE retry instant in JSON and retains the ceiling-expiry condition when a quota reset coincides with it. (#1468)
+- The quota report uses the stored refill baseline for open-window PACE, and `diag --plan --brief` shows the baseline with eligible pools.
+- The plan and monitor show a cache-expiry cue for eligible Claude leads. (#1295)

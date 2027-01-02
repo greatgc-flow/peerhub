@@ -21,7 +21,7 @@ def test_efficiency_inspection_is_scoped_and_read_only(monkeypatch, capsys):
 
     calls = []
     monkeypatch.setattr(store_select, "report_missing_store", lambda *args, **kwargs: False)
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *args: pytest.fail("provider refresh"))
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.RefreshJob.start", lambda *a, **kw: pytest.fail("provider refresh"))
     ref = "lead-123456789abc-abcdef012345-01234567"
     actor = {"ref": ref, "kind": "lead", "as_of": 10, "context": {"tokens": 0, "window": None, "reason": "window_unknown"}}
 
@@ -560,7 +560,7 @@ def test_missing_store_refused_before_probes(tmp_path, capsys, command):
 @pytest.mark.parametrize("view", ["rich", "plain"])
 @pytest.mark.parametrize("tty,vt", [(False, True), (True, False), (True, True)])
 @pytest.mark.parametrize("ending", ["normal", "interrupt", "error"])
-def test_terminal_capability_and_cleanup(tmp_path, monkeypatch, view, tty, vt, ending):
+def test_terminal_capability_and_cleanup(tmp_path, monkeypatch, view, tty, vt, ending, finish_monitor_worker):
     import io
     from peerhub.cli import monitor
 
@@ -607,7 +607,7 @@ def test_terminal_capability_and_cleanup(tmp_path, monkeypatch, view, tty, vt, e
         assert "\x1b[31m" not in out
     else:
         assert "\x1b" not in out
-    assert len(calls) == ((2 if ending == "normal" else 1) if tty else 0)
+    assert len(calls) == int(tty)
     assert "PeerHub " in out
     if not (tty and vt):
         assert out.count("PeerHub ") == (3 if tty and ending == "normal" else 2 if tty or ending == "normal" else 1)
@@ -666,8 +666,9 @@ def test_grouped_watch_respects_tty_vt_and_no_color(tmp_path, monkeypatch, tty, 
     assert "\x1b[1;36m" not in value
 
 
-def test_grouped_tty_shows_refreshing_before_provider_call(tmp_path, monkeypatch):
+def test_grouped_tty_shows_refreshing_while_provider_call_is_pending(tmp_path, monkeypatch):
     import io
+    from threading import Event
 
     class TTY(io.StringIO):
         def isatty(self):
@@ -681,14 +682,29 @@ def test_grouped_tty_shows_refreshing_before_provider_call(tmp_path, monkeypatch
     monkeypatch.setattr("sys.stdout", output)
     monkeypatch.setattr("peerhub._console.enable_vt", lambda: True)
     monkeypatch.setenv("TERM", "xterm")
-    monkeypatch.setattr("peerhub.cli.monitor.sleep", lambda seconds: None)
+    started, release = Event(), Event()
+    now = 0.0
 
     def refresh(*args, **kwargs):
-        assert "REFRESHING" in output.getvalue()
+        started.set()
+        assert release.wait(5)
         return {"status": "OK", "observations": [], "warnings": []}
 
+    def sleep(seconds):
+        nonlocal now
+        assert started.wait(5)
+        assert "REFRESHING" in output.getvalue()
+        release.set()
+        now += seconds
+
+    monkeypatch.setattr("peerhub.cli.monitor.monotonic", lambda: now)
+    monkeypatch.setattr("peerhub.cli.monitor.sleep", sleep)
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota", refresh)
-    assert _run(_db(tmp_path), "--group", "store", "--cycles", "1") in (0, 4)
+    try:
+        assert _run(_db(tmp_path), "--group", "store", "--cycles", "2", "--interval-seconds", "0.5") in (0, 4)
+    finally:
+        release.set()
+    assert started.is_set()
     assert output.getvalue().endswith("\x1b[0m\x1b[?25h\r\n")
 
 
@@ -756,7 +772,7 @@ def test_posix_pty_snapshot_obeys_physical_viewport(tmp_path):
     assert "\x1b" not in rendered
 
 
-def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls(tmp_path, monkeypatch):
+def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls(tmp_path, monkeypatch, finish_monitor_worker):
     import io
 
     class TTY(io.StringIO):
@@ -808,28 +824,46 @@ def test_tty_countdown_redraw_reuses_snapshot_without_database_or_provider_calls
     assert main(["--db", str(_db(tmp_path)), "monitor", "--cycles", "2", "--interval-seconds", "2",
                  "--group", "store"]) in (0, 4)
     assert len(reads) == 3  # initial frame plus two completed collection cycles
-    assert len(refreshes) == 2
+    assert len(refreshes) == 1
     rendered = re.sub(r"\x1b\]8;[^\x1b]*\x1b\\|\x1b\[[0-9;?]*[A-Za-z]", "", output.getvalue())
     assert "PeerHub " in rendered and "schema " not in rendered
     assert "DB explicit ok" in rendered
     assert len(geometry_calls) >= 4
 
 
-def test_monitor_skips_elapsed_monotonic_slots_after_slow_probe(tmp_path, monkeypatch):
+def test_monitor_keeps_its_monotonic_slots_while_probe_is_pending(tmp_path, monkeypatch):
     from peerhub.cli import monitor
+    from peerhub.cli.monitor_refresh import RefreshJob
+    from types import SimpleNamespace
+
     clock = [0.0]
     sleeps = []
     monkeypatch.setattr(monitor, "monotonic", lambda: clock[0])
-
-    def slow_probe(*args, **kwargs):
-        clock[0] += 8.0
-        return {"status": "OK", "observations": [], "warnings": []}
+    cancelled = []
+    job = SimpleNamespace(peers=("cc",), done=lambda: False, stop=lambda: cancelled.append(True))
+    monkeypatch.setattr(RefreshJob, "start", lambda *a, **kw: job)
 
     with patch("peerhub.cli.monitor.monitor_auto_probe", return_value=True), \
-         patch("peerhub.extensions.quota_capture.refresh_quota", slow_probe), \
-         patch("peerhub.cli.monitor.sleep", lambda seconds: sleeps.append(seconds)):
-        assert _run(_db(tmp_path), "--cycles", "2", "--interval-seconds", "5") in (0, 4)
-    assert sleeps == []
+         patch("peerhub.cli.monitor.sleep", lambda seconds: (sleeps.append(seconds), clock.__setitem__(0, clock[0] + seconds))):
+        assert _run(_db(tmp_path), "--json", "--cycles", "2", "--interval-seconds", "5") in (0, 4)
+    assert sleeps == [5.0] and cancelled == [True]
+
+
+@pytest.fixture
+def finish_monitor_worker(monkeypatch):
+    """Give fake-clock UI tests a completed quota worker by their next frame."""
+    from peerhub.cli.monitor_refresh import RefreshJob
+
+    start = RefreshJob.start
+
+    def finished(*args, **kwargs):
+        job = start(*args, **kwargs)
+        if job is not None:
+            job._worker.join(5)
+            assert job.done()
+        return job
+
+    monkeypatch.setattr(RefreshJob, "start", finished)
 
 
 def _db(tmp_path):
@@ -917,7 +951,7 @@ def test_sleep_called_count_minus_1_times(tmp_path, capsys):
     assert calls == ["snapshot", "snapshot", "snapshot"]
 
 
-def test_guard_stop_after_first_violation(tmp_path, capsys):
+def test_guard_stop_after_first_violation(tmp_path, capsys, finish_monitor_worker):
     calls = []
     def fake_refresh(*a, **kw):
         calls.append("refresh")
@@ -932,13 +966,13 @@ def test_guard_stop_after_first_violation(tmp_path, capsys):
          patch("peerhub.extensions.monitor_read_model.render_monitor_frame", _spy_group_frame(calls)), \
          patch("peerhub.cli.monitor.sleep", lambda s: None):
         assert _run(_db(tmp_path), "--cycles", "5") == 1
-    assert calls == ["refresh"]
+    assert calls == ["refresh", "snapshot"]
     err = capsys.readouterr().err
     assert "agy /usage consumed model tokens" in err
 
 
 @pytest.mark.parametrize("kind, command", [("quota", "/usage"), ("account", "/credits")])
-def test_guard_stop_message_names_the_command_that_consumed_tokens(tmp_path, capsys, kind, command):
+def test_guard_stop_message_names_the_command_that_consumed_tokens(tmp_path, capsys, kind, command, finish_monitor_worker):
     """A /credits violation (account observation) must stop watch mode and say /credits, not /usage."""
     calls = []
     def fake_refresh(*a, **kw):
@@ -950,14 +984,14 @@ def test_guard_stop_message_names_the_command_that_consumed_tokens(tmp_path, cap
          patch("peerhub.extensions.monitor_read_model.render_monitor_frame", _spy_group_frame(calls)), \
          patch("peerhub.cli.monitor.sleep", lambda s: None):
         assert _run(_db(tmp_path), "--cycles", "5") == 1
-    assert calls == ["refresh"]
+    assert calls == ["refresh", "snapshot"]
     err = capsys.readouterr().err
     assert f"agy {command} consumed model tokens" in err
     other = "/credits" if command == "/usage" else "/usage"
     assert f"agy {other} consumed" not in err
 
 
-def test_guard_continue_with_flag(tmp_path, capsys):
+def test_guard_continue_with_flag(tmp_path, capsys, finish_monitor_worker):
     calls = []
     def fake_refresh(*a, **kw):
         calls.append("refresh")
@@ -974,7 +1008,7 @@ def test_guard_continue_with_flag(tmp_path, capsys):
          patch("peerhub.cli.monitor.sleep", lambda s: None):
         # The read succeeds on the core-only store, leaving the partial refresh exit code.
         assert _run(_db(tmp_path), "--cycles", "2", "--allow-agy-token-use") == 1
-    assert calls == ["refresh", "snapshot", "refresh", "snapshot"]
+    assert calls == ["refresh", "snapshot", "snapshot"]
 
 
 def test_keyboard_interrupt_exit_0(tmp_path, capsys):
@@ -992,7 +1026,7 @@ def test_keyboard_interrupt_exit_0(tmp_path, capsys):
         assert _run(_db(tmp_path), "--cycles", "0") in (0, 4)
 
 
-def test_monitor_forwards_system_dir(tmp_path):
+def test_monitor_forwards_system_dir(tmp_path, finish_monitor_worker):
     from pathlib import Path
     calls = []
 
@@ -1004,13 +1038,13 @@ def test_monitor_forwards_system_dir(tmp_path):
     sys_path = tmp_path / "custom_sys"
     with patch("peerhub.cli.monitor.monitor_auto_probe", return_value=True), \
          patch("peerhub.extensions.quota_capture.refresh_quota", fake_refresh):
-        assert _run(_db(tmp_path), "--cycles", "1", "--system-dir", str(sys_path)) in (0, 4)
+        assert _run(_db(tmp_path), "--cycles", "2", "--interval-seconds", "0.001", "--system-dir", str(sys_path)) in (0, 4)
 
     assert calls == [Path(sys_path)]
 
 
 @pytest.mark.parametrize("extra", [(), ("--json",)])
-def test_monitor_refresh_injects_the_same_profile_pools_as_observation_refresh(tmp_path, extra, capsys):
+def test_monitor_refresh_injects_the_same_profile_pools_as_observation_refresh(tmp_path, extra, capsys, finish_monitor_worker):
     """P4: monitor's refresh path declares the cx/cc/ag pools exactly like `observation refresh` (one shared helper)."""
     from peerhub.extensions.adapters.profiles import list_profiles
 
@@ -1030,7 +1064,7 @@ def test_monitor_refresh_injects_the_same_profile_pools_as_observation_refresh(t
     with patch("peerhub.cli.monitor.monitor_auto_probe", return_value=True), \
          patch("peerhub.extensions.adapters.profiles.list_profiles", profiles), \
          patch("peerhub.extensions.quota_capture.refresh_quota", refresh):
-        main(["--db", str(db), "monitor", "--cycles", "1", *extra])
+        main(["--db", str(db), "monitor", "--cycles", "2", "--interval-seconds", "0.001", *extra])
         main(["--db", str(db), "observation", "refresh"])
     capsys.readouterr()
     expected = {"cx_pools": ["X-5H", "X-7D"], "cc_pools": ["C-5H", "C-7D", "F-7D"], "ag_pools": ["A-7D", "G-5H", "G-7D"]}
@@ -1325,9 +1359,10 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
     assert main(["--db", str(h.db_path), "monitor", "--group", "capacity", "--view", "plain", "--cycles", "2",
                  "--interval-seconds", "150", *(["--expand"] if expand else [])]) == 0
     assert len(reads) == 3  # the initial frame and two cycles
-    countdown = [frame for frame in frames if frame["state"] != "REFRESHING" and frame["elapsed"] is not None]  # not the frames of a read
+    countdown = [frame for frame in frames if frame["elapsed"] is not None]
     refreshing = [frame for frame in frames if frame["state"] == "REFRESHING"]
-    assert len(countdown) >= 140 and len(refreshing) == 2 and len(frames) == len(countdown) + len(refreshing) + 3
+    assert len(countdown) >= 140 and len(frames) == len(countdown) + 3
+    assert refreshing[0]["read"] == 2 and refreshing[-1] in countdown
 
     def pool_state(frame: Frame) -> str:
         lines = frame["text"].splitlines()
@@ -1342,10 +1377,9 @@ def test_every_tty_redraw_ages_the_one_payload_so_line_1_and_pools_agree(tmp_pat
     # The pool passes its TTL (300 s) during the countdown.
     states = [pool_state(frame) for frame in countdown if frame["read"] == 2]
     assert states[0] == "ok" and states[-1] == "aged" and states == sorted(states, reverse=True)
-    assert all(frame["elapsed"] is not None for frame in countdown + refreshing)
     # the REFRESHING frame is that payload at its age then, not the payload as it was read 150 s earlier
     last = refreshing[-1]
-    assert last["elapsed"] == pytest.approx(150.0) and pool_state(last) == "aged"
+    assert last["elapsed"] == pytest.approx(149.0) and pool_state(last) == "aged"
 
 
 

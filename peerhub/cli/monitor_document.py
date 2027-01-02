@@ -369,7 +369,9 @@ def _decision_block(board: Mapping[str, Any], fit: Callable[..., str], width: in
     host_text = f" HOST   CPU {cpu_text}, RAM {ram_text}"
     if host["hold_new_lanes"]:
         host_text += " | hold new lanes"
-    notes = [host_text, f" LEAD   {decision_context(board['lead'])} context",
+    lead = board["lead"]
+    lead_text = " " + lead["cache_line"] if lead.get("cache_line") else f" LEAD   {decision_context(lead)} context"
+    notes = [host_text, lead_text,
              f" NEXT   {clean_text(board['next'] or '?')}"]
     if expand:
         notes.append(" " + RATE_NOTE)

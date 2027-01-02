@@ -735,9 +735,9 @@ def monitor_session_cursor_effect(e, option):
 
 def monitor_no_probe_effect(e):
     db = e.fresh()
-    argv = ["monitor", "--cycles", "1", "--group", "store", "--json"]
+    argv = ["monitor", "--cycles", "2", "--interval-seconds", "0.001", "--group", "store", "--json"]
     with patch.dict(os.environ), patch("sys.stdout.isatty", return_value=True), \
-         patch("peerhub.cli.monitor.refresh_monitor_quota", return_value=None) as refresh:
+         patch("peerhub.cli.monitor_refresh.RefreshJob.start", return_value=None) as refresh:
         os.environ.pop("PEERHUB_MONITOR_PROBE", None)
         code, baseline, _ = e.run(db, *argv)
         assert code == 0 and json.loads(baseline.splitlines()[-1])["phase"] == "complete"

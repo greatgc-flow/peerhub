@@ -12,7 +12,7 @@ from .text import format_duration as format_duration, human_duration as human_du
 
 LOW_QUOTA_FRACTION = 0.10  # a pool with this fraction left or less is LOW in the monitor and diag (one source)
 QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the monitor refreshes before it, see MONITOR_REFRESH_LEAD_SECONDS
-CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS = 25  # Allow startup and the transcript scan within one deadline.
+CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS = 120  # Allow startup and the transcript scan within one deadline.
 QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS = 15
 QUOTA_PROBE_TIMEOUT_HELP = (f"Probe timeout in seconds (default {CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS} for Claude, "
                             f"{QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS} for other providers)")

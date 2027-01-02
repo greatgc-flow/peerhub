@@ -438,3 +438,33 @@ def test_backtest_reports_verdicts_and_silent_turns(tmp_path: Path, capsys: pyte
         assert expected in out
     assert path.read_bytes() == before
     assert backtest([str(tmp_path / "missing.db")]) == 2
+def test_lead_cache_line(monkeypatch):
+    from peerhub.cli.diag_plan_view import decision_environment
+    from peerhub.extensions import cache_estimate
+
+    monkeypatch.setattr(cache_estimate, "load_layers", lambda: [("fixture", {
+        "cache": {"cc": {"ttl_seconds": 3600, "write": 2.0, "after_ttl": "cold",
+                         "source": "https://example.com/rates", "checked": "2026-12-22"}},
+        "model_rates": {"fixture": {"input": 4.0, "cached": .2, "output": 5.0, "unit": "usd",
+                                    "source": "https://example.com/rates", "checked": "2026-12-22"}},
+    })])
+    session = {"id": "abcd1234", "tool": "cc", "alive": True, "state": None,
+               "context_tokens": 210_000, "model": "fixture", "context_at": 0}
+    leads = [{"session": session}, {"session": {**session, "id": "smaller", "context_tokens": 110_000}},
+             {"session": {**session, "context_tokens": 800_000, "model": "missing"}}]
+    frame = {"read_at": 2880, "groups": {"activity": {"data": {"leads": leads}}}}
+    note = decision_environment(frame)[1]["cache_line"]
+    assert note == (
+        "LEAD abcd1234 210k, cache ends in 12m: compact if pausing (~$0.04, then ~$1.68)")
+    assert len(note) < 80
+    frame["read_at"] = 2699
+    assert "cache_line" not in decision_environment(frame)[1]
+    frame["read_at"] = 6000
+    assert "expired 40m ago" in decision_environment(frame)[1]["cache_line"]
+    session["compacted_since_sample"] = True
+    assert "smaller" in decision_environment(frame)[1]["cache_line"]
+    leads[1]["session"]["state"] = "busy"
+    assert "cache_line" not in decision_environment(frame)[1]
+    monkeypatch.setattr(cache_estimate, "load_layers", lambda: [("fixture", {"cache": False})])
+    session.pop("compacted_since_sample")
+    assert "cache_line" not in decision_environment(frame)[1]

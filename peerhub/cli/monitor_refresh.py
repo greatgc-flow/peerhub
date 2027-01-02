@@ -13,22 +13,23 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Sequence, cast
 
-from peerhub._model_config import QUOTA_HEAD_START_SECONDS
 from peerhub.core.peer_kinds import ALIASES, CLI_PEER_ALIASES, QUOTA_CAPABLE_PEERS
-from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
+from peerhub.core.quota_policy import CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS, QUOTA_TTL_SECONDS
 
 if TYPE_CHECKING:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
+    from peerhub.extensions.quota_probes.common import ProbeCancellation
 
 MONITOR_REFRESH_JOIN_SECONDS = .75
 MONITOR_REFRESH_LEAD_SECONDS = 90
 MONITOR_TICK_SECONDS = 1.0
 MONITOR_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - MONITOR_REFRESH_LEAD_SECONDS
-MONITOR_PROBE_MAX_TIMEOUT_SECONDS = MONITOR_REFRESH_LEAD_SECONDS - MONITOR_TICK_SECONDS
-assert 0 < MONITOR_PROBE_MAX_TIMEOUT_SECONDS < MONITOR_REFRESH_LEAD_SECONDS < QUOTA_TTL_SECONDS
+# Allow the default Claude read plus startup, publication and a UI tick before evidence expires.
+CLAUDE_REFRESH_LEAD_SECONDS = CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS + 10
+CLAUDE_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - CLAUDE_REFRESH_LEAD_SECONDS
+assert 0 < MONITOR_REFRESH_LEAD_SECONDS < CLAUDE_REFRESH_LEAD_SECONDS < QUOTA_TTL_SECONDS
 
 QUOTA_REFRESH_COOLDOWN_SECONDS = 60
-DISPATCH_QUOTA_WAIT_SECONDS = QUOTA_HEAD_START_SECONDS
 # A peer whose refreshes keep answering without every required window (an agy pool it does not report, #1201) waits
 # twice as long after each further such refresh instead of reprobing every 60 seconds. The cap is the normal refresh
 # age, so the windows the partial refresh did report are refreshed before they expire.
@@ -36,9 +37,10 @@ PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS = MONITOR_QUOTA_MAX_AGE_SECONDS
 assert QUOTA_REFRESH_COOLDOWN_SECONDS <= PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
 
 
-def partial_refresh_cooldown(streak: int) -> int:
-    """Cooldown after the `streak`-th refresh in a row that missed a required window: 60, 120, then 210 seconds."""
-    return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS)
+def partial_refresh_cooldown(streak: int, *, peer: str | None = None) -> int:
+    """Double the cooldown up to the provider's normal refresh age."""
+    cap = CLAUDE_QUOTA_MAX_AGE_SECONDS if peer == "cc" else PARTIAL_REFRESH_MAX_COOLDOWN_SECONDS
+    return min(QUOTA_REFRESH_COOLDOWN_SECONDS << max(0, min(streak, 16) - 1), cap)
 
 
 def probe_backed_off(db_path: str | Path, peer: str) -> bool:
@@ -204,7 +206,7 @@ def _read_attempts(guard: QuotaRefreshGuard | bool) -> dict[str, tuple[float, in
     return guard.read_attempts(time.time(), QUOTA_MAX_AGE_SECONDS) if isinstance(guard, QuotaRefreshGuard) else {}
 
 
-def refresh_monitor_quota(args: argparse.Namespace, before_probe: Callable[[], None] | None = None) -> dict[str, Any] | None:
+def refresh_monitor_quota(args: argparse.Namespace, *, cancellation: ProbeCancellation | None = None) -> dict[str, Any] | None:
     """Preserve group freshness while giving failed providers their own retry deadline."""
     from peerhub.extensions import quota_capture
 
@@ -212,23 +214,24 @@ def refresh_monitor_quota(args: argparse.Namespace, before_probe: Callable[[], N
         return _recent_quota_peers(args.db, QUOTA_TTL_SECONDS, scopes)
 
     try:
-        with quota_capture.quota_refresh_lock(args.db) as acquired:
-            if not acquired:
+        guard = (quota_capture.quota_refresh_lock(args.db) if cancellation is None
+                 else quota_capture.quota_refresh_lock(args.db, cancelled=cancellation.cancelled))
+        with guard as acquired:
+            if not acquired or cancellation is not None and cancellation.cancelled():
                 return None
             attempts = _read_attempts(acquired)
             due, _ = _automatic_due(args.db, args.peers, fresh, group=True, attempts=attempts, sys_dir=args.sys_dir)
             if not due:
                 return None
-            if before_probe is not None:
-                before_probe()
             return _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
-                                          deadline_sec=args.timeout, retry_timeouts=True, caller="monitor_scripted")
+                                          deadline_sec=args.timeout, retry_timeouts=True, caller="monitor_scripted",
+                                          **({"cancellation": cancellation} if cancellation is not None else {}))
     except (OSError, sqlite3.Error):
         return None
 
 
 def refresh_dispatch_quota(db_path: Path, peer: str) -> None:
-    """Give advisory quota collection a short head start before dispatch."""
+    """Start advisory quota collection alongside dispatch."""
     from peerhub.extensions.quota_probes.common import ProbeCancellation
 
     cancel = ProbeCancellation()
@@ -269,7 +272,6 @@ def refresh_dispatch_quota(db_path: Path, peer: str) -> None:
     worker = Thread(target=refresh, daemon=True)
     atexit.register(stop)
     worker.start()
-    worker.join(DISPATCH_QUOTA_WAIT_SECONDS)
     if worker.is_alive():
         # Python only permits starting the cancellation thread before interpreter shutdown.
         Thread(target=cancel_at_exit, daemon=True).start()
@@ -338,7 +340,8 @@ class RefreshSchedule:
                 elif item["stored_state"] == "ABSENT" and str(payload.get("reason", "")).startswith(ABSENT_FACT_REASONS):
                     usable[pool] = age
             needed = required or pools.keys()
-            self._evidence_due[peer] = (now + MONITOR_QUOTA_MAX_AGE_SECONDS - max(usable[p] for p in needed)
+            max_age = CLAUDE_QUOTA_MAX_AGE_SECONDS if kind == "cc" else MONITOR_QUOTA_MAX_AGE_SECONDS
+            self._evidence_due[peer] = (now + max_age - max(usable[p] for p in needed)
                                         if needed and all(p in usable for p in needed) else now)
 
     def _due_at(self, peer: str) -> float:
@@ -415,7 +418,7 @@ class RefreshSchedule:
                 streak = 0
             if state != "measured":
                 self._failed_at[peer] = now
-                self.deferred((peer,), now, lock=False, cooldown=partial_refresh_cooldown(streak))
+                self.deferred((peer,), now, lock=False, cooldown=partial_refresh_cooldown(streak, peer=kind))
             else:
                 self._failed_at.pop(peer, None)
                 self._retry_at.pop(peer, None)
@@ -439,20 +442,22 @@ class RefreshJob:
     _active: ClassVar[RefreshJob | None] = None
 
     def __init__(self, args: argparse.Namespace, peers: tuple[str, ...], required: Mapping[str, set[str]], *,
-                 retry: tuple[str, ...]) -> None:
+                 retry: tuple[str, ...], scripted: bool = False) -> None:
         from peerhub.extensions.quota_probes.common import ProbeCancellation
 
         self.peers = peers
         self.backed_off: tuple[str, ...] = ()
         self.result: dict[str, Any] | None = None
         self._cancel = ProbeCancellation()
-        self._worker = Thread(target=self._run, args=(args, required, retry), name="peerhub-quota-refresh", daemon=True)
+        target, options = (self._run_scripted, (args,)) if scripted else (self._run, (args, required, retry))
+        self._worker = Thread(target=target, args=options, name="peerhub-quota-refresh", daemon=True)
 
     @classmethod
     def start(cls, args: argparse.Namespace, peers: tuple[str, ...], *,
-              required: Mapping[str, set[str]] | None = None, retry: tuple[str, ...] = ()) -> RefreshJob | None:
+              required: Mapping[str, set[str]] | None = None, retry: tuple[str, ...] = (),
+              scripted: bool = False) -> RefreshJob | None:
         job = cls(args, peers, required if required is not None else required_quota_pools(args.db, peers),
-                  retry=retry)
+                  retry=retry, scripted=scripted)
         try:
             with cls._lock:
                 if cls._active is not None:
@@ -471,6 +476,16 @@ class RefreshJob:
             if cls._active is self:
                 cls._active = None
 
+    def _run_scripted(self, args: argparse.Namespace) -> None:
+        try:
+            with closing(self._cancel):
+                self.result = refresh_monitor_quota(args, cancellation=self._cancel)
+        except Exception as exc:
+            if not self.cancelled():
+                self.result = {"status": "FAILED", "warnings": [type(exc).__name__], "_worker_exception": True}
+        finally:
+            self._release()
+
     def _run(self, args: argparse.Namespace, required: Mapping[str, set[str]], retry: tuple[str, ...]) -> None:
         from peerhub.extensions import quota_capture
 
@@ -487,12 +502,9 @@ class RefreshJob:
                     attempts=attempts, sys_dir=args.sys_dir,
                 )
                 self.peers = tuple(due)
-                timeout = args.timeout
-                if timeout is not None and timeout >= MONITOR_REFRESH_LEAD_SECONDS:
-                    timeout = MONITOR_PROBE_MAX_TIMEOUT_SECONDS
                 if self.peers:
                     result = _run_automatic_refresh(args.db, due, acquired, attempts, sys_dir=args.sys_dir,
-                                                    deadline_sec=timeout, cancellation=self._cancel, incremental=True,
+                                                    deadline_sec=args.timeout, cancellation=self._cancel, incremental=True,
                                                     caller="monitor_watch")
                     if not self.cancelled():
                         self.result = result

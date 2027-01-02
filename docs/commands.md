@@ -274,7 +274,7 @@ for its own `(mine N)` count. Compact token and byte displays use `K`, `M`, `G` 
 
 `diag --json` reports stream totals, counts by state and up to five stream IDs in `streams`. Use `diag --json --all` to include the full list at `sections.streams.data.streams`.
 
-`diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. If neither group has rows, it shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.
+`diag --plan --brief` shows peer, pool, effective LEFT and action for up to four eligible pools, followed by a single blocked-pool line. Eligible pools paced from a refill show its time and starting reserve, as in the full plan. The read-only `python -m tools.quota_report` uses that baseline for open-window PACE. If neither group has rows, the brief shows the omitted pool groups or indicates that there are no pool rows in scope. Use the full plan's PICK line for profile availability, including unverified mappings and top-tier exclusions.
 
 The full `diag --plan` prints one DECIDE line per CLI family before PICK.
 The line shows the default-bar value pick (`*`) or the best measured candidate and
@@ -288,7 +288,8 @@ and reason. The profile ID looks up its facts in `profiles`. When present, the
 candidate's pool ID matches `pools[].resource_pool_ref` for quota evidence. An
 eligible profile can have reason `no bench` or `below score bar`.
 Read `decision.host` for CPU, free RAM and whether to hold new lanes, and `decision.lead`
-for the latest measured lead context size. `decision.next` is the recommended profile.
+for the latest measured lead context size and the cache-expiry cue (`cache_line`) when a Claude lead qualifies.
+`decision.next` is the recommended profile.
 Published rates and benchmark evidence remain in `profiles[].rate` and
 `profiles[].bench` (keyed by profile ID). Text shows `?` for unavailable measurements.
 
@@ -304,6 +305,7 @@ is the earliest time PeerHub's `PICK` rules would choose a profile if a fresh re
 then shows the same use. It is an ISO 8601 UTC timestamp with fractional seconds when
 needed. The text rounds the clock time up to the next minute when needed. More use
 makes the real time later.
+If the retry needs a ceiling to expire, the plan names that condition even when a quota pool resets at the same time.
 `next.pool` names the pool waited for. The reason reads `resets ...` when that pool's
 reset is enough, and `not before ... if nothing more is used` otherwise. `diag` reads
 stored readings, so at that time run `peerhub observation refresh --peers PEER` and read

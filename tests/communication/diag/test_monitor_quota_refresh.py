@@ -366,25 +366,38 @@ class _Terminal(io.StringIO):
     ([], False, monitor_refresh.QUOTA_TTL_SECONDS, False),
     (["--no-probe"], False, None, False), ([], True, None, False),
 ])
-def test_finite_watch_retains_automatic_collection_cadence(monkeypatch, options, disabled, age, expected):
+def test_finite_watch_retains_automatic_collection_cadence(monkeypatch, options, disabled, age, expected, dispatch_worker):
     monkeypatch.setattr("sys.stdout", _Terminal())
     monkeypatch.setattr("peerhub._console.enable_vt", lambda: False)
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame", lambda *a, **kw: _frame([]))
     monkeypatch.setattr(diag_quota, "quota_items", lambda *a, **kw: [] if age is None else [
         {"kind": "quota", "subject_ref": "cc", "age_seconds": age}])
-    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db: nullcontext(True), raising=False)
+    monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda db, **kw: nullcontext(True), raising=False)
     monkeypatch.delenv("PEERHUB_MONITOR_PROBE", raising=False)
     if disabled:
         monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "off")
     calls = []
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota",
                         lambda db, peers, **kw: calls.append((peers, kw)) or {"status": "OK"})
-    assert main(["--db", __file__, "monitor", "--group", "capacity", "--peers", "cc", "--cycles", "1", *options]) == 0
+    assert main(["--db", __file__, "monitor", "--group", "capacity", "--peers", "cc", "--cycles", "2",
+                 "--interval-seconds", "0.001", *options]) == 0
     assert bool(calls) is expected
 
 
-def test_dispatch_skips_when_guard_is_busy_or_peer_refreshed(monkeypatch):
+@pytest.fixture
+def dispatch_worker(monkeypatch):
+    start = monitor_refresh.Thread.start
+
+    def start_and_finish(worker):
+        start(worker)
+        worker.join(5)
+        assert not worker.is_alive()
+
+    monkeypatch.setattr(monitor_refresh.Thread, "start", start_and_finish)
+
+
+def test_dispatch_skips_when_guard_is_busy_or_peer_refreshed(monkeypatch, dispatch_worker):
     monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: pytest.fail("unexpected refresh"))
     attempts = []
 
@@ -439,7 +452,7 @@ def test_dispatch_freshness_reads_only_latest_quota_for_the_peer(monkeypatch, ro
 
 
 @pytest.mark.parametrize("failure", ["reader", "collector"])
-def test_dispatch_refresh_failure_is_quiet(monkeypatch, capsys, failure):
+def test_dispatch_refresh_failure_is_quiet(monkeypatch, capsys, failure, dispatch_worker):
     calls = []
 
     def fail(*args, **kwargs):
@@ -468,7 +481,9 @@ def test_dispatch_does_not_wait_for_a_blocked_collector(monkeypatch, tmp_path):
 
     monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", collect)
     try:
-        monitor_refresh.refresh_dispatch_quota(db, "cc")
+        with monkeypatch.context() as patch:
+            patch.setattr(monitor_refresh.Thread, "join", lambda *a, **k: pytest.fail("dispatch joined the probe"))
+            monitor_refresh.refresh_dispatch_quota(db, "cc")
         assert collecting.wait(1) and not done.is_set()
         with quota_capture.quota_refresh_lock(db, wait=False) as acquired:
             assert not acquired
@@ -782,7 +797,7 @@ def test_automatic_retry_waits_from_collection_completion(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("scripted", [False, True])
-def test_due_failure_overrides_freshness_and_alias_recovery_clears_it(tmp_path, monkeypatch, scripted):
+def test_due_failure_overrides_freshness_and_alias_recovery_clears_it(tmp_path, monkeypatch, scripted, dispatch_worker):
     from types import SimpleNamespace
 
     from peerhub.core.store import CoreStore

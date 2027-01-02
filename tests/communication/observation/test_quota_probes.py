@@ -316,7 +316,7 @@ def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monke
     assert rows[0].evidence.state == EvidenceState.ERROR
     assert rows[0].extra["reason"] == "claude_usage_settings_unsupported"
     assert claude.poll_claude_account().state == EvidenceState.MEASURED
-    assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 25),
+    assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 120),
                      (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 9)]
 
 
