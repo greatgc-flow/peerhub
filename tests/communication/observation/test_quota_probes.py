@@ -301,8 +301,6 @@ def test_real_claude_version_lookup_uses_restricted_launcher(monkeypatch):
 def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monkeypatch, diagnostic):
     calls = []
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
-    times = iter([0.0, 0.0, 10.0, 11.0])
-    monkeypatch.setattr(claude, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(times))}))
 
     def run(_self, argv, _timeout, _cancellation, **_options):
         calls.append((argv, _timeout))
@@ -317,7 +315,7 @@ def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monke
     assert rows[0].extra["reason"] == "claude_usage_settings_unsupported"
     assert claude.poll_claude_account().state == EvidenceState.MEASURED
     assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 120),
-                     (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 9)]
+                     (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 10)]
 
 
 @pytest.mark.parametrize("retry", [False, True], ids=["initial-auth", "auth-retry"])
@@ -365,6 +363,256 @@ def test_claude_auth_deadline_expires_during_companion_wait(monkeypatch, retry):
     assert waits == ([8.0] if retry else [10.0])
     assert result.state == EvidenceState.ERROR
     assert result.payload["reason"] == "timeout"
+
+
+@pytest.mark.parametrize("construction_seconds", [4, 10], ids=["lookup-expires", "construction-expires"])
+def test_auth_discovery_consumes_original_deadline(monkeypatch, construction_seconds):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    now = 0.0
+    lookups = []
+    starts = []
+    launcher = claude.ClaudeProbeLauncher(None)
+
+    def construct(_sys_dir):
+        nonlocal now
+        now += construction_seconds
+        return launcher
+
+    def discover(*_):
+        nonlocal now
+        lookups.append(now)
+        now = 10.0
+        return [sys.executable]
+
+    def spawn(*_a, **_k):
+        starts.append(now)
+        return SimpleNamespace(communicate=lambda **_: ('{"loggedIn":true}', ""), returncode=0)
+
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(claude, "ClaudeProbeLauncher", construct)
+    monkeypatch.setattr(common, "launch_command", discover)
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: True)
+
+    reading = claude.poll_claude_account()
+    assert starts == []
+    assert lookups == ([4] if construction_seconds == 4 else [])
+    assert reading.payload["reason"] == "timeout"
+
+
+def test_auth_retry_never_rebases_deadline(monkeypatch):
+    from contextlib import nullcontext
+    from threading import Condition
+    from types import SimpleNamespace
+
+    now = 0.0
+    deadlines, budgets, waits = [], [], []
+    launcher = claude.ClaudeProbeLauncher(None)
+    original_run = launcher.run
+
+    class ExitConfirmation(Condition):
+        def wait(self, timeout=None):
+            nonlocal now
+            waits.append(timeout)
+            now += 1
+            launcher._finishing = 0
+
+    def run(args, timeout, cancellation, *, attempt=None):
+        nonlocal now
+        now += 1
+        deadlines.append((attempt.started if attempt is not None else now) + timeout)
+        launcher._finishing = 1
+        return original_run(args, timeout, cancellation, attempt=attempt)
+
+    def spawn(_cancellation, argv, **_options):
+        nonlocal now
+        now += 1
+        rejected = "--setting-sources=" in argv
+
+        def communicate(timeout):
+            budgets.append(timeout)
+            return ("", "unknown option --setting-sources") if rejected else ('{"loggedIn":true}', "")
+
+        return SimpleNamespace(communicate=communicate, returncode=2 if rejected else 0)
+
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
+    monkeypatch.setattr(launcher, "_lock", ExitConfirmation())
+    monkeypatch.setattr(launcher, "run", run)
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: True)
+
+    assert claude.poll_claude_account(launcher=launcher).state == EvidenceState.MEASURED
+    assert deadlines == [10, 10]
+    assert waits == [9, 6]
+    assert budgets == [7, 4]
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["initial-auth", "auth-retry"])
+def test_auth_cancelled_during_companion_wait_starts_nothing(monkeypatch, retry):
+    from contextlib import nullcontext
+    from threading import Condition
+    from types import SimpleNamespace
+
+    launcher = claude.ClaudeProbeLauncher(None)
+    cancellation = common.ProbeCancellation()
+    waits, starts, failures = [], [], []
+    failure = common.account_failure
+
+    class ExitConfirmation(Condition):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            cancellation.stop()
+            launcher._finishing = 0
+
+    def spawn(_cancellation, argv, **_options):
+        starts.append((argv[1:], cancellation.cancelled()))
+        return SimpleNamespace(communicate=lambda **_: ("", "unknown option --setting-sources"), returncode=2)
+
+    def finish(*_):
+        launcher._finishing += 1
+        return True
+
+    def record_failure(*args):
+        failures.append(args)
+        return failure(*args)
+
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
+    monkeypatch.setattr(launcher, "_lock", ExitConfirmation())
+    monkeypatch.setattr(launcher, "_finishing", 0 if retry else 1)
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", finish)
+    monkeypatch.setattr(common, "account_failure", record_failure)
+
+    reading = None
+    try:
+        reading = claude.poll_claude_account(launcher=launcher, cancellation=cancellation)
+    except common.ProbeInterrupted:
+        pass
+    assert starts == ([(["--setting-sources=", "auth", "status"], False)] if retry else [])
+    assert reading is None and failures == []
+    assert len(waits) == 1 and 0 < waits[0] <= 0.1
+
+
+def test_native_finish_none_blocks_cleanup_and_reuse(monkeypatch):
+    from types import SimpleNamespace
+
+    launcher = claude.ClaudeProbeLauncher(None)
+    starts, removals = [], []
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(launcher, "_directory", SimpleNamespace(
+        name="owned-fixture", cleanup=lambda: removals.append(True)))
+
+    def spawn(*_a, **_k):
+        starts.append(True)
+        return SimpleNamespace(communicate=lambda **_: ('{"loggedIn":true}', ""), returncode=0)
+
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "is_native_probe", lambda _: True)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: None)
+
+    reading = claude.poll_claude_account(launcher=launcher)
+    second = claude.poll_claude_account(launcher=launcher)
+    warning = launcher.close()
+    assert [reading.payload.get("reason"), second.payload.get("reason")] == ["tree_exit_unconfirmed"] * 2
+    assert starts == [True] and removals == []
+    assert warning == "claude_probe_scratch_cleanup_failed"
+
+
+@pytest.mark.parametrize("primary", [None, subprocess.TimeoutExpired, common.ProbeInterrupted,
+                                     KeyboardInterrupt, SystemExit])
+def test_native_finish_exception_preserves_primary_failure(monkeypatch, primary):
+    from types import SimpleNamespace
+
+    launcher = claude.ClaudeProbeLauncher(None)
+    starts = []
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(launcher, "_directory", SimpleNamespace(name="owned-fixture", cleanup=lambda: None))
+
+    def communicate(timeout):
+        if primary is subprocess.TimeoutExpired:
+            raise primary("fixture", timeout)
+        if primary is common.ProbeInterrupted:
+            raise primary("fixture")
+        return "", ""
+
+    def spawn(*_a, **_k):
+        starts.append(True)
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    def finish(*_):
+        if primary in (KeyboardInterrupt, SystemExit):
+            raise primary()
+        raise OSError("finish failed")
+
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "is_native_probe", lambda _: True)
+    monkeypatch.setattr(common, "finish_probe", finish)
+
+    with pytest.raises(primary or common.ProbeTreeExitUnconfirmed):
+        launcher.run_version(1, None)
+    assert launcher._finishing == launcher._active == 0
+    with pytest.raises(common.ProbeTreeExitUnconfirmed):
+        launcher.run_version(1, None)
+    assert starts == [True]
+    assert launcher.close() == "claude_probe_scratch_cleanup_failed"
+
+
+def test_deferred_close_warns_once_without_removal(monkeypatch, caplog):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Condition, Event
+    from types import SimpleNamespace
+
+    launcher = claude.ClaudeProbeLauncher(None)
+    finishing, waiting, resume = Event(), Event(), Event()
+    starts, removals = [], []
+
+    class ExitConfirmation(Condition):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    def spawn(*_a, **_k):
+        starts.append(True)
+        return SimpleNamespace(communicate=lambda **_: ("", ""), returncode=0)
+
+    def finish(*_):
+        finishing.set()
+        assert resume.wait(10)
+        return False
+
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+    monkeypatch.setattr(launcher, "_directory", SimpleNamespace(
+        name="owned-fixture", cleanup=lambda: removals.append(True)))
+    monkeypatch.setattr(launcher, "_lock", ExitConfirmation())
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "is_native_probe", lambda _: True)
+    monkeypatch.setattr(common, "finish_probe", finish)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(launcher.run_version, 10, None)
+        try:
+            assert finishing.wait(10)
+            companion = executor.submit(launcher.run_version, 10, None)
+            assert waiting.wait(10)
+            assert launcher.close() is None
+        finally:
+            resume.set()
+        for result in (first, companion):
+            with pytest.raises(common.ProbeTreeExitUnconfirmed):
+                result.result(timeout=10)
+
+    warning = "claude_probe_scratch_cleanup_failed"
+    assert caplog.messages.count(warning) == 1
+    assert launcher.close() == launcher.close() == warning
+    assert caplog.messages.count(warning) == 1
+    assert starts == [True] and removals == []
 
 
 def test_claude_refresh_reports_scratch_cleanup_failure_without_masking_commit(monkeypatch):
@@ -435,8 +683,11 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
     monkeypatch.setattr(common, "spawn_probe", lambda *_a, **_k: SimpleNamespace(
         communicate=communicate, returncode=1 if outcome == "crash" else 0))
     monkeypatch.setattr(common, "finish_probe", lambda *_: False)
-    with pytest.raises(OSError, match="tree exit"):
+    expected = type(errors[outcome]) if outcome in errors else common.ProbeTreeExitUnconfirmed
+    with pytest.raises(expected) as failure:
         launcher.run(["/usage"], 1, None)
+    if outcome in errors:
+        assert failure.value is errors[outcome]
     assert lease_released == []
 
 

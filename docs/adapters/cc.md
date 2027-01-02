@@ -129,6 +129,11 @@ Also outside the promise: hard links, mods that can approve a denied call (Claud
 See the [shared verification and troubleshooting reference](peer-cli-reference.md#verify-and-troubleshoot)
 for refresh commands, usage report rendering and vendor limitations.
 
+Claude account checks use one deadline for launcher discovery and both possible `auth status` attempts.
+PeerHub retries only if Claude explicitly rejects `--setting-sources=` and time remains.
+Process-tree termination has a separate bounded grace period. If native tree exit is unconfirmed,
+PeerHub retains the probe scratch directory and refuses further launches from that launcher.
+
 If Claude Code refuses a moved or newly installed executable, check
 `denied_actions` and the provider error for the affected command. In the lead's
 shell, `claude accept-program` lists program changes. Verify the executable's
