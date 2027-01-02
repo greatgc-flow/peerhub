@@ -91,11 +91,13 @@ runs no model prompt and spends no quota. The lead signs off every judgment
 item. A finding from (a) or (b) that changes safety also needs one independent
 peer review before the lead ticks its box.
 
-1. **Write the report.** From the verified candidate checkout, use the digest
+1. **Write the report.** From the clean, verified candidate checkout, use the digest
    printed by the release flow and run
    `python -m tools.prerelease_check --version X.Y.Z --receipt-sha256 DIGEST --out .peerhub/work/prerelease-X.Y.Z.md`
    (add `--since vA.B.C` when the latest tag is not the last cut). Pass: exit 0
    and the report lists sections 1 to 6, the candidate HEAD, and receipt SHA-256.
+   Collection requires a clean checkout at both ends and refuses to write a report
+   if HEAD changes during collection.
 2. **Provider versions.** Read report section 1. Pass: each of cc, cx and ag is
    `match`; a `drift` or failure row is explained in item 6. The report, CLI surface
    scan, event-shape version check and model ping give provider version and help commands
@@ -115,9 +117,10 @@ peer review before the lead ticks its box.
    event-shape probe from item 2 passes for that family on that version; this is a manual
    step that `update` does not enforce.
 4. **PeerHub CLI surface.** Read report section 3 (help and explain output
-   since the tag, from `tools/cli_snapshot`) and section 4 (pending
-   `changelog.d` fragments). Also run `python -m tools.cli_snapshot --check`.
-   Pass: snapshot check exits 0 and each changed output has a fragment.
+   since the tag, from `tools/cli_snapshot`) and section 4 (the target version's
+   prepared changelog entries and any pending `changelog.d` fragments).
+   Also run `python -m tools.cli_snapshot --check`.
+   Pass: snapshot check exits 0 and each changed output has an entry or fragment in section 4.
 5. **Launch options.** Read report section 5. Pass: every recorded probe is
    `PASS`, or none is recorded and no launch option changed since the tag.
    Live reprobing (`peerhub probe --live --only PEER.OPTION`) spends quota and
@@ -137,7 +140,8 @@ peer review before the lead ticks its box.
      `web_search` default, the Claude Code mv rule in 2.1.340 and model
      fallback in 2.1.345).
    - (c) PeerHub CLI: pass when every changed help, usage, explain and guide
-     output matches a changelog fragment and nothing unusual remains unfiled.
+     output matches a prepared changelog entry or pending fragment in section 4
+     and nothing unusual remains unfiled.
 7. **Publish with the signed report.** Run
    `python -m tools.release_flow run --version X.Y.Z --publish --checklist .peerhub/work/prerelease-X.Y.Z.md`.
    Immediately before publication, the flow requires one version, one HEAD
@@ -170,6 +174,13 @@ preparation PR sets the package version and the STATUS source heading, folds
 the fragments into the new version section in lexical filename order, and
 deletes the folded files. Fragments merged while that PR is open go into the
 next cut. The release-notes tests use the package version to select the section.
+
+You can also prepare the version in the change PR. In that PR, update the
+package version and `docs/STATUS.md` source heading, fold the release's notes
+into the new version section of `CHANGELOG.md`, and remove the folded fragments.
+This uses one PR and one candidate CI run when its verified same-tree evidence
+is reused after merge. Review the prepared version's entries alongside any
+pending fragments in section 4 of the pre-release report.
 
 If a change on main conflicts with the open preparation PR, close the PR, delete
 its `rel/VERSION-prepare` branch and rerun with `--abandon-stale`.

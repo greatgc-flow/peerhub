@@ -1,1 +1,0 @@
-- Clarify which monitor options apply to automatic refresh during multi-cycle terminal watch.

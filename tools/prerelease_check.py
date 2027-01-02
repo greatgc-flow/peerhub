@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.provider_probe import run_provider_version, timeout_detail
+from tools.release_notes import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = "tests/golden/cli"
@@ -41,8 +42,8 @@ JUDGMENT_ITEMS: tuple[tuple[str, str, str], ...] = (
      "and the baseline is refreshed with `python -m tools.cli_surface update` in the same PR",
      "lead"),
     ("c-cli-surface",
-     "(c) every changed PeerHub help, usage, explain and guide output in section 3 matches a changelog fragment "
-     "in section 4, and nothing unusual remains unfiled",
+     "(c) every changed PeerHub help, usage, explain and guide output in section 3 matches a changelog entry "
+     "or pending fragment in section 4, and nothing unusual remains unfiled",
      "lead"),
     ("safety-peer-review",
      "an (a) or (b) finding that changes safety has one independent peer review recorded, or there is no such "
@@ -126,8 +127,13 @@ def git(root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return subprocess.run(["git", *args], cwd=root, input=stdin, capture_output=True, check=True, timeout=60).stdout
 
 
-def last_tag(root: Path) -> str:
-    return git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*").decode().strip()
+def last_tag(root: Path, head: str) -> str:
+    return git(root, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", head).decode().strip()
+
+
+def require_clean_checkout(root: Path) -> None:
+    if git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("pre-release report collection requires a clean checkout")
 
 
 def golden_at(root: Path, tag: str) -> dict[str, str]:
@@ -188,6 +194,7 @@ class Report:
     sources: list[str]
     fragments: list[tuple[str, str]]
     probes: list[tuple[str, str, str, str]]
+    prepared_notes: str = ""
 
 
 def _cell(text: object) -> str:
@@ -230,7 +237,9 @@ def render(report: Report, *, receipt_sha256: str | None = None) -> str:
         for name, _, diff in report.surface:
             out += ["", f"<details><summary>{name}</summary>", "", "```diff", diff.rstrip("\n"), "```", "</details>"]
     out += ["", "Changed CLI and guidance sources: " + (", ".join(f"`{path}`" for path in report.sources) or "none")]
-    out += ["", "## 4. Pending changelog fragments", ""]
+    out += ["", "## 4. Changelog evidence", "",
+            f"### Prepared changelog for {report.version}", "", report.prepared_notes or "None.",
+            "", "### Pending changelog fragments", ""]
     out += [f"- `{name}`: {_cell(text)}" for name, text in report.fragments] or ["None."]
     out += ["", "## 5. Recorded launch-option probes", ""]
     if report.probes:
@@ -265,20 +274,32 @@ def signoff_errors(text: str, version: str, *, head: str, receipt_sha256: str) -
     return errors
 
 
-def collect(root: Path, since: str, version: str, *, offline: bool,
+def collect(root: Path, since: str | None, version: str, *, offline: bool,
             surface_runner: Callable[[str], SurfaceRun] = run_cli_surface) -> Report:
     from tools.cli_snapshot import capture as capture_surface
 
+    head = git(root, "rev-parse", "HEAD").decode().strip()
+    require_clean_checkout(root)
+    since = since or last_tag(root, head)
     before = golden_at(root, since)
-    sources = git(root, "diff", "--name-only", since, "--", *CLI_SOURCES).decode().split()
-    return Report(
-        version=version, since=since, head=git(root, "rev-parse", "HEAD").decode().strip(),
+    sources = git(root, "diff", "--name-only", since, head, "--", *CLI_SOURCES).decode().split()
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    try:
+        prepared_notes = release_notes(changelog, version).strip()
+    except ValueError:  # A preliminary report can precede version preparation.
+        prepared_notes = ""
+    report = Report(
+        version=version, since=since, head=head,
         generated=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         versions=provider_versions(offline),
         cli_surface=[SurfaceRun(command, None, ()) if offline else surface_runner(command) for command in ("status", "check")],
         surface=surface_diff(before, capture_surface()) if before else None, sources=sources,
-        fragments=fragments(root), probes=launch_probes(),
+        fragments=fragments(root), probes=launch_probes(), prepared_notes=prepared_notes,
     )
+    require_clean_checkout(root)
+    if git(root, "rev-parse", "HEAD").decode().strip() != head:
+        raise ValueError("HEAD changed during pre-release report collection")
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -294,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.receipt_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", args.receipt_sha256) is None:
         parser.error("--receipt-sha256 needs 64 lowercase hexadecimal digits")
     try:
-        report = render(collect(ROOT, args.since or last_tag(ROOT), args.version, offline=args.offline),
+        report = render(collect(ROOT, args.since, args.version, offline=args.offline),
                         receipt_sha256=args.receipt_sha256)
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
         print(f"prerelease check failed: {exc}", file=sys.stderr)
