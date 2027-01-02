@@ -1,4 +1,0 @@
-- CX parse errors now name unknown items that started before the reply failed to parse (#1475).
-- Antigravity recognizes the zero-work invalid-model result and reports zero-work `/credits` errors as unavailable (#1478).
-- Local ask errors include the extended SQLite code, selected store and known send state (#1438).
-- Exclusive-root guidance explains hard links in local Git clones and the shared-clone workaround. Permissions guidance covers CX delete limits (#1461, #987).

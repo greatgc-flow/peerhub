@@ -1,2 +1,0 @@
-- Give Claude quota collection a 25-second default and record fixed failure diagnostics, including the phase of a timeout.
-- Share automatic quota retry cooldowns across dispatch and monitor, including when saving a capture fails.

@@ -8,6 +8,25 @@ they do not claim new validation or publication evidence.
 
 ## [Unreleased]
 
+## [0.47.31] - 2027-01-02
+
+- CX parse errors now name unknown items that started before the reply failed to parse (#1475).
+- Antigravity recognizes the zero-work invalid-model result and reports zero-work `/credits` errors as unavailable (#1478).
+- Local ask errors include the extended SQLite code, selected store and known send state (#1438).
+- Exclusive-root guidance explains hard links in local Git clones and the shared-clone workaround. Permissions guidance covers CX delete limits (#1461, #987).
+- Record fixed failure diagnostics for Claude quota collection, including the phase of a timeout.
+- Share automatic quota retry cooldowns across dispatch and monitor, including when saving a capture fails.
+- Claude quota reads allow 120 seconds by default. Ask dispatch and monitor frames continue during automatic quota collection, and monitor shows when a read is still running.
+- Single-cycle monitor watches read committed quota evidence. Run `peerhub observation refresh` to collect fresh readings explicitly.
+- `diag --plan` reports the first eligible PACE retry instant in JSON and retains the ceiling-expiry condition when a quota reset coincides with it. (#1468)
+- The quota report uses the stored refill baseline for open-window PACE, and `diag --plan --brief` shows the baseline with eligible pools.
+- The plan and monitor show a cache-expiry cue for eligible Claude leads. (#1295)
+- Label the age of failed quota readings and show the recorded reason code and a retry command.
+- Support JSON for default and pace `diag --plan --pick`, including the reason when no profile qualifies.
+- Collect quota once per account when a refresh names both a peer and its alias, and show the result under both names.
+- Require pre-release sign-off for the verified candidate commit and staged receipt before publication.
+- Document how to check the installed PeerHub version from a Windows source checkout.
+
 ## [0.47.30] - 2027-01-01
 
 - Claude quota probes fall back to the system temp folder when the caller's temp folder is inside a project or cannot be used.

@@ -1,2 +1,0 @@
-- Require pre-release sign-off for the verified candidate commit and staged receipt before publication.
-- Document how to check the installed PeerHub version from a Windows source checkout.
