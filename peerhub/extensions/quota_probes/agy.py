@@ -267,11 +267,10 @@ def _agy_report_is_clean(text: str) -> bool:
     return True
 
 
-def _agy_usage_violation(text: str, command_name: str = "usage") -> Optional[tuple[str, dict[str, Any]]]:
+def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage") -> Optional[tuple[str, dict[str, Any]]]:
     """Evaluate the RAW print-mode envelope of `agy -p /usage`: a proper slash-command run has command.name == "usage", zero tokens and
     zero turns. Anything else means the text may have gone to a real model turn (quota burn) or is not the command: (evidence_ref, extra)
     or None when the run is clean/unparseable (unparseable keeps the legacy non-JSON behaviour)."""
-    env = common.json_object_from_output(text)
     if env is None:
         return None
     usage_raw, command_raw = env.get("usage"), env.get("command")
@@ -377,7 +376,7 @@ def poll_agy_usage(
                     timeout=deadline_sec + (AGY_USAGE_EXIT_GRACE_SECONDS if grace else 0),
                     cancellation=cancellation,
                 )
-                violation = _agy_usage_violation(completed.stdout)  # whatever the exit code: tokens may be spent either way
+                violation = _agy_usage_violation(common.json_object_from_output(completed.stdout))
                 if violation is not None:
                     ref, extra = violation
                     return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at_now, freshness_ttl, peer="ag",
@@ -610,14 +609,23 @@ def poll_agy_account(*, clock: Optional[Callable[[], float]] = None, deadline_se
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
     except (OSError, subprocess.SubprocessError, ValueError):
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "spawn_failed")
-    violation = _agy_usage_violation(completed.stdout, "credits")  # whatever the exit code: tokens may be spent either way
+    envelope = common.json_object_from_output(completed.stdout)
+    if envelope is not None and envelope.get("status") == "ERROR" and "command" not in envelope:
+        usage = envelope.get("usage")
+        if isinstance(usage, dict):
+            counters = cast(dict[str, Any], usage)
+            values = [envelope.get("num_turns"), counters.get("total_tokens"), *(
+                value for key, value in counters.items() if key.endswith("_tokens") and key != "total_tokens"
+            )]
+            if all(type(value) in (int, float) and value == 0 for value in values):
+                return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "no_credit_information")
+    violation = _agy_usage_violation(envelope, "credits")  # tokens may be spent regardless of the exit code
     if violation is not None:
         violation_ref, extra = violation
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, str(extra.get("reason") or "envelope_violation"),
                                       str(extra.get("warning") or "") or None, evidence_ref=violation_ref)
     if completed.returncode != 0:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "nonzero_exit")
-    envelope = common.json_object_from_output(completed.stdout)
     if envelope is None:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "unparseable")
     if str(envelope.get("status") or "").upper() != "SUCCESS":

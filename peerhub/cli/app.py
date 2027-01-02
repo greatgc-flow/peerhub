@@ -229,6 +229,7 @@ def main(argv: list[str] | None = None, prog: str = "peerhub") -> int:
         if chain_binding_payload is not None and (args.subcommand != "ask" or batch_timeout_payload is None):
             raise ValueError("chain binding requires a scoped batch ask worker")
         if args.subcommand == "ask":
+            args.ask_send_state = "not_sent"
             args.batch_timeout_payload = batch_timeout_payload
             args.chain_binding_payload = chain_binding_payload
             ask_cmd.validate_ask_args(args, parser)

@@ -364,6 +364,22 @@ def test_ag_credits_envelope_violations_are_not_trusted(monkeypatch, tmp_path, s
     assert reading.payload.get("endpoint_access") is None
 
 
+@pytest.mark.parametrize("turns,tokens,state,reason", [
+    (0, 0, EvidenceState.UNAVAILABLE, "no_credit_information"),
+    (1, 0, EvidenceState.ERROR, "agy_usage_consumed_tokens"),
+    (0, 1, EvidenceState.ERROR, "agy_usage_consumed_tokens"),
+    (None, 0, EvidenceState.ERROR, "agy_usage_not_a_command"),
+])
+def test_ag_credits_error_without_command_requires_proven_zero_work(monkeypatch, tmp_path, turns, tokens, state, reason):
+    envelope = {"status": "ERROR", "num_turns": turns, "usage": {"total_tokens": tokens},
+                "response": "", "error": "no credit information for this account"}
+    patch_agy(monkeypatch, json.dumps(envelope), returncode=1)
+    reading = poll_agy_account(clock=lambda: NOW, sys_dir=tmp_path / "_sys")
+    assert reading.state == state and reading.payload["reason"] == reason
+    assert reading.payload.get("endpoint_access") is None
+    assert bool(reading.warning) == (state == EvidenceState.ERROR)
+
+
 def test_ag_token_use_is_flagged_for_the_existing_monitor_stop(monkeypatch, tmp_path):
     patch_agy(monkeypatch, json.dumps({"usage": {"total_tokens": 5}, "command": {"name": "credits"}}))
     reading = poll_agy_account(clock=lambda: NOW, sys_dir=tmp_path / "_sys")

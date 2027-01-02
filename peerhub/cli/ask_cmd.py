@@ -341,6 +341,20 @@ def report_ask_error(
     facts = _outcome_facts(result, message, exception)
     if reason := facts.get("reason"):
         result["error"] = {"reason": reason}
+    if isinstance(exception, sqlite3.DatabaseError):
+        from peerhub.core.text import clean_text
+
+        cause = exception.__cause__
+        sqlite_error = cause if isinstance(cause, sqlite3.DatabaseError) else exception
+        storage = {
+            "sqlite_errorcode": getattr(sqlite_error, "sqlite_errorcode", None),
+            "sqlite_errorname": getattr(sqlite_error, "sqlite_errorname", None),
+            "store": db_arg if getattr(args, "db_source", None) is not None else None,
+            "send_state": getattr(args, "ask_send_state", "not_sent"),
+        }
+        result.setdefault("error", {})["storage"] = storage
+        message += " (" + ", ".join(f"{key}={clean_text(value) if value is not None else 'unknown'}"
+                                    for key, value in storage.items()) + ")"
     _set_output_error(result, hint, code=code, message=message)
     if _summary(args) or _compact(args):
         if facts["class"] == "failed" and (_summary(args) or action is not None):
@@ -348,6 +362,8 @@ def report_ask_error(
         _print_ask_result(args, result, facts, rc, hint,
                           prespawn_reason=_prespawn_reason(result, message, exception))
         if _compact(args):
+            if isinstance(exception, sqlite3.DatabaseError):
+                error_line(guidance_code or code, message, hint)
             mark_ask_terminal(args, rc, code)
             return
     if args.receipt_only:
@@ -1048,7 +1064,9 @@ def run_ask(args: argparse.Namespace) -> int:
         if getattr(args, "host_check", None) is not None:
             worker_options.update(host_check=args.host_check, host_check_args=args.host_check_arg)
         def wait_for_resources(acquire: Callable[[bool], ClaimToken | None]) -> ClaimToken:
-            return _wait_for_ask_resources(acquire, notice=notice)
+            claim = _wait_for_ask_resources(acquire, notice=notice)
+            args.ask_send_state = "unknown"  # from here the ask can dispatch before handing back a receipt
+            return claim
 
         def checkpoint_notice(remaining: float) -> None:
             notice(f"Ask checkpoint: {remaining:.0f}s until the total limit. Keep the request ID for recovery.",
@@ -1065,21 +1083,32 @@ def run_ask(args: argparse.Namespace) -> int:
             turn_options["exclusive_writable_root"] = args.exclusive_writable_root
         if getattr(args, "read_dirs", None):
             turn_options["read_dirs"] = args.read_dirs
-        result = _direct_ask(ask)(args.db, args.peer, args.prompt, stream_id=args.stream_id, request_id=args.request_id,
-                     allow_heavy=args.allow_heavy, timeout_s=args.timeout_seconds,
-                     fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
-                     on_output=show_output if text_output else None, on_stream_budget=None,
-                     notice_alias=terminal_notices, probe_quota=args.probe_quota,
-                     dry_run=bool(args.dry_run), on_closed=report_closed, **turn_options, **worker_options)
+
+        def dispatch(prompt: str, **options: Any) -> dict[str, Any]:
+            args.ask_send_state = "not_sent"
+            result = _direct_ask(ask)(args.db, args.peer, prompt, **options)
+            if result.get("record_id") and result["record_id"] == result.get("requested_record_id"):
+                if result.get("certainty") == "NOT_STARTED" or result.get("status") == "not_executed":
+                    args.ask_send_state = "not_sent"
+                elif result.get("certainty") == "TERMINAL":
+                    args.ask_send_state = "sent"
+            return result
+
+        result = dispatch(args.prompt, stream_id=args.stream_id, request_id=args.request_id,
+                          allow_heavy=args.allow_heavy, timeout_s=args.timeout_seconds,
+                          fresh=args.fresh, session=args.session, query_file=query_files[-1] if query_files else None,
+                          on_output=show_output if text_output else None, on_stream_budget=None,
+                          notice_alias=terminal_notices, probe_quota=args.probe_quota,
+                          dry_run=bool(args.dry_run), on_closed=report_closed, **turn_options, **worker_options)
         if getattr(args, "host_check_retries", 0) and not args.dry_run:
             def retry_ask(prompt: str, **options: Any) -> dict[str, Any]:
-                return _direct_ask(ask)(
-                    args.db, args.peer, prompt, author=args.author, workspace=args.workspace, model=args.model,
+                return dispatch(
+                    prompt, author=args.author, workspace=args.workspace, model=args.model,
                     effort=args.effort, profile=args.profile, silence_timeout_s=args.silence_timeout_seconds,
                     writable=args.writable, add_dirs=args.add_dir, task_class=args.task_class,
                     usage_phase=args.usage_phase, expect_paths=args.expect_paths, max_bytes=args.max_output_bytes,
                     on_output=show_output if text_output else None,
-                    launch_gate=lambda acquire: _wait_for_ask_resources(acquire, notice=notice),
+                    launch_gate=wait_for_resources,
                     before_dispatch=refresh_dispatch_quota, notice_alias=terminal_notices, orphan_receipts=True,
                     host_check=args.host_check, host_check_args=args.host_check_arg, on_closed=report_closed, **options)
             result = _retry_host_check(args, result, retry_ask, notice)

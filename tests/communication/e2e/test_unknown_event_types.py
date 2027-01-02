@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from contextlib import closing
 
 import pytest
@@ -12,6 +13,30 @@ from peerhub.extensions.ask import ask
 from tests.communication.fakes import FakeRuntimeTarget
 
 NAMES = ["future.event", "item:future_item"]
+
+
+def test_started_only_cx_items_are_named_in_ask_and_result(tmp_path, monkeypatch, capsys):
+    from peerhub.extensions import ask as ask_module
+    from peerhub.extensions.adapters import CliRuntimeTarget
+
+    events = [{"type": "thread.started", "thread_id": "session-1"}, {"type": "turn.started"},
+              {"type": "item.started", "item": {"id": "i1", "type": "sub_agent_activity"}},
+              {"type": "item.started", "item": {"id": "i2", "type": "future_item"}},
+              {"type": "turn.completed"}]
+    stdout = "\n".join(map(json.dumps, events))
+    monkeypatch.setenv("PEERHUB_OWNER", "5db0d5514e7a4712a717863b68406d7b")
+    monkeypatch.setattr(ask_module, "build_ask_target", lambda kind, workspace, **_: CliRuntimeTarget(
+        kind, workspace, command=[sys.executable, "-c", f"print({stdout!r})"], writable=True))
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    prefix = ["--db", str(tmp_path / "core.db")]
+    assert main([*prefix, "ask", "cx", "question", "--writable", "-w", str(tmp_path), "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "uncertain" and result["reason"] == "worker_output_invalid"
+    assert main([*prefix, "result", result["requested_record_id"], "--json"]) == 3
+    held = json.loads(capsys.readouterr().out)
+    assert held["status"] == "held" and held["reason"] == "worker_output_invalid"
+    for message in (result["detail"]["error"], held["error"]):
+        assert "item:future_item, item:sub_agent_activity" in message
 
 
 def _withheld_ask(db, names=NAMES):

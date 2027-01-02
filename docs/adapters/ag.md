@@ -193,6 +193,11 @@ own `agy --version` (discovery) and `agy --help` (transport) probes are not in s
 launch path waits for every descendant, so containing them would turn a running updater into a probe timeout. The agy logs of 12-18 and 12-19 show
 updater spawns only from `-p` runs. On other platforms the probes are unchanged.
 
+Agy can refuse a missing model before opening a conversation. A nonzero exit with the matching refusal on stderr and
+a single `ERROR` result with an empty conversation ID, an empty response, and explicit zero turns and tokens is an
+`invalid_model` refusal. The stream stays usable. If `/credits` returns an error with no command and reports zero
+turns and tokens, the account reading is unavailable with reason `no_credit_information`.
+
 `peerhub diag` and `peerhub diag --plan` (text and JSON) show `ALERT ag:` rows:
 
 - `ag_self_update_staged`: a `.new` file sits beside an agy executable that an ask or a quota probe would launch. Diag

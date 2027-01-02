@@ -29,6 +29,11 @@ REFUSAL_STDERR = (f'error: invalid model selection (--model "{MODEL}" --effort "
                   "supported models are gemini-4-neon-low, gemini-4-neon-high\n")
 # The stdout behind the stored `missing_init` was not captured: a stand-in JSON object that opens no conversation.
 NO_CONVERSATION_STDOUT = '{"event":"error","message":"invalid model selection"}\n'
+RESULT_REFUSAL = {
+    "conversation_id": "", "status": "ERROR", "response": "", "num_turns": 0,
+    "error": REFUSAL_STDERR.removeprefix("error: ").strip(),
+    "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+}
 
 
 @pytest.fixture(autouse=True)
@@ -46,12 +51,13 @@ def kit(tmp_path: Path) -> Kit:
 
 @pytest.mark.parametrize("stream", [True, False], ids=["stream", "argv"])
 @pytest.mark.parametrize("writable", [False, True], ids=["read_only", "writable"])
-@pytest.mark.parametrize("stdout", ["", NO_CONVERSATION_STDOUT], ids=["empty_stdout", "no_conversation_stdout"])
+@pytest.mark.parametrize("stdout", ["", NO_CONVERSATION_STDOUT, _nd([{"event": "result", "result": RESULT_REFUSAL}])],
+                         ids=["empty_stdout", "no_conversation_stdout", "error_result"])
 def test_an_unknown_model_refusal_is_not_executed_and_frees_the_stream(kit, bridge_h, stream, writable, stdout):
     target = kit.replay(stdout, exit_code=1, stderr=REFUSAL_STDERR, model=MODEL, stream=stream, writable=writable)
     (rec,) = bseed(bridge_h)
     result = bridge_h.delivery_cycle("b", "s", target)
-    assert (result.status, result.certainty) == ("not_executed", "STARTED")
+    assert (result.status, result.certainty) == ("not_executed", "STARTED"), result.detail
     assert (result.detail["task_outcome"], result.detail["reason"], result.detail.get("reset_time")) == ("NOT_EXECUTED", "invalid_model", None)
     assert sql(bridge_h, "SELECT acked FROM bridge_deliveries WHERE record_id=?", (rec.record_id,)) == [(1,)]
     assert responses(bridge_h) == []
@@ -108,6 +114,18 @@ def test_only_empty_or_startup_error_stdout_can_prove_the_refusal(stdout):
 def test_empty_and_startup_error_stdout_prove_the_refusal():
     for stdout in (b"", b"\n", NO_CONVERSATION_STDOUT.encode(), NO_CONVERSATION_STDOUT.encode() * 2):
         assert invalid_model_before_work(_res(stdout=stdout), MODEL) is not None
+
+
+@pytest.mark.parametrize("changes", [
+    {"conversation_id": "c1"}, {"num_turns": 1}, {"num_turns": False}, {"num_turns": None},
+    {"usage": {"total_tokens": 1}}, {"usage": {"total_tokens": 0, "input_tokens": 1}},
+    {"usage": {"total_tokens": 0, "cached_input_tokens": 1}},
+    {"usage": {"total_tokens": False}}, {"usage": {}}, {"response": "some work"},
+    {"error": 'invalid model selection (--model "another")'},
+])
+def test_error_result_without_proof_of_zero_work_does_not_settle(changes):
+    stdout = _nd([{"event": "result", "result": {**RESULT_REFUSAL, **changes}}]).encode()
+    assert invalid_model_before_work(_res(stdout=stdout), MODEL) is None
 
 
 def _health_command(db: Path, stream: str) -> str:

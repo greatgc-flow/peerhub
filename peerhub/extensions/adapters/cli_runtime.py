@@ -1237,7 +1237,10 @@ class CliRuntimeTarget:
                                              evidence_detail=limit_evidence) from e
                 if term_err and term_err not in err_msg:
                     err_msg = f"{err_msg} ({term_err})"
-            raise RuntimeTargetError(common.provider_text(f"unparseable {self.runtime_kind} output: {err_msg}{background}", san),
+            message = common.provider_text(f"unparseable {self.runtime_kind} output: {err_msg}{background}", san)
+            if not stream and (names := answer_parser.unknown_event_types):
+                message += common.provider_text(f" (unknown_event_types: {', '.join(names)})", san, None)
+            raise RuntimeTargetError(message,
                                      termination_confirmed=res.termination_confirmed, worker_exit=worker_exit,
                                      reason="worker_output_truncated" if worker_exit["stdout_truncated"] else "worker_output_invalid",
                                      evidence_detail=limit_evidence) from e

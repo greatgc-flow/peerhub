@@ -3,6 +3,7 @@
 import tempfile
 from uuid import uuid4
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,38 @@ from peerhub.cli import app, core_cmd
 from peerhub.extensions import profile_stats
 from peerhub.core import load_limits
 from peerhub.core.models import Peer
+
+
+@pytest.mark.parametrize("phase,send_state", [("preflight", "not_sent"), ("dispatch", "unknown"),
+                                             ("after_reply", "sent")])
+def test_ask_storage_error_reports_extended_code_store_and_send_state(tmp_path, monkeypatch, capsys, phase, send_state):
+    from peerhub.extensions import ask as ask_module
+    from tests.communication.fakes import FakeRuntimeTarget
+
+    def fail(*_args, **_kwargs):
+        error = sqlite3.OperationalError("disk I/O error")
+        error.sqlite_errorcode = sqlite3.SQLITE_IOERR_WRITE
+        error.sqlite_errorname = "SQLITE_IOERR_WRITE"
+        raise error
+
+    runtime = FakeRuntimeTarget().script_deliver(("started", "session-1"), ("terminal", {"response": "done"}))
+    monkeypatch.setattr(ask_module, "CliRuntimeTarget", lambda *_args, **_kwargs: runtime)
+    monkeypatch.setattr("peerhub.cli.monitor_refresh.refresh_dispatch_quota", lambda *_: None)
+    if phase == "preflight":
+        monkeypatch.setattr(ask_module, "build_ask_target", fail)
+    elif phase == "dispatch":
+        monkeypatch.setattr(ask_module, "_record_workspace_head", fail)
+    else:
+        monkeypatch.setattr("peerhub.cli.profile_stats.outcome_command", fail)
+    db = tmp_path / "store.db"
+    assert app.main(["--db", str(db), "ask", "cx", "question", "--writable", "-w", str(tmp_path), "--final-only"]) == 1
+    out = capsys.readouterr()
+    assert json.loads(out.out)["error"]["storage"] == {
+        "sqlite_errorcode": sqlite3.SQLITE_IOERR_WRITE, "sqlite_errorname": "SQLITE_IOERR_WRITE",
+        "store": str(db), "send_state": send_state,
+    }
+    assert "SQLITE_IOERR_WRITE" in out.err and str(db) in out.err and send_state in out.err
+    assert runtime.count("deliver") == (0 if phase == "preflight" else 1)
 
 
 def _equivalent(capsys, canonical: list[str], alias: list[str]) -> str:
