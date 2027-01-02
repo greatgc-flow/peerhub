@@ -20,7 +20,9 @@ options:
                         Run watch cycles every N s (positive seconds, default 60.0). On supported
                         TTYs, the countdown redraws at most 1 Hz.
   --cycles CYCLES       Number of cycles (default: 1 when stdout is not a TTY, until interrupted
-                        on a TTY; 0 = until interrupted everywhere)
+                        on a TTY; 0 = until interrupted everywhere). A single cycle reads
+                        committed evidence. Use peerhub observation refresh for explicit
+                        collection.
   --peers PEERS [PEERS ...]
                         Peers to refresh quota for during watch (default: cx cc ag)
   --no-probe            Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)

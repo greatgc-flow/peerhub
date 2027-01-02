@@ -16,10 +16,12 @@ required quota reading reaches 210 seconds (90 seconds before expiry) or is miss
 A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 210 seconds (170 seconds for Claude), which leaves time to refresh the reported windows before they expire. Any other refresh outcome resets it.
 A watch also does not start a probe while the store shows the peer's newest probes only failed (a timeout or a load delay): it waits 60 seconds after one failed probe, then 120 and 210, counted in consecutive failed probes of any process, so several watches and asks do not stack probes on a loaded host (#1245). The readings keep their age; the wait never makes them fresh.
 If agy reports model-token use, watch stops with exit code 1 unless `--allow-agy-token-use` was passed.
-Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh. Redirected watch and snapshots read committed evidence. Use `peerhub observation refresh` for explicit collection.
+Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh.
+Single-cycle watches (including `--cycles 1` on a terminal), redirected watches and snapshots read committed quota
+evidence. Run `peerhub observation refresh` to collect fresh readings explicitly.
 When the oldest quota reading is more than 60 minutes old, the monitor shows a refresh notice below the header.
 Multi-cycle terminal watches also refresh in the background. A frame shows `REFRESHING` while the worker is active,
-and a later frame shows the outcome when available. Single-cycle watches read committed evidence.
+and a later frame shows the outcome when available.
 
 On Windows, background quota refresh puts each probe in a Job Object before it can start children.
 Synchronous `peerhub observation refresh` also uses Job Objects for Claude and Codex account and quota probes (#453).

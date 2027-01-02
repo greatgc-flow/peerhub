@@ -14,9 +14,12 @@ from peerhub.extensions.diag import DiagnosticReport
 
 
 @pytest.mark.parametrize("options", [[], ["--json"]])
-def test_redirected_watch_reads_committed_evidence(monkeypatch, capsys, options):
+@pytest.mark.parametrize("tty,cycles", [(False, None), (False, 1), (True, 1)])
+def test_single_cycle_watch_reads_committed_evidence(monkeypatch, capsys, options, tty, cycles):
     calls = []
 
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty)
+    monkeypatch.setattr("peerhub._console.enable_vt", lambda: False)
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr("peerhub.extensions.monitor_read_model.render_monitor_frame",
                         lambda *a, **kw: {"schema_version": "2.0", "status": "OK", "groups": {}})
@@ -28,7 +31,9 @@ def test_redirected_watch_reads_committed_evidence(monkeypatch, capsys, options)
         return {"status": "OK", "warnings": [], "observations": []}
 
     monkeypatch.setattr("peerhub.extensions.quota_capture.refresh_quota", refresh)
-    argv = ["--db", "unused.db", "monitor", "--cycles", "1", *options]
+    argv = ["--db", "unused.db", "monitor", *options]
+    if cycles is not None:
+        argv.extend(["--cycles", str(cycles)])
     assert main(argv) == 0
     assert not calls and not capsys.readouterr().err
 
@@ -67,7 +72,7 @@ def test_scripted_monitor_cycle_defaults_and_explicit_zero(tmp_path, monkeypatch
     if cycles is not None:
         argv.extend(["--cycles", str(cycles)])
     assert main(argv) in (0, 4)
-    assert len(refreshes) == (expected if tty else 0)
+    assert len(refreshes) == (expected if tty and expected > 1 else 0)
     assert len(sleeps) == (0 if expected == 1 else 2)
     output = capsys.readouterr().out
     if "--json" in options:
@@ -137,6 +142,7 @@ def test_cycles_parser_preserves_omission_and_explains_defaults(capsys):
     help_text = " ".join(capsys.readouterr().out.split())
     assert "default: 1 when stdout is not a TTY" in help_text
     assert "until interrupted on a TTY; 0 = until interrupted everywhere" in help_text
+    assert "A single cycle reads committed evidence. Use peerhub observation refresh for explicit collection." in help_text
     assert "rich (colour), plain (ASCII override" in help_text
     assert "Both show PACE" in help_text
     assert "PEERHUB_MONITOR_VIEW=plain for a lasting ASCII fix" in help_text

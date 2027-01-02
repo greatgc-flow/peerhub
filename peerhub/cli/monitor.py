@@ -66,7 +66,9 @@ def register_monitor_parser(subparsers: Any) -> None:
                    help="Run watch cycles every N s (positive seconds, default %(default)s). "
                         "On supported TTYs, the countdown redraws at most 1 Hz.")
     p.add_argument("--cycles", type=int, default=None,
-                   help="Number of cycles (default: 1 when stdout is not a TTY, until interrupted on a TTY; 0 = until interrupted everywhere)")
+                   help="Number of cycles (default: 1 when stdout is not a TTY, until interrupted on a TTY; "
+                        "0 = until interrupted everywhere). A single cycle reads committed evidence. "
+                        "Use peerhub observation refresh for explicit collection.")
     p.add_argument("--peers", nargs="+", default=list(QUOTA_CAPABLE_PEERS),
                    help=f"Peers to refresh quota for during watch (default: {' '.join(QUOTA_CAPABLE_PEERS)})")
     p.add_argument("--no-probe", action="store_true",

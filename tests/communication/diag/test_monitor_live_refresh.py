@@ -2174,7 +2174,7 @@ def test_g11_a4_lightweight_counters(
         "kb-disabled-env-miss",
         "nokb-collect-discovered-hit",
         "nokb-disabled-explicit-miss",
-        "scripted-1cycle-collect-miss",
+        "scripted-1cycle-stored-miss",
         "redirected-1cycle-disabled-miss",
         "expanded-rich-snapshot-explicit-hit",
         "plain-snapshot-env-miss",
@@ -2331,7 +2331,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv("WT_SESSION", "1")
     monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
     if case in {"kb-collect-explicit-hit", "nokb-disabled-explicit-miss", "expanded-rich-snapshot-explicit-hit",
-                "scripted-1cycle-collect-miss", "redirected-1cycle-disabled-miss", "scripted-2cycle-disabled-miss"}:
+                "scripted-1cycle-stored-miss", "redirected-1cycle-disabled-miss", "scripted-2cycle-disabled-miss"}:
         monkeypatch.setenv("PEERHUB_DB", str(store_b))
     elif case in {"kb-disabled-env-miss", "plain-snapshot-env-miss"}:
         monkeypatch.setenv("PEERHUB_DB", str(store_a))
@@ -2381,7 +2381,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
         "kb-disabled-env-miss": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain"],
         "nokb-collect-discovered-hit": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain"],
         "nokb-disabled-explicit-miss": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain", "--expand"],
-        "scripted-1cycle-collect-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--view", "plain"],
+        "scripted-1cycle-stored-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--view", "plain"],
         "redirected-1cycle-disabled-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--no-probe", "--view", "plain"],
         "expanded-rich-snapshot-explicit-hit": ["--db", str(store_a), "monitor", "--snapshot", "--view", "rich", "--expand"],
         "plain-snapshot-env-miss": ["monitor", "--snapshot", "--view", "plain"],
@@ -2396,7 +2396,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
                 "nokb-collect-discovered-hit", "nokb-disabled-explicit-miss"}:
         assert len(prep_times) == 6 and full_reads == 1 and activity_reads == 1
         assert samplers_created == 1 and watch_samples == 6
-    elif case == "scripted-1cycle-collect-miss":
+    elif case == "scripted-1cycle-stored-miss":
         assert len(prep_times) == 2 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
     elif case == "redirected-1cycle-disabled-miss":
         assert len(prep_times) == 1 and full_reads == 1 and read_model_system_samples == 1 and samplers_created == 0

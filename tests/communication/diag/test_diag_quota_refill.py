@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import datetime
 
 import pytest
 
@@ -13,7 +14,7 @@ from peerhub.extensions.diag_read_model import plan_report_after
 from peerhub.extensions.monitor_read_model import render_monitor_frame
 from peerhub.extensions.observation_model import epoch_to_iso
 from peerhub.extensions.quota_projection import observation_projection
-from tests.communication.diag.test_diag_plan_339 import NOW
+from tests.communication.diag.test_diag_plan_339 import NOW, _report
 from tests.communication.diag.test_diag_plan_retry import _at, _data, _five, _iso, _window
 from tests.communication.diag.test_quota_views_one_truth import _cli, _patch, _plan, _row
 from tests.communication.observation.test_quota_refill import (
@@ -133,24 +134,46 @@ def test_pace_until_moves_the_refill_with_the_window(refill_store, readers):
     assert "pace_since" not in reset["payload"]
 
 
-def test_pace_until_finds_the_crossing_of_the_shown_refill_pace(readers):
+def _assert_retry_eligibility(monkeypatch, capsys, report, step, flags, profiles):
+    at = datetime.fromisoformat(step["not_before"]).timestamp()
+
+    def pick(when):
+        replay = plan_report_after(report, when)
+        return _data(monkeypatch, capsys, replay.sections["observations"].data["items"], *flags,
+                     profiles=profiles, read_at=replay.read_at)["pick"]
+
+    assert pick(at - 0.000001) is None
+    assert pick(at) is not None
+
+
+def test_pace_until_finds_the_crossing_of_the_shown_refill_pace(refill_store, readers, monkeypatch, capsys):
     flags = ("--plan", "--max-pace-pp", "2", "--pace-until", epoch_to_iso(AT + 3 * 3600))
-    row, note = _row(readers(*flags), "cx R-7D")
+    output = readers(*flags)
+    row, note = _row(output, "cx R-7D")
     assert "+4.00" in row
     assert note == "paced from 03-20 01:20Z refill (100% left)"
     plan = json.loads(readers(*flags, "--json"))
     assert plan["pick"] is None
     # The shown PACE reaches +2pp at 10% of the interval from the refill to reset.
-    assert plan["next"]["not_before"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T + (R - T) // 10 + 60))
+    step = plan["next"]
+    assert step["not_before"] == _iso(T + (R - T) / 10)
+    assert "not before 09:40Z" in output
+    report = diag_quota.read_quota_snapshot(refill_store.db_path, read_at=AT + 2)
+    _assert_retry_eligibility(monkeypatch, capsys, report, step, flags[1:],
+                              {f"{PEER}.standard": [POOL.rsplit(":", 1)[1]]})
 
 
 def test_pace_until_replays_a_late_start_without_a_future_refill(monkeypatch, capsys):
     observed, start, refill, until = (_at(clock) for clock in ("10:44:00", "10:46:00", "10:47:00", "14:00:00"))
     item = _five(.5, None, start=start, observed=observed)
     item["payload"]["pace_since"] = {"at": refill, "remaining_fraction": 1.0}
-    plan = _data(monkeypatch, capsys, [item], "--max-pace-pp=0", "--pace-until", _iso(until),
-                 profiles={"ag.default": ["G-5H"]})
+    flags = ("--max-pace-pp=0", "--pace-until", _iso(until))
+    profiles = {"ag.default": ["G-5H"]}
+    plan = _data(monkeypatch, capsys, [item], *flags, profiles=profiles)
     assert plan["pick"] is None
     assert plan["pools"][0]["routing_pace_pt"] is None
     # Half the clamped 302-minute window has elapsed at 13:15.
-    assert plan["next"]["not_before"] == _iso(_at("13:16:00"))
+    step = plan["next"]
+    assert step["not_before"] == _iso(_at("13:15:00"))
+    assert step["reason"].startswith("not before 13:15Z")
+    _assert_retry_eligibility(monkeypatch, capsys, _report(item), step, flags, profiles)
