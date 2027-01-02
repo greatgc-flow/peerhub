@@ -17,6 +17,7 @@ from peerhub.core.migrations import get_migration_registry
 from peerhub.core.models import json_digest
 from peerhub.extensions import ask, batch, bridge_schema, delivery_reads, run_worker
 from peerhub.extensions.bridge import Bridge
+from peerhub.extensions.run_launcher import request_key
 from tests.communication.e2e import test_ask_own_prompt as own_prompt
 from tests.communication.fakes import CrashInjected, FakeRuntimeTarget
 
@@ -47,7 +48,8 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
                stream="s", reply="complete answer", phase=None, malformed_usage=False, acked=1, tmp_path=None,
                comparison=None, newer_delivery=False, newer_owner=None, has_reply=True,
                result_json=None, terminal_fields=None, certainty="TERMINAL", lifecycle_event=None,
-               session=None, failure_evidence=(), run_request_key=None):
+               session=None, failure_evidence=(), run_request_key=None,
+               committed_prompt="private prompt", mutate_bridge=None):
     db = Path(__file__)
     if tmp_path is not None:
         db = (tmp_path / "core.db").resolve()
@@ -66,7 +68,7 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith(f"CREATE TABLE IF NOT EXISTS {table} (")))
         proof = reply_evidence(terminal=True, answer_loss=not verified)
         for record_id, author, position, kind, body, parent, metadata in (
-            (PROMPT, "user", 1, "prompt", "private prompt", None,
+            (PROMPT, "user", 1, "prompt", committed_prompt, None,
              {"workspace_generation": generation, "usage_phase": phase}),
             (RESPONSE, "cx", 2, "response", reply, PROMPT, dict(proof, delivery_id="d", execution_id="e")),
             ("rec-000000000003", "cx", 3, "response", "unlinked answer", PROMPT, {}),
@@ -75,8 +77,9 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
                 continue
             conn.execute(
                 "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
-                "metadata_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,'','','')",
+                "metadata_json,targets_json,idempotency_key,payload_digest,created_at,appended_at) VALUES (?,?,?,?,?,?,?,?,?,?,'','','')",
                 (record_id, stream, author, position, kind, json.dumps(body), parent, json.dumps(metadata),
+                 '["cx"]' if kind == "prompt" else "[]",
                  (run_request_key or record_id) if kind == "prompt" else record_id),
             )
         conn.execute(
@@ -93,15 +96,13 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx',?,?)",
             [(stream, kind, json.dumps(detail)) for kind, detail in failure_evidence],
         )
-        if run_request_key:
+        if run_request_key or comparison is not None:
             conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith("CREATE TABLE IF NOT EXISTS bridge_invocations (")))
             conn.execute("INSERT INTO bridge_invocations VALUES ('d',1,?,'cx',1,NULL,NULL)", (stream,))
         if lifecycle_event:
             conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('d',?,'cx',?,'{}')",
                          (stream, lifecycle_event))
         if comparison is not None:
-            conn.execute(next(ddl for ddl in bridge_schema._DDL if ddl.startswith("CREATE TABLE IF NOT EXISTS bridge_invocations (")))
-            conn.execute("INSERT INTO bridge_invocations VALUES ('d',1,?,'cx',1,NULL,NULL)", (stream,))
             scope = dict(invocation_no=1, claim_generation=1, workspace_generation=generation,
                          workspace_id="worktree", collector_id="writer")
             events = [("d", "about_to_invoke", dict(invocation_no=1, claim_generation=1, caller=dict(v=1, owner=owner))),
@@ -133,6 +134,8 @@ def _seed_show(monkeypatch, *, owner="fixture-reader", generation="g1", verified
             )
             conn.execute("INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) VALUES ('later',?,'cx','caller',?)",
                          (stream, json.dumps(dict(v=1, owner=newer_owner if newer_owner is not None else owner))))
+        if mutate_bridge is not None:
+            mutate_bridge(conn)
         conn.commit()
         conn.execute("PRAGMA query_only=ON")
         conn.set_trace_callback(trace.append)
@@ -509,36 +512,36 @@ def test_interrupted_comparison_stays_unknown_on_result_replay(monkeypatch, caps
     assert json.loads(capsys.readouterr().out) == first
 
 
-def test_held_run_comparison_uses_receipt_delivery_even_after_retry(monkeypatch, capsys):
-    from peerhub.cli import run_scope
-
-    db, _ = _seed_show(monkeypatch, verified=False, newer_delivery=True,
+def test_held_run_comparison_uses_receipt_delivery_even_after_retry(monkeypatch, capsys, tmp_path):
+    run_id = _seed_run(tmp_path / "core.db", "held")
+    _update_run(tmp_path, run_id, receipt_ref="bridge:1")
+    db, _ = _seed_show(monkeypatch, verified=False, newer_delivery=True, tmp_path=tmp_path,
+                       run_request_key=request_key(run_id),
                        comparison={"comparison_complete": True, "changed_count": 1, "changed_count_lower_bound": 1,
                                    "paths": ["changed.txt"], "paths_omitted": 0})
-    monkeypatch.setattr(run_scope, "lookup_scoped_run", lambda db, scope, run_id:
-                        SimpleNamespace(state="held", stream="s", receipt_ref="bridge:1") if run_id == RUN else None)
     assert _result(db, PROMPT, "--json", "--full") == 3
     assert "workspace_comparison" not in json.loads(capsys.readouterr().out)
-    assert _result(db, RUN, "--json", "--full") == 3
+    assert _result(db, run_id, "--json", "--full") == 3
     held = json.loads(capsys.readouterr().out)
     assert held["locator"] == "s@1" and held["workspace_comparison"]["changed_count"] == 1
     assert "response" not in held
 
 
 RUN = "run"  # replaced by the run ID the real RunStore returns
+RUN_INTENT = json.dumps({"peer": "cx", "prompt": "private prompt"})
 
 
-def _seed_run(db, state="completed", *, caller="fixture-reader", generation="g1", receipt="bridge:1", invocation=None):
+def _seed_run(db, state="completed", *, caller="fixture-reader", generation="g1", receipt="bridge:1", invocation=None, intent=RUN_INTENT):
     """Drive a real RunStore beside core.db through its public lifecycle."""
     scope = run_worker.RunScope(caller, generation)
     with closing(sqlite3.connect(db.parent / "runs.db")) as conn:
         store = run_worker.RunStore(conn)
-        run_id = store.submit(scope, "request-1", "s", "{}")
+        run_id = store.submit(scope, "request-1", "s", intent)
         if state != "pending":
             claim = store.claim(scope, run_id)
             assert claim is not None
             if state != "claimed" or invocation is not None:
-                invocation = 7 if invocation is None else invocation
+                invocation = 1 if invocation is None else invocation
                 assert store.reserve_invocation(claim, invocation)
                 if state == "completed":
                     assert store.complete(claim, invocation, receipt)
@@ -587,8 +590,6 @@ def test_result_reports_stored_worker_failure(monkeypatch, capsys, identifier):
 ])
 def test_result_run_keeps_main_payload(monkeypatch, capsys, tmp_path, scenario, state, certainty, invocation,
                                        session, owner):
-    from peerhub.extensions.run_launcher import request_key
-
     run_id = _seed_run(tmp_path / "core.db", state, caller=session or "fixture-reader", invocation=invocation)
     evidence = {
         "worker-failure": (("runtime_error", {"reason": "worker_exit_error", "error": "Worker failed"}),),
@@ -767,8 +768,8 @@ def test_result_owner_takes_precedence_over_session(monkeypatch, capsys):
 
 @pytest.mark.parametrize("identifier", [PROMPT, RESPONSE, "s@2", RUN])
 def test_result_run_id_matches_the_other_identifiers(monkeypatch, capsys, tmp_path, identifier):
-    db, trace = _seed_show(monkeypatch, phase="work", tmp_path=tmp_path)
-    run_id = _seed_run(db)
+    run_id = _seed_run(tmp_path / "core.db")
+    db, trace = _seed_show(monkeypatch, phase="work", tmp_path=tmp_path, run_request_key=request_key(run_id))
     assert _result(db, run_id if identifier == RUN else identifier, "--full", "--json") == 0
     fields = json.loads(capsys.readouterr().out)
     assert fields == {"prompt_id": PROMPT, "response_record_id": RESPONSE, "locator": "s@2", "status": "verified",
@@ -815,8 +816,8 @@ def test_result_run_id_without_run_store_is_unknown(monkeypatch, capsys, tmp_pat
     ("completed", "bridge:01", "fixture-reader"), ("completed", "bridge:1", "fixture-other"),
 ])
 def test_result_unsettled_or_unproven_run_holds_its_locator(monkeypatch, capsys, tmp_path, state, receipt, owner):
-    db, _ = _seed_show(monkeypatch, owner=owner, tmp_path=tmp_path)
-    run_id = _seed_run(db, state, receipt=receipt)
+    run_id = _seed_run(tmp_path / "core.db", state, receipt=receipt)
+    db, _ = _seed_show(monkeypatch, owner=owner, tmp_path=tmp_path, run_request_key=request_key(run_id))
     assert _result(db, run_id, "--full", "--json") == 3
     assert json.loads(capsys.readouterr().out) == {
         "run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
@@ -841,8 +842,9 @@ def test_result_pending_run_submitted_by_cli_holds_its_locator(monkeypatch, caps
 @pytest.mark.parametrize("identifier", [PROMPT, "s@1", RUN])
 def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatch, capsys, tmp_path, kwargs,
                                                                       identifier):
-    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, **kwargs)
-    identifier = _seed_run(db) if identifier == RUN else identifier
+    run_id = _seed_run(tmp_path / "core.db")
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id), **kwargs)
+    identifier = run_id if identifier == RUN else identifier
     assert _result(db, identifier, "--full", "--json") == 3
     expected = {"prompt_id": PROMPT, "locator": "s@1", "status": "held", "verification": "unverified",
                 "reply_issue": "detail_unavailable"}
@@ -862,7 +864,165 @@ def test_result_holds_partial_or_unacknowledged_reply_without_content(monkeypatc
 @pytest.mark.parametrize("identifier", [PROMPT, RUN])
 def test_short_result_keeps_reported_usage_and_unknowns(monkeypatch, capsys, tmp_path, phase, malformed, usage,
                                                         identifier):
-    db, _ = _seed_show(monkeypatch, phase=phase, malformed_usage=malformed, tmp_path=tmp_path)
-    identifier = _seed_run(db) if identifier == RUN else identifier
+    run_id = _seed_run(tmp_path / "core.db")
+    db, _ = _seed_show(monkeypatch, phase=phase, malformed_usage=malformed, tmp_path=tmp_path,
+                       run_request_key=request_key(run_id))
+    identifier = run_id if identifier == RUN else identifier
     assert _result(db, identifier) == 0
     assert capsys.readouterr().out.splitlines() == [f"verified s@2 prompt {PROMPT} {usage}", "complete answer"]
+
+def _update_run(folder, run_id, **fields):
+    assignments = ", ".join(f"{column}=?" for column in fields)
+    with closing(sqlite3.connect(folder / "runs.db")) as conn, conn:
+        conn.execute(f"UPDATE runs SET {assignments} WHERE run_id=?", (*fields.values(), run_id))
+
+
+def _assert_sparse_run_hold(db, run_id, capsys):
+    assert _result(db, run_id, "--full", "--json") == 3
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"run_id": run_id, "stream": "s", "locator": run_id, "status": "held",
+                                      "state": "completed", "verification": "unverified"}
+    assert output.err == ""
+    assert _result(db, run_id, "--full") == 3
+    assert capsys.readouterr() == (f"held completed {run_id} stream s\n", "")
+
+
+def _another_verified_turn(conn):
+    other_prompt, other_reply = "rec-000000000004", "rec-000000000005"
+    conn.execute(
+        "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
+        "metadata_json,targets_json,idempotency_key,payload_digest,created_at,appended_at) "
+        "SELECT ?,stream_id,author_peer_id,4,kind,body_json,NULL,metadata_json,targets_json,'ask:other','','','' "
+        "FROM records WHERE record_id=?", (other_prompt, PROMPT),
+    )
+    conn.execute(
+        "INSERT INTO records(record_id,stream_id,author_peer_id,position,kind,body_json,reply_to,"
+        "metadata_json,idempotency_key,payload_digest,created_at,appended_at) "
+        "SELECT ?,stream_id,author_peer_id,5,kind,?, ?,json_set(metadata_json,'$.delivery_id','other'),?,'','','' "
+        "FROM records WHERE record_id=?",
+        (other_reply, json.dumps("another answer"), other_prompt, other_reply, RESPONSE),
+    )
+    conn.execute(
+        "INSERT INTO bridge_deliveries(delivery_id,seq,stream_id,peer_id,record_id,record_position,"
+        "attempt,certainty,claim_generation,execution_id,result_json,response_record_id,acked) "
+        "SELECT 'other',2,stream_id,peer_id,?,4,1,certainty,1,execution_id,"
+        "json_set(result_json,'$.response','another answer'),?,acked FROM bridge_deliveries WHERE delivery_id='d'",
+        (other_prompt, other_reply),
+    )
+    conn.execute(
+        "INSERT INTO bridge_evidence(delivery_id,stream_id,peer_id,kind,detail) "
+        "SELECT 'other',stream_id,peer_id,kind,detail FROM bridge_evidence WHERE delivery_id='d' AND kind='caller'"
+    )
+    conn.execute("INSERT INTO bridge_invocations VALUES ('other',1,'s','cx',1,NULL,NULL)")
+
+
+def test_result_run_rejects_another_verified_same_stream_receipt(monkeypatch, capsys, tmp_path):
+    run_id = _seed_run(tmp_path / "core.db")
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id),
+                       mutate_bridge=_another_verified_turn)
+    assert _result(db, run_id, "--full", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["response"] == "complete answer"
+    assert _result(db, "s@4", "--full", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["response"] == "another answer"
+    _update_run(tmp_path, run_id, receipt_ref="bridge:2")
+    _assert_sparse_run_hold(db, run_id, capsys)
+
+
+@pytest.mark.parametrize("case,reservation", [
+    ("missing", None), ("sentinel", 0), ("malformed", "invalid"), ("out-of-range", 2**63 * 1.0),
+    ("stale", 1), ("unknown", 42), ("wrong-delivery", 2), ("reused", 2),
+])
+def test_result_run_requires_its_reserved_invocation(monkeypatch, capsys, tmp_path, case, reservation):
+    run_id = _seed_run(tmp_path / "core.db")
+
+    def mutate(conn):
+        if case == "stale":
+            conn.execute("INSERT INTO bridge_invocations VALUES ('d',2,'s','cx',1,NULL,NULL)")
+        if case in ("wrong-delivery", "reused"):
+            _another_verified_turn(conn)
+
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id), mutate_bridge=mutate)
+    fields = {"invocation_id": reservation}
+    if case == "reused":
+        fields["receipt_ref"] = "bridge:2"
+    _update_run(tmp_path, run_id, **fields)
+    _assert_sparse_run_hold(db, run_id, capsys)
+
+
+@pytest.mark.parametrize("case", ["key", "peer", "prompt", "malformed", "shape", "digest", "missing", "normalized"])
+def test_result_run_requires_generated_key_and_committed_intent(monkeypatch, capsys, tmp_path, case):
+    committed = "private\nprompt\nend"
+    intents = {"peer": {"peer": "other", "prompt": committed},
+               "prompt": {"peer": "cx", "prompt": "different"},
+               "shape": {"peer": "cx", "prompt": committed, "unrecognized": True}}
+    normalized = {"peer": "cx", "prompt": "\ufeffprivate\r\nprompt\rend"}
+    run_id = _seed_run(tmp_path / "core.db", intent=json.dumps(intents.get(case, normalized)))
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, committed_prompt=committed,
+                       run_request_key="ask:other" if case == "key" else request_key(run_id))
+    if case == "normalized":
+        assert _result(db, run_id, "--full", "--json") == 0
+        assert json.loads(capsys.readouterr().out)["response"] == "complete answer"
+        # The same retained turn must still hold if the submitted prompt differs after normalization.
+        _update_run(tmp_path, run_id, ask_json=json.dumps({**normalized, "prompt": "\ufeffprivate\r\nprompt"}),
+                    ask_digest=None)
+    elif case == "malformed":
+        _update_run(tmp_path, run_id, ask_json="{", ask_digest=None)
+    elif case == "missing":
+        with closing(sqlite3.connect(tmp_path / "runs.db")) as conn, conn:
+            conn.execute("UPDATE runs SET ask_json=X'' WHERE run_id=?", (run_id,))
+    elif case == "digest":
+        _update_run(tmp_path, run_id, ask_digest="wrong digest")
+    _assert_sparse_run_hold(db, run_id, capsys)
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE bridge_invocations SET stream_id='other'",
+    "UPDATE bridge_invocations SET peer_id='other'",
+    "UPDATE bridge_deliveries SET peer_id='other'",
+    "UPDATE records SET targets_json='[\"cx\",\"other\"]' WHERE kind='prompt'",
+    "UPDATE records SET targets_json='{' WHERE kind='prompt'",
+    "UPDATE records SET body_json='{' WHERE kind='prompt'",
+])
+def test_result_run_binding_failure_discloses_only_run_hold(monkeypatch, capsys, tmp_path, mutation):
+    run_id = _seed_run(tmp_path / "core.db")
+
+    def mutate(conn):
+        conn.execute("DROP TRIGGER records_immutable_update")
+        conn.execute(mutation)
+
+    db, _ = _seed_show(monkeypatch, tmp_path=tmp_path, phase="work", run_request_key=request_key(run_id),
+                       failure_evidence=(("runtime_error", {"error": "private error"}),),
+                       comparison={"comparison_complete": True, "changed_count": 1, "changed_count_lower_bound": 1,
+                                   "paths": ["private.txt"], "paths_omitted": 0},
+                       mutate_bridge=mutate)
+    _assert_sparse_run_hold(db, run_id, capsys)
+
+
+def test_result_run_binding_keeps_reads_side_effect_free(monkeypatch, capsys, tmp_path):
+    run_id = _seed_run(tmp_path / "core.db")
+    db, trace = _seed_show(monkeypatch, tmp_path=tmp_path, run_request_key=request_key(run_id))
+    runs = tmp_path / "runs.db"
+    with closing(sqlite3.connect(runs)) as conn, conn:
+        conn.execute("ALTER TABLE runs DROP COLUMN ask_digest")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    assert _result(db, run_id, "--full", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["response"] == "complete answer"
+    generations = iter(("g1", "g2"))
+    with monkeypatch.context() as patch:
+        patch.setattr(delivery_reads, "running_workspace_generation", lambda db: next(generations))
+        assert _result(db, run_id, "--full", "--json") == 1
+        output = capsys.readouterr()
+        assert json.loads(output.out) == {"reason": "scope_changed", "records_returned": 0}
+        assert "[scope_changed]" in output.err
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+    assert not any(statement.startswith(("UPDATE", "INSERT", "DELETE")) for statement in trace)
+
+    # A historical row still needs to match its committed prompt.
+    _update_run(tmp_path, run_id, ask_json=json.dumps({"peer": "cx", "prompt": "different"}))
+    _assert_sparse_run_hold(db, run_id, capsys)
+    assert _result(db, "0" * 32, "--json") == 1
+    capsys.readouterr()
+    runs.unlink()
+    assert _result(db, run_id, "--json") == 1
+    assert json.loads(capsys.readouterr().out) == {"reason": "unknown_id", "records_returned": 0}
+    assert not runs.exists()

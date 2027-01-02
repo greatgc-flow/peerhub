@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from peerhub.cli.app import main
 from peerhub.core.models import utc_now_iso
 from peerhub.core.store import CoreStore
 from peerhub.core.workspace import Workspace
@@ -61,6 +62,32 @@ def test_launch_reserves_then_completes_from_the_verified_receipt(env):
                             "WHERE i.rowid = ?", (status.invocation_id,)).fetchone()
     assert status.receipt_ref == f"bridge:{seq}"
     assert drain(env) == 0 and starts(runtime.counter) == 1
+
+
+def test_result_round_trip_from_real_worker(env, monkeypatch, capsys):
+    db, store, runtime, _ = env
+    monkeypatch.setenv("PEERHUB_OWNER", SCOPE.caller)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    (db.parent / "workspace.generation").write_text(SCOPE.generation, encoding="utf-8")
+    run_id = store.submit(SCOPE, "round-trip", "s", ASK)
+    assert drain(env) == 1
+    assert store.lookup_run(SCOPE, run_id).state == "completed"
+    args = ["--db", str(db), "result", run_id, "--full", "--json"]
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "verified"
+    assert main(["--db", str(db), "result", result["prompt_id"], "--full", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == result
+
+    with closing(sqlite3.connect(db.parent / "runs.db")) as conn, conn:
+        conn.execute("UPDATE runs SET ask_digest='damaged' WHERE run_id=?", (run_id,))
+    assert main(args) == 3
+    assert json.loads(capsys.readouterr().out) == {
+        "run_id": run_id, "locator": run_id, "stream": "s", "state": "completed",
+        "status": "held", "verification": "unverified",
+    }
+    assert starts(runtime.counter) == 1
 
 
 def test_refused_reservation_starts_nothing(env):
