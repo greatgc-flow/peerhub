@@ -330,8 +330,10 @@ def test_scripted_watch_keeps_completed_token_violation(tmp_path, monkeypatch, c
             job.stop()
 
 
-@pytest.mark.parametrize("mode", ["live", "scripted"])
-@pytest.mark.parametrize("scenario", ["blocked-credits", "blocked-usage", "account-write-error", "slow-write"])
+@pytest.mark.parametrize(("mode", "scenario"), [
+    (mode, scenario) for mode in ("live", "scripted")
+    for scenario in ("blocked-credits", "blocked-usage", "account-write-error", "slow-write")
+] + [("scripted", "interrupted-join"), ("live", "killed-credits")])
 def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch, capsys, mode, scenario):
     from peerhub.core.store import CoreStore
     from peerhub.extensions.quota_probes import agy
@@ -347,10 +349,30 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
     start = monitor_refresh.RefreshJob.start
     persist = quota_capture.ObservationStore.persist
     check = agy._agy_usage_violation
+    run_text_probe = common.run_text_probe
+    slow_write = scenario in {"slow-write", "interrupted-join"}
+
+    class CreditsProcess:
+        stdin = stdout = stderr = None
+        returncode: int | None = None
+
+        def communicate(self, **kwargs):
+            blocked.set()
+            assert release.wait(5)
+            return "", ""
+
+        def poll(self):
+            return self.returncode
+
+    def terminate(proc, job, **kwargs):
+        proc.returncode = 1
+        release.set()
 
     def run(argv, **options):
         slash = argv[argv.index("-p") + 1]
         calls.append(slash)
+        if slash == "/credits" and scenario == "killed-credits":
+            return run_text_probe(argv, **options)
         if (slash, scenario) in {("/credits", "blocked-credits"), ("/usage", "blocked-usage")}:
             blocked.set()
             assert release.wait(5)
@@ -372,7 +394,7 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
         if observation.kind == "account" and scenario == "account-write-error":
             assert written.is_set()
             raise sqlite3.OperationalError("injected account write failure")
-        if observation.kind == evidence_kind and scenario == "slow-write":
+        if observation.kind == evidence_kind and slow_write:
             blocked.set()
             assert release.wait(5)
         row = persist(store, observation)
@@ -394,6 +416,8 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
             assert jobs[0].done()
         else:
             assert blocked.wait(5)
+        if scenario == "killed-credits":
+            assert written.wait(5)
 
     frames = []
 
@@ -421,6 +445,10 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
     monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
     monkeypatch.setattr(common, "launch_command", lambda *a: ["offline-agy"])
     monkeypatch.setattr(common, "run_text_probe", run)
+    if scenario == "killed-credits":
+        monkeypatch.setattr(common.subprocess, "Popen", lambda *a, **kw: CreditsProcess())
+        monkeypatch.setattr(common.win_job, "resolve_resume_process", lambda: None)
+        monkeypatch.setattr(common.ProbeCancellation, "_terminate", staticmethod(terminate))
     monkeypatch.setattr(agy, "_agy_usage_violation", check_envelope)
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: None)
     monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1)
@@ -434,16 +462,31 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
     monkeypatch.setattr(monitor_refresh.RefreshJob, "wait_for_token", lambda self, seconds: advance(seconds))
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", render)
     cycles = "0" if mode == "live" else "3" if scenario == "account-write-error" else "2"
+    if scenario == "interrupted-join":
+        from threading import Thread
+
+        join = Thread.join
+
+        def interrupt_join(thread, timeout=None):
+            if jobs and thread is jobs[0]._worker and timeout == monitor_refresh.MONITOR_REFRESH_JOIN_SECONDS:
+                monkeypatch.setattr(Thread, "join", join)
+                raise KeyboardInterrupt
+            return join(thread, timeout)
+
+        monkeypatch.setattr(Thread, "join", interrupt_join)
     try:
-        code = main(["--db", str(db), "monitor", "--cycles", cycles, "--peers", "ag",
-                     "--group", "capacity", "--view", "plain"])
+        try:
+            code = main(["--db", str(db), "monitor", "--cycles", cycles, "--peers", "ag",
+                         "--group", "capacity", "--view", "plain"])
+        except KeyboardInterrupt:
+            pytest.fail("watch let KeyboardInterrupt escape")
         output = capsys.readouterr()
         assert code == 1
-        assert f"agy {command} consumed model tokens" in output.err
+        assert output.err.count(f"agy {command} consumed model tokens") == 1
         assert len(jobs) == 1 and calls.count("/usage") == 1
         if scenario == "account-write-error":
             assert "OperationalError" in output.err
-        if scenario != "slow-write":
+        if not slow_write:
             assert written.is_set()
     finally:
         parse_now.set()
@@ -452,6 +495,11 @@ def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch,
             job._worker.join(5)
             assert job.done()
     assert written.is_set()
+    if scenario == "killed-credits":
+        store = quota_capture.ObservationStore(db)
+        assert len(monitor_refresh.read_quota_readings(db)) == 1
+        assert store.latest("ag", "account") is None
+        assert not quota_capture._account_is_fresh(store, "ag")
 
 
 def test_live_retry_is_cleared_by_a_newer_complete_alias_capture(tmp_path, monkeypatch):
@@ -1807,12 +1855,12 @@ def test_g10_a1_source_omissions(tmp_path, monkeypatch):
             'for key in ("refresh_state", "refresh_warnings", "_live_refresh"',
             'for key in ("refresh_state", "_live_refresh"',
             lambda: live_pin("warning"), function="_human_payload"),
-        "durable_reporting": skip("                print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
+        "durable_reporting": skip("            print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
         "priority_paint": omit("        elif rejected_stop:",
                               "        elif rejected_stop and False:", lambda: live_pin((32, 2))),
-        "agy_detail": skip("                print(agy_token_stop_message(command), file=sys.stderr, flush=True)",
+        "agy_detail": skip("            print(agy_token_stop_message(command), file=sys.stderr, flush=True)",
                            lambda: live_pin((9, 2))),
-        "final_summary": skip("                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
+        "final_summary": skip("                print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
         "reserve_column": omit("width <= len(AGY_STOP_ROW)", "width < len(AGY_STOP_ROW)", lambda: live_pin((8, 2))),
         "scheduler_guard": omit(" and not schema_error and (due := schedule.due(now))",
                                 " and (due := schedule.due(now))", scheduler_pin),

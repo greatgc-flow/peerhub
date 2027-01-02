@@ -18,9 +18,10 @@ A watch also does not start a probe while the store shows the peer's newest prob
 A newer complete capture from the same account clears a watch's pending retry, including a capture stored under a provider alias.
 Watch latches the first confirmed model-token use as soon as it parses an agy slash-command result, before waiting for
 another probe, writing evidence, or processing cancellation. Unless `--allow-agy-token-use` was passed, the watch launches
-no further probes and exits with code 1, including when the final frame finishes or the shutdown join times out.
-Completed readings can be saved independently during cancellation, without making frames wait for probes. A failed
-evidence write is reported and leaves the stop in force.
+no further probes, warns once about token use, and exits with code 1, including if the shutdown join times out or is
+interrupted. Completed readings can be saved independently during cancellation, without making frames wait for probes.
+Quota and account probes interrupted by the watch produce no reading or retry delay. A failed evidence write is reported
+and leaves the stop in force.
 The agy `/usage` probe gets two seconds after its CLI timeout to deliver its final envelope, including when watch or
 ask dispatch owns probe cancellation. Token warnings identify the slash command that produced them.
 Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh.

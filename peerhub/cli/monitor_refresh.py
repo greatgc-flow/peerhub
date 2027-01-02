@@ -166,10 +166,12 @@ def _run_automatic_refresh(
     attempts: dict[str, tuple[float, int]], **options: Any,
 ) -> dict[str, Any]:
     from peerhub.extensions.quota_capture import QuotaRefreshGuard
+    from peerhub.extensions.quota_probes.common import ProbeInterrupted
 
     if not isinstance(guard, QuotaRefreshGuard):
         return refresh_with_profile_pools(db, tuple(due), **options)
     started = time.time()
+    previous = {attempt.key: attempts.get(attempt.key) for attempt in due.values()}
     for attempt in due.values():
         attempts[attempt.key] = started, attempt.streak
     guard.write_attempts(attempts)
@@ -194,6 +196,7 @@ def _run_automatic_refresh(
 
     if options.get("incremental"):
         options["on_published"] = record_published
+    interrupted = False
     try:
         result = refresh_with_profile_pools(db, tuple(due), on_collected=record_completion, **options)
         record_published(result)
@@ -201,13 +204,21 @@ def _run_automatic_refresh(
             published_success.update(by_kind.keys() - published)
             published.update(by_kind)
         return result
+    except ProbeInterrupted:
+        interrupted = True
+        raise
     finally:
         settled = time.time()
         for kind, attempt in by_kind.items():
             if kind in published and (kind in published_success or not attempt.includes_unpublished_failure):
                 attempts.pop(attempt.key, None)
             elif kind not in completed:
-                attempts[attempt.key] = settled, attempt.streak
+                if not interrupted:
+                    attempts[attempt.key] = settled, attempt.streak
+                elif (prior := previous[attempt.key]) is not None:
+                    attempts[attempt.key] = prior
+                else:
+                    attempts.pop(attempt.key, None)
         guard.write_attempts(attempts)
 
 

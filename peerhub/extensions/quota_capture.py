@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -166,7 +166,11 @@ class AccountCollection:
     raises or outlives `start + budget + 1 s` becomes an ERROR reading with a fixed reason."""
 
     def __init__(self, store: ObservationStore, targets: Sequence[tuple[str, str]], pollers: dict[str, Callable[[], Any]],
-                 budget: float, *, on_ready: Callable[[str], None] | None = None) -> None:
+                 budget: float, *, on_ready: Callable[[str], None] | None = None,
+                 cancellation: ProbeCancellation | None = None) -> None:
+        from peerhub.extensions.quota_probes import common
+
+        self._cancellation = cancellation
         peers_by_kind: dict[str, list[str]] = {}
         for peer, kind in targets:
             if kind in pollers and peer not in peers_by_kind.setdefault(kind, []):
@@ -177,7 +181,11 @@ class AccountCollection:
 
         def run(kind: str) -> None:
             try:
-                self._readings[kind] = pollers[kind]()
+                with cancellation.probe() if cancellation is not None else nullcontext():
+                    reading = pollers[kind]()
+                self._readings[kind] = reading
+            except common.ProbeInterrupted:
+                self._readings[kind] = None
             except Exception as exc:
                 self._readings[kind] = _account_error(kind, "probe_exception", type(exc).__name__)
             finally:
@@ -197,9 +205,10 @@ class AccountCollection:
         return max(0.0, self._end - time.monotonic())
 
     def readings(self, kind: str, *, timed_out: bool = False) -> dict[str, AccountObserved]:
-        reading = self._readings.get(kind)
-        if reading is None and timed_out:
+        if timed_out and kind not in self._readings and not (self._cancellation and self._cancellation.cancelled()):
             reading = _account_error(kind, "timeout")
+        else:
+            reading = self._readings.get(kind)
         return dict.fromkeys(self._due[kind], reading) if reading is not None else {}
 
     def finish(self, kind: str | None = None) -> dict[str, AccountObserved]:
@@ -308,22 +317,26 @@ def _read_latest_facts_report(store: ObservationStore) -> dict[str, Any] | None:
 
 
 def _poll_quota(poll: Callable[..., Any], *, retry_timeouts: bool, **options: Any) -> Sequence[UsageObserved | ResetCreditObserved]:
+    cancellation = options.get("cancellation")
     if retry_timeouts:
         try:
             readings = poll(**options)
         except (TimeoutError, subprocess.TimeoutExpired):
-            pass
+            if cancellation is not None and cancellation.cancelled():
+                raise
         else:
-            if not any(isinstance(r, UsageObserved) and r.evidence.state == EvidenceState.ERROR
-                       and quota_probe_timed_out(r.extra.get("reason")) for r in readings or ()):
+            if (cancellation is not None and cancellation.cancelled()
+                    or not any(isinstance(r, UsageObserved) and r.evidence.state == EvidenceState.ERROR
+                               and quota_probe_timed_out(r.extra.get("reason")) for r in readings or ())):
                 return readings
-        _check_cancelled(options.get("cancellation"))
     return poll(**options)
 
 
 def _check_cancelled(cancellation: ProbeCancellation | None) -> None:
     if cancellation is not None and cancellation.cancelled():
-        raise OSError("quota collection cancelled")
+        from peerhub.extensions.quota_probes import common
+
+        raise common.ProbeInterrupted("quota collection cancelled")
 
 
 _QuotaReadings = Sequence[UsageObserved | ResetCreditObserved] | Exception
@@ -445,7 +458,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             ready.put((kind, None))
 
         accounts = AccountCollection(store, list(zip(peers, kinds)), account_pollers, account_deadline,
-                                     on_ready=account_ready if incremental else None)
+                                     on_ready=account_ready if incremental else None, cancellation=cancellation)
 
         def collect(kind: str, polls: dict[str, Callable[..., Any]]) -> _ProviderResult:
             _check_cancelled(cancellation)
@@ -466,13 +479,15 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             _check_cancelled(cancellation)
             readings: _QuotaReadings
             try:
-                readings = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
-                                       instance_id=peers[positions[kind][0]], profile_id="default",
-                                       deadline_sec=deadlines[kind], sys_dir=sys_dir, **probe_options, **pool_options)
-                if not readings:
-                    _check_cancelled(cancellation)
+                with cancellation.probe() if cancellation is not None else nullcontext():
+                    readings = _poll_quota(polls[kind], retry_timeouts=retry_timeouts, ids=_Ids(),
+                                           instance_id=peers[positions[kind][0]], profile_id="default",
+                                           deadline_sec=deadlines[kind], sys_dir=sys_dir, **probe_options, **pool_options)
+                    if not readings:
+                        _check_cancelled(cancellation)
+            except common.ProbeInterrupted:
+                raise
             except Exception as exc:
-                _check_cancelled(cancellation)
                 readings = exc
             account_readings = {} if incremental else accounts.finish(kind)
             if not incremental:
@@ -521,6 +536,7 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
             for kind in positions:
                 Thread(target=worker, args=(kind,), name=f"peerhub-quota-{kind}", daemon=True).start()
             pending_quota = len(positions)
+            interrupted = False
             while pending_quota or pending_accounts:
                 try:
                     kind, result = ready.get(timeout=accounts.remaining() if pending_accounts else None)
@@ -536,10 +552,13 @@ def refresh_quota(db_path: str | Path, peers: list[str], *, sys_dir: Path | None
                     continue
                 pending_quota -= 1
                 if isinstance(result, BaseException):
-                    if incremental and isinstance(result, OSError) and cancellation is not None and cancellation.cancelled():
+                    if incremental and isinstance(result, common.ProbeInterrupted):
+                        interrupted = True
                         continue
                     raise result
                 yield kind, result
+            if interrupted:
+                raise common.ProbeInterrupted("quota collection cancelled")
 
         results: dict[str, _ProviderResult] = {}
         committed: dict[str, list[dict[str, Any]]] = {kind: [] for kind in positions}

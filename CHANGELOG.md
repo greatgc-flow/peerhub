@@ -32,6 +32,8 @@ they do not claim new validation or publication evidence.
 - Save each monitor quota result as its provider finishes and stop promptly on confirmed agy token use, including at the final frame.
 - Preserve agy exit grace for automatic quota probes and identify the slash command in token warnings.
 - Clear a live retry after a newer complete same-account reading and keep quota report and plan pacing aligned after a slow refill capture.
+- Monitor reports confirmed token use once and exits with code 1 even if its shutdown join is interrupted.
+- Cancelling a watch leaves interrupted quota and account probes immediately eligible and preserves completed sibling readings.
 
 ## [0.47.30] - 2027-01-01
 

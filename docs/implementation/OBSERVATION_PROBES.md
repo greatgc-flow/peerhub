@@ -67,7 +67,9 @@ Dispatch and automatic monitor refresh recheck the newest same-account capture a
 refresh lock. A failure waits 60 seconds after collection completes, then 120 after the next failure and 210 after
 further failures. A successful alias capture clears the failure streak. A due retry can proceed while an earlier quota
 reading or another provider's reading is still fresh. An attempt record under the same lock carries the cooldown when
-the observation write fails.
+the observation write fails. If the watch prevents a probe from starting or finds it still running when it begins
+termination, the interrupted probe adds no observation or cooldown. Completed quota or account probes can still
+publish their own readings, including failures that had already exited before termination began.
 
 Ask dispatch and monitor rendering continue while an automatic probe runs. Explicit `peerhub observation refresh`
 waits for the requested collection. The refresh lock is held by the collecting worker through publication and has

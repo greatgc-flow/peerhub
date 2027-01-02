@@ -3,15 +3,15 @@ import json
 import math
 import os
 import subprocess
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from shutil import which
-from threading import Event, Lock
+from threading import Event, Lock, local
 from time import monotonic, sleep
-from typing import Any, Mapping, Optional, Sequence, TypeGuard, cast
+from typing import Any, Iterator, Mapping, Optional, Sequence, TypeGuard, cast
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -159,6 +159,10 @@ class ProbeTokenUse:
             return sorted(self._write_failures)
 
 
+class ProbeInterrupted(OSError):
+    """The collection prevented or terminated this probe."""
+
+
 class ProbeCancellation:
     """Own the subprocesses of one cancellable collection, including account probes."""
 
@@ -169,12 +173,35 @@ class ProbeCancellation:
         self._lock = Lock()
         self._closed = False
         self._processes: dict[subprocess.Popen[str], win_job.Job | None] = {}
+        self._probe = local()
+        self._running_probes: dict[subprocess.Popen[str], Event] = {}
         self._strict_trees: set[subprocess.Popen[str]] = set()
         self._tree_exits: WeakKeyDictionary[subprocess.Popen[str], bool] = WeakKeyDictionary()
         self._warnings: list[str] = []
 
     def cancelled(self) -> bool:
         return self._stopped.is_set()
+
+    @contextmanager
+    def probe(self) -> Iterator[None]:
+        if self.cancelled():
+            raise ProbeInterrupted("quota collection cancelled")
+        marker = self._probe.interrupted = Event()
+        try:
+            yield
+        finally:
+            del self._probe.interrupted
+            if marker.is_set():
+                raise ProbeInterrupted("quota collection cancelled")
+
+    def interrupted(self) -> bool:
+        marker = getattr(self._probe, "interrupted", None)
+        return marker.is_set() if marker is not None else self.cancelled()
+
+    def _reject_spawn(self) -> None:
+        if (marker := getattr(self._probe, "interrupted", None)) is not None:
+            marker.set()
+        raise ProbeInterrupted("quota collection cancelled")
 
     def take_warnings(self) -> list[str]:
         with self._lock:
@@ -184,21 +211,23 @@ class ProbeCancellation:
     def spawn(self, command: Sequence[str], *, require_tree: bool = False, **options: Any) -> subprocess.Popen[str]:
         with self._lock:
             if self._closed or self.cancelled() or self._token_stop():
-                raise OSError("quota collection cancelled")
+                self._reject_spawn()
             if os.name == "nt":
                 try:
                     proc = self._spawn_windows(command, options, require_tree=require_tree)
                     if require_tree and self._processes[proc] is not None:
                         self._strict_trees.add(proc)
-                    return proc
                 except win_job.ProbeResumeError as exc:
                     self._warnings.append(str(exc))
                     raise
-            options["start_new_session"] = True
-            proc: subprocess.Popen[str] = subprocess.Popen(command, **options)
-            self._processes[proc] = None
-            if require_tree and is_native_probe(proc):
-                self._strict_trees.add(proc)
+            else:
+                options["start_new_session"] = True
+                proc = subprocess.Popen(command, **options)
+                self._processes[proc] = None
+                if require_tree and is_native_probe(proc):
+                    self._strict_trees.add(proc)
+            if (marker := getattr(self._probe, "interrupted", None)) is not None:
+                self._running_probes[proc] = marker
             return proc
 
     def _spawn_windows(self, command: Sequence[str], options: dict[str, Any], *,
@@ -227,7 +256,7 @@ class ProbeCancellation:
                     raise win_job.ProbeResumeError("Windows probe job assignment failed") from exc
                 self._warnings.append(f"Windows quota probe has no tree containment ({exc})")
             if self.cancelled() or self._token_stop():
-                raise OSError("quota collection cancelled")
+                self._reject_spawn()
             resume(handle)
             self._processes[proc] = job
             return proc
@@ -325,6 +354,7 @@ class ProbeCancellation:
             job.close()  # Kill-on-close remains in force if confirmation failed.
 
     def _finish(self, proc: subprocess.Popen[str]) -> bool | None:
+        self._running_probes.pop(proc, None)
         if proc in self._processes:
             if proc in self._strict_trees:
                 self._tree_exits[proc] = False
@@ -352,7 +382,11 @@ class ProbeCancellation:
         with self._lock:
             self._closed = True
             while self._processes:
-                self._finish(next(iter(self._processes)))
+                proc = next(iter(self._processes))
+                # An exit already visible before cancellation belongs to the provider.
+                if self.cancelled() and (marker := self._running_probes.get(proc)) is not None and proc.poll() is None:
+                    marker.set()
+                self._finish(proc)
 
 
 _synchronous_probe_owners: dict[subprocess.Popen[str], ProbeCancellation] = {}

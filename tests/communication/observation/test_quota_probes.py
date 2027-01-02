@@ -763,12 +763,14 @@ def test_version_probe_propagates_cancellation(monkeypatch):
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_incremental_refresh_leaves_caller_cancellation_open(monkeypatch, cancelled):
+    from contextlib import nullcontext
     from unittest.mock import Mock
 
     from peerhub.extensions import quota_capture
 
     cancellation = Mock(spec=common.ProbeCancellation)
     cancellation.cancelled.return_value = cancelled
+    cancellation.probe.side_effect = nullcontext
 
     def interrupted(**options):
         raise KeyboardInterrupt

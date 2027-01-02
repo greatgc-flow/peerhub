@@ -888,46 +888,44 @@ def _run_monitor_grouped_watch(args: argparse.Namespace, selected: list[str], pr
             now = monotonic()
             while next_deadline <= now:
                 next_deadline += args.interval
-    command = None
     try:
         try:
-            if not args.json and args.cycles == 0 and sys.stdout.isatty():
-                code = watch_live()
-            else:
-                code = watch_scripted()
-        except KeyboardInterrupt:
-            code = 0
-        except (FileNotFoundError, sqlite3.Error):
-            finish_scripted()
-            if stop_command() is not None:
-                code = 1
-            elif report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
-                code = 5
-            else:
-                raise
-        finally:
-            finish_scripted()
-        if (command := stop_command()) is not None:
-            if output.live and last_payload is not None:
+            try:
+                try:
+                    if not args.json and args.cycles == 0 and sys.stdout.isatty():
+                        code = watch_live()
+                    else:
+                        code = watch_scripted()
+                finally:
+                    finish_scripted()
+            except (FileNotFoundError, sqlite3.Error):
+                if stop_command() is not None:
+                    code = 1
+                elif report_missing_store(args.db, json_output=args.json, selected=is_explicit, source=db_source):
+                    code = 5
+                else:
+                    raise
+            if stop_command() is not None and output.live and last_payload is not None:
                 redraw("STOPPED · AGY TOKEN USE")
-            return 1
-        return code
-    finally:
-        try:
+        finally:
             try:
                 output.close()
             finally:
                 if key_trace is not None:
                     key_trace.emit()
-        finally:
-            if command is not None and token_use is not None:
-                print(agy_token_stop_message(command), file=sys.stderr, flush=True)
-                for error in token_use.failures():
-                    print(f"warning: evidence write failed ({error})", file=sys.stderr, flush=True)
-            if rejection_report:
-                print(rejection_report, file=sys.stderr, flush=True)
-                if command is not None:
-                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)
+    except KeyboardInterrupt:
+        code = 0
+    finally:
+        command = stop_command()
+        if command is not None and token_use is not None:
+            print(agy_token_stop_message(command), file=sys.stderr, flush=True)
+            for error in token_use.failures():
+                print(f"warning: evidence write failed ({error})", file=sys.stderr, flush=True)
+        if rejection_report:
+            print(rejection_report, file=sys.stderr, flush=True)
+            if command is not None:
+                print(AGY_STOP_ROW, file=sys.stderr, flush=True)
+    return 1 if command is not None else code
 
 
 def _run_monitor_snapshot(args: argparse.Namespace, selected: list[str], preference: dict[str, Any]) -> int:
