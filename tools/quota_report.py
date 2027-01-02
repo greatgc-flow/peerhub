@@ -23,7 +23,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from peerhub.extensions.quota_projection import exact_pace_pt, project_exhaustion, quota_used_fraction
+from peerhub.extensions.quota_projection import project_exhaustion, projection_baseline, quota_used_fraction
+from peerhub.extensions.quota_refill import quota_refill_payload, quota_refill_sql
 
 CLASSES = ("threat&exhausted", "threat&ok (FALSE ALARM)",
            "quiet&exhausted (MISSED)", "quiet&ok")
@@ -52,17 +53,20 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
     """Use SQLite mode=ro plus query_only; never initialize or migrate storage."""
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("PRAGMA query_only=ON")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(observations)")}
+        refill = quota_refill_sql("o") if {"effective_at_us", "subject_ref", "source"} <= columns else "NULL"
         rows = conn.execute(
-            "SELECT resource_pool_ref, state, payload_json, observed_at FROM observations "
+            f"SELECT resource_pool_ref, state, payload_json, observed_at, {refill} FROM observations o "
             "WHERE kind = 'quota' AND resource_pool_ref IS NOT NULL ORDER BY capture_seq"
         ).fetchall()
     samples: list[dict[str, Any]] = []
-    for pool, state, raw, observed in rows:
+    for pool, state, raw, observed, refill_json in rows:
         try:
             payload = json.loads(raw)
             measured = datetime.fromisoformat(observed.replace("Z", "+00:00"))
             if not isinstance(payload, dict) or measured.tzinfo is None:
                 continue
+            payload = quota_refill_payload(payload, refill_json)
             remaining = _number(payload.get("remaining_fraction"))
             samples.append(dict(pool=pool, state=state, measured_at=measured.timestamp(),
                                 account_scope=payload.get("account_scope"),
@@ -70,7 +74,8 @@ def read_samples(db: Path) -> list[dict[str, Any]]:
                                 remaining_fraction=remaining,
                                 used_fraction=quota_used_fraction(remaining),
                                 window_start=payload.get("window_started_at"),
-                                resets_at=payload.get("resets_at"), anchor_basis=payload.get("anchor_basis")))
+                                resets_at=payload.get("resets_at"), anchor_basis=payload.get("anchor_basis"),
+                                pace_since=payload.get("pace_since")))
         except (ValueError, TypeError, OverflowError):
             continue
     return samples
@@ -132,7 +137,7 @@ def backtest(samples: list[dict[str, Any]], *, now: float) -> dict[str, Any]:
         replay = [project_exhaustion(s["used_fraction"], s.get("window_start"),
                                     s["measured_at"], reset, s["measured_at"],
                                     evidence_state=s["state"], anchor_basis=s.get("anchor_basis"),
-                                    remaining_fraction=s["remaining_fraction"])
+                                    remaining_fraction=s["remaining_fraction"], pace_since=s.get("pace_since"))
                   for s in series]
         exhausted_at = next((s["measured_at"] for s in series if s["remaining_fraction"] == 0), None)
         threat = any(p["state"] == "threat" and (exhausted_at is None or s["measured_at"] < exhausted_at)
@@ -230,9 +235,14 @@ def _open(pool: str, series: list[dict[str, Any]], now: float) -> dict[str, Any]
                 "reason": f"first sampled exhausted {_ts(zero['measured_at'])}, {seconds / H:.1f}h before reset"}
     if not isinstance(start, (int, float)) or not start < last["measured_at"] < reset:
         return {**row, "pace_state": "UNKNOWN", "reason": "no valid window anchor"}
-    pace = exact_pace_pt(last["used_fraction"], start, last["measured_at"], reset)
+    measured = last["measured_at"]
+    baseline = projection_baseline(last.get("pace_since"), start, measured, reset)
+    pace = project_exhaustion(last["used_fraction"], start, measured, reset, now, evidence_state="MEASURED",
+                              remaining_fraction=last["remaining_fraction"], pace_since=baseline)["pace_pt"]
+    if pace is None:
+        return {**row, "pace_state": "UNKNOWN", "reason": "no valid window anchor"}
     state = "fast" if pace > PACE_PP else "slow" if pace < -PACE_PP else "on-pace"
-    return {**row, "pace_pp": pace, "pace_state": state}
+    return {**row, "pace_pp": pace, "pace_state": state, **({"pace_since": baseline} if baseline else {})}
 
 
 def build_report(samples: list[dict[str, Any]], *, now: float, since: float | None = None) -> dict[str, Any]:
@@ -281,6 +291,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines += ["", "## Open 7D windows", "", "| Pool | Resets | Left | PACE pp | State | Note |", "|---|---|---|---|---|---|"]
     for w in report["open_7d"]:
         note = w.get("reason") or f"sample age {w['age_hours']:.1f}h"
+        if baseline := w.get("pace_since"):
+            note += f", paced from {_ts(baseline['at'])} refill ({baseline['remaining_fraction']:.1%} left)"
         pace = f"{w['pace_pp']:.1f}" if "pace_pp" in w else "-"
         lines.append(f"| {_pool_label(*_account_pool(w))} | {_ts(w['resets_at'])} | {w['left']:.1%} | {pace} | {w['pace_state']} | {note} |")
     lines += ["", "## 5H windows", "", "| Pool | Observed windows | Observed exhausted windows |", "|---|---|---|"]

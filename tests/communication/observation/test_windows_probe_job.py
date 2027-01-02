@@ -185,7 +185,7 @@ def test_windows_strict_probe_retains_scratch_when_cleanup_cannot_confirm_exit(w
     directory = SimpleNamespace(name="owned-fixture", cleanup=lambda: released.append(True))
 
     @contextmanager
-    def cwd():
+    def cwd(_attempt):
         yield directory.name
 
     monkeypatch.setattr(launcher, "_cwd", cwd)

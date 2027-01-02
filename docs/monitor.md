@@ -11,13 +11,28 @@ This page is the target of the `Guide` link at the top right of `peerhub monitor
 ## Watch and refresh
 
 Continuous terminal watch checks each selected peer every second and refreshes it in the background when its oldest
-required quota reading reaches 210 seconds (90 seconds before expiry) or is missing. Failed peers retry after 60 seconds.
-A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 210 seconds, so the windows it did report are refreshed before they expire. Any other refresh outcome resets it.
+required quota reading reaches 210 seconds (90 seconds before expiry) or is missing. Claude refresh starts at 170 seconds
+(130 seconds before expiry) to give `/usage` time to scan transcripts. Failed peers retry after 60 seconds.
+A partial refresh, one without every required window, also retries after 60 seconds. Each further partial refresh in a row doubles that wait up to 210 seconds (170 seconds for Claude), which leaves time to refresh the reported windows before they expire. Any other refresh outcome resets it.
 A watch also does not start a probe while the store shows the peer's newest probes only failed (a timeout or a load delay): it waits 60 seconds after one failed probe, then 120 and 210, counted in consecutive failed probes of any process, so several watches and asks do not stack probes on a loaded host (#1245). The readings keep their age; the wait never makes them fresh.
-If agy reports model-token use, watch stops with exit code 1 unless `--allow-agy-token-use` was passed.
-Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh. Redirected watch and snapshots read committed evidence. Use `peerhub observation refresh` for explicit collection.
+A newer complete capture from the same account clears a watch's pending retry, including a capture stored under a provider alias.
+Watch latches the first confirmed model-token use as soon as it parses an agy slash-command result, before waiting for
+another probe, writing evidence, or processing cancellation. Unless `--allow-agy-token-use` was passed, the watch launches
+no further probes, warns once about token use, and exits with code 1, including if the shutdown join times out or is
+interrupted. Completed readings can be saved independently during cancellation, without making frames wait for probes.
+Quota and account probes interrupted by the watch produce no reading or retry delay. A failed evidence write is reported
+and leaves the stop in force.
+The agy `/usage` probe gets two seconds after its CLI timeout to deliver its final envelope, including when watch or
+ask dispatch owns probe cancellation. Token warnings identify the slash command that produced them.
+Use `--no-probe` or set `PEERHUB_MONITOR_PROBE=off` to disable automatic refresh.
+Single-cycle watches (including `--cycles 1` on a terminal), redirected watches and snapshots read committed quota
+evidence. Run `peerhub observation refresh` to collect fresh readings explicitly.
 When the oldest quota reading is more than 60 minutes old, the monitor shows a refresh notice below the header.
-With `--cycles N` and `N > 0`, scripted runs keep synchronous refresh and the same output as before, while continuous TTY watch refreshes in the background.
+Multi-cycle terminal watches also refresh in the background. With automatic refresh enabled, `--peers` selects
+providers, `--timeout-seconds` sets their probe deadline, and `--allow-agy-token-use` controls whether collection
+continues after agy reports token use. `--system-dir` supplies the portable provider installation directory for
+version checks and automatic refresh. A frame shows `REFRESHING` while the worker is active, and a later frame shows
+the outcome when available.
 
 On Windows, background quota refresh puts each probe in a Job Object before it can start children.
 Synchronous `peerhub observation refresh` also uses Job Objects for Claude and Codex account and quota probes (#453).
@@ -29,6 +44,12 @@ Background refresh includes a warning with the API and WinError in its result.
 Continuous watch, automatic collection in scripted watch and ask dispatch share the PID lock
 `quota-refresh.lock` in the store's scratch directory. After three seconds of contention they continue with committed
 evidence. Automatic collection rechecks quota under the lock before probing.
+
+The decision board can show a cache cue for a live idle Claude lead with at least 100k measured context and configured
+model rates. When multiple leads qualify, the cue uses the largest context. A newer compaction suppresses the cue until a new sample arrives.
+For a long Claude session, use the plan or monitor cache cue when it appears; compact at a task boundary before a long pause,
+then hand off and start fresh after expiry. Keep model and effort stable, batch tool calls, and resume follow-up on the same files;
+start fresh for new tasks or independent reviews.
 
 Codex and Claude quota readings follow the authenticated account across config roots when both roots expose the same account ID. PeerHub stores a fingerprint and falls back to hashing the config root when account identity is unavailable. After switching to an account fingerprint, refresh quota to populate the current scope. The older root-scoped readings remain in diagnostic history.
 

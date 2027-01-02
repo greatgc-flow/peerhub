@@ -52,7 +52,25 @@ The `reset_credit` kind extends the Observation kind list of the frozen M1 contr
 
 ## Claude Code quota probe failures
 
-A Claude probe failure can record `claude_usage_timeout`, `claude_usage_tree_exit_unconfirmed`, `claude_usage_settings_unsupported`,
-`claude_usage_spawn_failed:<ExceptionType>` or `claude_usage_unparseable`. At 80% CPU load or higher, PeerHub doubles
-the probe timeout and records `quota_probe_delayed_by_load` if it still times out. Unparseable output can indicate a CLI
-output change.
+Claude `/usage` defaults to 120 seconds to allow for startup and the CLI's transcript scan. Each attempt uses a single
+monotonic deadline through launch and response. Time in the launch gate, waiting for a companion's exit, and starting the
+process reduces the response budget. Owned process cleanup still runs if startup uses the whole budget. At 80% CPU load
+or higher, PeerHub doubles the probe timeout and uses `quota_probe_delayed_by_load` for a timeout.
+
+Stored Claude failures use fixed reason codes and can carry `probe_failure` with the caller, phase, bounded elapsed and
+budget milliseconds, and optional fixed detail or numeric OS codes. Load-delay classification retains this diagnostic.
+A missing time zone database or unsupported zone gets a parse diagnostic when the capture yields zero quota rows.
+When a session row is valid and a weekly reset zone cannot be parsed, the session remains measured and the missing
+windows remain unknown.
+
+Dispatch and automatic monitor refresh recheck the newest same-account capture across provider aliases under the
+refresh lock. A failure waits 60 seconds after collection completes, then 120 after the next failure and 210 after
+further failures. A successful alias capture clears the failure streak. A due retry can proceed while an earlier quota
+reading or another provider's reading is still fresh. An attempt record under the same lock carries the cooldown when
+the observation write fails. If the watch prevents a probe from starting or finds it still running when it begins
+termination, the interrupted probe adds no observation or cooldown. Completed quota or account probes can still
+publish their own readings, including failures that had already exited before termination began.
+
+Ask dispatch and monitor rendering continue while an automatic probe runs. Explicit `peerhub observation refresh`
+waits for the requested collection. The refresh lock is held by the collecting worker through publication and has
+no time-based lease expiry.

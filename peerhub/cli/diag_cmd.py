@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import textwrap
+from collections.abc import Sequence
 from copy import copy
 from datetime import datetime, timezone
 from functools import partial
@@ -324,7 +325,8 @@ def _diagnostic_profiles(
 
 
 def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] = frozenset(),
-                     include_top: bool = False, ceiling: PaceCeiling | None = None, by_pace: bool = False) -> str:
+                     include_top: bool = False, ceiling: PaceCeiling | None = None, by_pace: bool = False,
+                     json_output: bool = False, pact_reasons: Sequence[str] = ()) -> str:
     from peerhub.cli.diag_plan_view import no_pick_reason, plan_pick_scan, plan_value_decision
 
     if by_pace:
@@ -333,15 +335,24 @@ def render_plan_pick(data: dict[str, object], *, deferred_kinds: frozenset[str] 
     else:
         value = plan_value_decision(data, deferred_kinds=deferred_kinds, include_top=include_top, ceiling=ceiling)
         best, skipped = value.recommendation, value.skipped
+    reason = no_pick_reason(skipped) if best is None else best.get("reason", "eligible")
+    if json_output:
+        result = {"by": "pace" if by_pace else "default", "pick": best, "reason": reason, "skipped": skipped}
+        if pact_reasons:
+            result["pact_reasons"] = list(map(clean_text, pact_reasons))
+        return json.dumps(result, separators=(",", ":"), ensure_ascii=True)
     if best is None:
-        return f"PICK profile=- pool=- reason={no_pick_reason(skipped)}"
+        details = "; " + ", ".join(map(clean_text, pact_reasons)) if pact_reasons else ""
+        return f"PICK profile=- pool=- reason={reason}{details}"
     rate = best["usable_pct"]
     evidence = (f" usable={rate:g}%" if rate else "") + (" evidence=aged" if best["aged"] else "")
     return (f"PICK profile={clean_text(best['profile'])} pool={clean_text(best['pool'])} "
-            f"reason={best.get('reason', 'eligible')} left={format_left_percent(best['left_pct'] / 100)}{evidence}")
+            f"reason={reason} left={format_left_percent(best['left_pct'] / 100)}{evidence}")
 
 
 def render_plan_brief(data: dict[str, object]) -> str:
+    from peerhub.cli.diag_plan_view import refill_note
+
     lines: list[str] = []
     blocked: list[str] = []
     omitted: set[str] = set()
@@ -349,7 +360,9 @@ def render_plan_brief(data: dict[str, object]) -> str:
         label = f"{clean_text(row['peer'])} {clean_text(row['pool'])}"
         if row["group"] == "eligible":
             left = format_left_percent(row["effective_left_pct"] / 100)
-            lines.append(f"{label} LEFT {left} {row['action']}")
+            baseline = row.get("pace_since")
+            note = f" | {refill_note(baseline)}" if baseline else ""
+            lines.append(f"{label} LEFT {left} {row['action']}{note}")
         elif row["group"] == "blocked":
             blocked.append(label)
         else:
@@ -568,8 +581,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         _refuse_option(parser, "diag --class requires --plan")
     if args.monitor and (not args.plan or not args.json):
         _refuse_option(parser, "diag --monitor requires --plan --json")
-    if args.pick and (not args.plan or args.json and not by_value):
-        _refuse_option(parser, "diag --pick requires --plan and text output or --by value")
+    if args.pick and not args.plan:
+        _refuse_option(parser, "diag --pick requires --plan")
     if args.pick and args.monitor:
         _refuse_option(parser, "diag --pick cannot be combined with --monitor")
     if args.brief and (args.action or args.pick or args.monitor or args.show_all or args.instructions
@@ -682,9 +695,8 @@ def run_diag(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 plan_output = json.dumps(choice, separators=(",", ":"), ensure_ascii=True) if args.json else render_value_pick(choice)
             elif args.pick:
                 plan_output = render_plan_pick(data, deferred_kinds=deferred, include_top=args.tier == "top",
-                                               ceiling=ceiling, by_pace=args.pick_by == "pace")
-                if deferred and plan_output.startswith("PICK profile=-"):
-                    plan_output += "; " + ", ".join(map(clean_text, pact_reasons))
+                                               ceiling=ceiling, by_pace=args.pick_by == "pace",
+                                               json_output=args.json, pact_reasons=pact_reasons)
             elif brief_text:
                 plan_output = render_plan_brief(data)
             else:

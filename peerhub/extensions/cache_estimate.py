@@ -8,10 +8,11 @@ import os
 import sqlite3
 from pathlib import Path
 from statistics import median
-from typing import Any, Mapping, cast
+from typing import Any, Mapping, Sequence, cast
 
 from peerhub.core.peer_kinds import quota_config_root
-from peerhub.core.text import format_duration
+from peerhub.core.scalars import finite_number
+from peerhub.core.text import clean_text, format_duration
 from peerhub.extensions import ask_budgets
 from peerhub.extensions.session_receipts import json_object, valid_observed_at
 
@@ -173,6 +174,46 @@ def _money(value: float, unit: str) -> str:
     if value < 0.005:
         return "<$0.01" if unit == "usd" else "<0.01 cr"
     return f"~${value:.2f}" if unit == "usd" else f"~{value:.2f} cr"
+
+
+def lead_cache_line(sessions: Sequence[Mapping[str, Any]], now: float) -> str | None:
+    """Show one cache-expiry cue for the largest eligible lead."""
+    from peerhub.extensions.adapters.profiles import _model_rates, cache_facts  # pyright: ignore[reportPrivateUsage]
+    from peerhub.extensions.adapters.registry import SPECS
+
+    leads = [row for row in sessions if isinstance(kind := row.get("tool"), str)
+             and (spec := SPECS.get(kind)) is not None and spec.has_prompt_cache_estimate and row.get("alive") is True
+             and row.get("state") != "busy" and not row.get("compacted_since_sample")
+             and type(row.get("context_tokens")) is int and row["context_tokens"] >= 100_000]
+    if not leads:
+        return None
+    try:
+        layers = load_layers()
+        caches = cache_facts(layers)
+        rates = _model_rates(layers)
+        for row in sorted(leads, key=lambda row: row["context_tokens"], reverse=True):
+            if (cache := caches.get(row["tool"])) is None:
+                continue
+            ttl = cache["ttl_seconds"]
+            model = row.get("model")
+            rate = rates.get(model) if isinstance(model, str) else None
+            sampled = finite_number(row.get("context_at"))
+            if rate is None or sampled is None:
+                continue
+            idle = now - sampled
+            if not ttl - min(900, ttl / 4) <= idle <= 86400:
+                continue
+            context = row["context_tokens"]
+            costs = estimate_cost(context, context, context, rate, cache, "warm")
+            warm = _money(costs["resume_low"], costs["unit"])
+            cold = _money(costs["fresh"], costs["unit"])
+            prefix = f"LEAD {clean_text(row['id'])} {context / 1000:.0f}k, cache"
+            if idle < ttl:
+                return f"{prefix} ends in {format_duration(ttl - idle)}: compact if pausing ({warm}, then {cold})"
+            return f"{prefix} expired {format_duration(idle - ttl)} ago: hand off, start fresh (next {cold})"
+    except Exception:  # Advisory configuration must not stop the decision view.
+        return None
+    return None
 
 
 def estimate_text(estimate: Mapping[str, Any]) -> str:

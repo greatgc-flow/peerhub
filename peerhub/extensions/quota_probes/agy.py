@@ -267,11 +267,11 @@ def _agy_report_is_clean(text: str) -> bool:
     return True
 
 
-def _agy_usage_violation(text: str, command_name: str = "usage") -> Optional[tuple[str, dict[str, Any]]]:
+def _agy_usage_violation(env: dict[str, Any] | None, command_name: str = "usage", *,
+                         cancellation: ProbeCancellation | None = None) -> Optional[tuple[str, dict[str, Any]]]:
     """Evaluate the RAW print-mode envelope of `agy -p /usage`: a proper slash-command run has command.name == "usage", zero tokens and
     zero turns. Anything else means the text may have gone to a real model turn (quota burn) or is not the command: (evidence_ref, extra)
     or None when the run is clean/unparseable (unparseable keeps the legacy non-JSON behaviour)."""
-    env = common.json_object_from_output(text)
     if env is None:
         return None
     usage_raw, command_raw = env.get("usage"), env.get("command")
@@ -284,14 +284,16 @@ def _agy_usage_violation(text: str, command_name: str = "usage") -> Optional[tup
         extra["num_turns"] = turns
     consumed = (isinstance(tokens, (int, float)) and not isinstance(tokens, bool) and not tokens <= 0) or                (isinstance(turns, (int, float)) and not isinstance(turns, bool) and not turns <= 0)
     if consumed:
+        if cancellation is not None and cancellation.token_use is not None:
+            cancellation.token_use.report(f"agy /{command_name}")
         extra["reason"] = "agy_usage_consumed_tokens"
-        extra["warning"] = (f"agy /usage consumed tokens (total_tokens={tokens!r}, num_turns={turns!r}): a model turn was dispatched, "
+        extra["warning"] = (f"agy /{command_name} consumed tokens (total_tokens={tokens!r}, num_turns={turns!r}): a model turn was dispatched, "
                             "the response is NOT used as quota")
         return "agy_usage_consumed_tokens", extra
     for name, v in (("total_tokens", tokens), ("num_turns", turns)):
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
             extra["reason"] = "agy_usage_unverifiable_tokens"
-            extra["warning"] = f"agy /usage reported a non-numeric {name}; token consumption cannot be ruled out"
+            extra["warning"] = f"agy /{command_name} reported a non-numeric {name}; token consumption cannot be ruled out"
             return "agy_usage_unverifiable_tokens", extra
     if not isinstance(command_raw, dict) or cast(dict[str, Any], command_raw).get("name") != command_name:
         extra["reason"] = "agy_usage_not_a_command"
@@ -377,7 +379,7 @@ def poll_agy_usage(
                     timeout=deadline_sec + (AGY_USAGE_EXIT_GRACE_SECONDS if grace else 0),
                     cancellation=cancellation,
                 )
-                violation = _agy_usage_violation(completed.stdout)  # whatever the exit code: tokens may be spent either way
+                violation = _agy_usage_violation(common.json_object_from_output(completed.stdout), cancellation=cancellation)
                 if violation is not None:
                     ref, extra = violation
                     return (common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, observed_at_now, freshness_ttl, peer="ag",
@@ -610,14 +612,23 @@ def poll_agy_account(*, clock: Optional[Callable[[], float]] = None, deadline_se
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "timeout")
     except (OSError, subprocess.SubprocessError, ValueError):
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "spawn_failed")
-    violation = _agy_usage_violation(completed.stdout, "credits")  # whatever the exit code: tokens may be spent either way
+    envelope = common.json_object_from_output(completed.stdout)
+    if envelope is not None and envelope.get("status") == "ERROR" and "command" not in envelope:
+        usage = envelope.get("usage")
+        if isinstance(usage, dict):
+            counters = cast(dict[str, Any], usage)
+            values = [envelope.get("num_turns"), counters.get("total_tokens"), *(
+                value for key, value in counters.items() if key.endswith("_tokens") and key != "total_tokens"
+            )]
+            if all(type(value) in (int, float) and value == 0 for value in values):
+                return common.account_failure(ref, source, observed_at, EvidenceState.UNAVAILABLE, "no_credit_information")
+    violation = _agy_usage_violation(envelope, "credits", cancellation=cancellation)
     if violation is not None:
         violation_ref, extra = violation
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, str(extra.get("reason") or "envelope_violation"),
                                       str(extra.get("warning") or "") or None, evidence_ref=violation_ref)
     if completed.returncode != 0:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "nonzero_exit")
-    envelope = common.json_object_from_output(completed.stdout)
     if envelope is None:
         return common.account_failure(ref, source, observed_at, EvidenceState.ERROR, "unparseable")
     if str(envelope.get("status") or "").upper() != "SUCCESS":

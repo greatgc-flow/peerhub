@@ -9,6 +9,44 @@ from peerhub.extensions.quota_capture import refresh_quota
 from peerhub.core.store import CoreStore
 
 
+@pytest.mark.parametrize(("peer", "reason"), [
+    ("cc", "claude_usage_timeout"), ("cx", "codex_usage_timeout"), ("ag", "agy_usage_timeout"),
+])
+def test_failed_quota_refresh_names_reason_age_and_next_step(peer, reason):
+    from peerhub.cli.observation_cmd import _format_refresh_text
+
+    result = {"status": "PARTIAL", "observations": [{
+        "kind": "quota", "subject_ref": peer, "state": "ERROR",
+        "observed_at": "1970-01-01T00:01:40Z", "payload": {"reason": reason},
+    }]}
+    assert _format_refresh_text(result, now=115).splitlines() == [
+        "status: PARTIAL", f"{peer} - ERROR - age=15s | reason={reason} | next: peerhub observation refresh --peers {peer}",
+    ]
+
+
+@pytest.mark.parametrize(("peer", "alias"), [("cc", "claude"), ("cx", "codex"), ("ag", "agy")])
+@pytest.mark.parametrize("incremental", [False, True])
+def test_refresh_aliases_share_one_account_probe(tmp_path, monkeypatch, peer, alias, incremental):
+    from peerhub.extensions.diag_quota import quota_probe_failures
+
+    db = tmp_path / "core.db"
+    CoreStore(db)
+    monkeypatch.setattr("peerhub.extensions.quota_capture._probe_account_scope", lambda *a, **kw: None)
+    monkeypatch.setattr("peerhub.extensions.diag_quota.probe_quota_scope", lambda _: None)
+    calls = []
+
+    def fail(*, instance_id, **_options):
+        calls.append(instance_id)
+        raise TimeoutError
+
+    result = refresh_quota(db, [alias, peer, alias], pollers={peer: fail},
+                           version_checker=lambda _: None, incremental=incremental)
+    assert calls == [alias]
+    assert [row["subject_ref"] for row in result["observations"]] == [alias, peer]
+    assert len({row["payload"]["quota_capture_id"] for row in result["observations"]}) == 1
+    assert quota_probe_failures(db, peer)[0] == 1
+
+
 def test_quota_refresh_and_readonly_dashboard(tmp_path, monkeypatch, capsys):
     from peerhub import cli
     db = tmp_path / "core.db"

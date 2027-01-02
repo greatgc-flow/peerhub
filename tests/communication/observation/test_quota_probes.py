@@ -78,7 +78,7 @@ def test_claude_quota_temp_fallback(tmp_path, monkeypatch, caller, reject_fallba
         assert not launches
         assert rows[0].evidence.state == EvidenceState.ERROR
         error = "FileNotFoundError" if caller == "missing" else "OSError"
-        assert rows[0].extra["reason"] == f"claude_usage_spawn_failed:{error}"
+        assert rows[0].extra["reason"] == "claude_usage_spawn_failed"
     else:
         assert rows[0].evidence.state == EvidenceState.MEASURED
         scratch, = launches
@@ -151,7 +151,7 @@ def test_claude_refresh_rejects_retargeted_default_login(monkeypatch, retarget):
     def make_launcher(sys_dir):
         nonlocal target
         launcher = original(sys_dir)
-        monkeypatch.setattr(launcher, "_cwd", lambda: nullcontext("owned-fixture"))
+        monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
         if retarget == "before-launch":
             target = new
         if retarget == "during-wait":
@@ -217,7 +217,7 @@ def _assert_default_claude_home_scope(monkeypatch, home: Path) -> None:
     def poll(**kwargs):
         launcher = kwargs["launcher"]
         assert "CLAUDE_CONFIG_DIR" not in launcher.env
-        monkeypatch.setattr(launcher, "run", lambda *_: subprocess.CompletedProcess(
+        monkeypatch.setattr(launcher, "run", lambda *_, **_options: subprocess.CompletedProcess(
             [], 0, "Current session: 50% used resets 12:00pm", ""))
         monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
         return poll_claude_usage(**kwargs)
@@ -286,7 +286,7 @@ def test_real_claude_version_lookup_uses_restricted_launcher(monkeypatch):
     monkeypatch.setattr(adapters, "cached_cli_version", lambda _cmd, _env, probe, **_: probe())
     monkeypatch.setattr(quota_probes, "run_text_probe", lambda *_a, **_k: pytest.fail("unisolated version lookup"))
 
-    def run(_self, argv, _timeout, _cancellation):
+    def run(_self, argv, _timeout, _cancellation, **_options):
         called.append(argv)
         return subprocess.CompletedProcess(argv, 0, "2.1.346 (Claude Code)", "")
 
@@ -301,10 +301,10 @@ def test_real_claude_version_lookup_uses_restricted_launcher(monkeypatch):
 def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monkeypatch, diagnostic):
     calls = []
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
-    times = iter([10.0, 11.0])
+    times = iter([0.0, 0.0, 10.0, 11.0])
     monkeypatch.setattr(claude, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(times))}))
 
-    def run(_self, argv, _timeout, _cancellation):
+    def run(_self, argv, _timeout, _cancellation, **_options):
         calls.append((argv, _timeout))
         if "--setting-sources=" in argv:
             return subprocess.CompletedProcess(argv, 2, "Current session: 50% used resets 12:00pm",
@@ -316,7 +316,7 @@ def test_claude_explicit_option_rejection_disallows_quota_and_retries_auth(monke
     assert rows[0].evidence.state == EvidenceState.ERROR
     assert rows[0].extra["reason"] == "claude_usage_settings_unsupported"
     assert claude.poll_claude_account().state == EvidenceState.MEASURED
-    assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 15),
+    assert calls == [(["--setting-sources=", "--no-session-persistence", "/usage"], 120),
                      (["--setting-sources=", "auth", "status"], 10), (["auth", "status"], 9)]
 
 
@@ -328,7 +328,7 @@ def test_claude_auth_deadline_expires_during_companion_wait(monkeypatch, retry):
 
     monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
     launcher = claude.ClaudeProbeLauncher(None)
-    monkeypatch.setattr(launcher, "_cwd", lambda: nullcontext("owned-fixture"))
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext("owned-fixture"))
     now = 0.0
     waits = []
     launches = []
@@ -423,7 +423,7 @@ def test_claude_probe_preserves_scratch_if_tree_exit_is_unconfirmed(monkeypatch,
         return "", ""
 
     @contextmanager
-    def cwd():
+    def cwd(attempt):
         try:
             yield "owned-fixture"
         finally:
@@ -462,8 +462,8 @@ def test_claude_companion_cannot_spawn_after_tree_exit_becomes_unconfirmed(monke
     original_cwd = launcher._cwd
 
     @contextmanager
-    def cwd():
-        with original_cwd() as path:
+    def cwd(attempt):
+        with original_cwd(attempt) as path:
             if not admitted.is_set():
                 admitted.set()
                 assert resume.wait(10), "companion launch was not resumed"
@@ -763,12 +763,14 @@ def test_version_probe_propagates_cancellation(monkeypatch):
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_incremental_refresh_leaves_caller_cancellation_open(monkeypatch, cancelled):
+    from contextlib import nullcontext
     from unittest.mock import Mock
 
     from peerhub.extensions import quota_capture
 
     cancellation = Mock(spec=common.ProbeCancellation)
     cancellation.cancelled.return_value = cancelled
+    cancellation.probe.side_effect = nullcontext
 
     def interrupted(**options):
         raise KeyboardInterrupt
@@ -906,6 +908,7 @@ def test_monitor_keeps_last_good_cc_pools_after_usage_timeout(tmp_path, monkeypa
 
     now = 1792300000
     timed_out = False
+    monkeypatch.setattr(time, "time", lambda: now)
 
     class FakeProc:
         pid = 9999
@@ -954,7 +957,7 @@ def test_poll_claude_usage_spawn_failure_records_the_error_type(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", boom)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common._real_binary", lambda _peer, _sys_dir=None: "dummy.exe")
     obs = poll_claude_usage(DummyIdSource(), "inst-1", "prof-1")[0]
-    assert obs.evidence.state == EvidenceState.ERROR and obs.extra["reason"] == "claude_usage_spawn_failed:PermissionError"
+    assert obs.evidence.state == EvidenceState.ERROR and obs.extra["reason"] == "claude_usage_spawn_failed"
 
 
 def test_poll_claude_usage_unparseable_output_fail_closed(monkeypatch):
@@ -1621,7 +1624,7 @@ def test_poll_claude_usage_leaves_no_transcript(monkeypatch, tmp_path):
 
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.spawn_probe", spawn)
     monkeypatch.setattr("peerhub.extensions.quota_probes.common.real_command", lambda _peer, _sys_dir=None: ["dummy.exe"])
-    poll_claude_usage(DummyIdSource(), "inst-1", "prof-1", sys_dir=tmp_path)
+    poll_claude_usage(DummyIdSource(), "inst-1", "prof-1", sys_dir=tmp_path / "project" / "_sys")
     assert commands == [["dummy.exe", "--setting-sources=", "--no-session-persistence", "/usage"]]
 
 
@@ -1911,7 +1914,7 @@ def test_claude_usage_rejects_unsupported_explicit_timezone(monkeypatch):
     assert len(res) == 1
     obs = res[0]
     assert obs.evidence.state == EvidenceState.UNAVAILABLE
-    assert obs.extra["reason"] == "unsupported_timezone:UNSUPPORTED_TZ"
+    assert obs.extra["reason"] == "unsupported_timezone"
 
 
 @pytest.mark.parametrize(
@@ -2022,6 +2025,21 @@ def test_claude_missing_timezone_database_is_unavailable(monkeypatch):
     assert observations[0].evidence.state == EvidenceState.UNAVAILABLE
     assert observations[0].evidence.value is None
     assert observations[0].extra["reason"] == "timezone_database_missing"
+    assert observations[0].extra["probe_failure"]["phase"] == "parse"
+    assert observations[0].extra["probe_failure"]["detail"] == "timezone_database_missing"
+
+
+def test_claude_bad_weekly_zone_keeps_valid_session_without_a_zero_row_diagnostic(monkeypatch):
+    output = ("Current session: 50% used resets 8pm (UTC)\n"
+              "Current week (all models): 25% used resets Oct 16, 12pm (UNSUPPORTED_TZ)\n")
+    monkeypatch.setattr(common, "real_command", lambda *a: ["claude"])
+    monkeypatch.setattr(claude.ClaudeProbeLauncher, "run",
+                        lambda *a, **kw: subprocess.CompletedProcess([], 0, output, ""))
+    readings = poll_claude_usage(DummyIdSource(), "inst-1", "prof-1")
+    assert readings[0].evidence.value.quota_pool_scope == "C-5H"
+    assert not readings[0].extra["capture_complete"]
+    assert [row.evidence.state for row in readings] == [EvidenceState.MEASURED, EvidenceState.UNKNOWN, EvidenceState.UNKNOWN]
+    assert all("probe_failure" not in row.extra for row in readings)
 
 
 def test_agy_argon_weekly_bucket_maps_to_a_7d_without_unknown_pools(monkeypatch, tmp_path):
@@ -2246,3 +2264,37 @@ def test_poll_agy_usage_emits_conflict_observation_on_envelope_window_conflict(m
     assert "window" in conflict_obs[0].extra.get("conflict", "")
 
 
+
+
+@pytest.mark.parametrize("spawn_seconds,expected_budget", [(4, 11), (16, None)])
+def test_claude_startup_counts_against_usage_deadline(tmp_path, monkeypatch, spawn_seconds, expected_budget):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    now = 1.0
+    communicated = []
+    finished = []
+    launcher = claude.ClaudeProbeLauncher(None)
+    monkeypatch.setattr(claude, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(launcher, "_cwd", lambda *_: nullcontext(str(tmp_path.resolve())))
+    monkeypatch.setattr(common, "launch_command", lambda *_: [sys.executable])
+
+    def communicate(timeout):
+        communicated.append(timeout)
+        return "ok", ""
+
+    def spawn(*a, **k):
+        nonlocal now
+        now += spawn_seconds
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    monkeypatch.setattr(common, "spawn_probe", spawn)
+    monkeypatch.setattr(common, "finish_probe", lambda *_: finished.append(True) or True)
+    if expected_budget is None:
+        with pytest.raises(subprocess.TimeoutExpired):
+            launcher.run(["/usage"], 15, None)
+        assert communicated == []
+    else:
+        assert launcher.run(["/usage"], 15, None).stdout == "ok"
+        assert communicated == [expected_budget]
+    assert finished == [True]

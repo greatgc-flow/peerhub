@@ -2372,12 +2372,15 @@ class ReleaseFlow:
             # Re-run all jobs on the same hosted run to capture a fresh draft snapshot.
             self.checked(self.gh("run", "rerun", str(state.dry_run_id)))
             raise
+        receipt_sha256 = sha256(raw)
         if not authorized:
-            print(f"Hosted dry run {state.dry_run_id} passed. To publish:\n"
+            print(f"Hosted dry run {state.dry_run_id} passed.\n"
+                  f"Head: {self.head}\nReceipt SHA256: {receipt_sha256}\n"
+                  f"Generate and sign the report with --receipt-sha256 {receipt_sha256}. To publish:\n"
                   f"python -m tools.release_flow run --version {self.version} --publish --checklist FILE")
             return
-        require_checklist(self.checklist, self.version)
         self.check_g3_capture(state, attempt)
+        require_checklist(self.checklist, self.version, head=self.head, receipt_sha256=receipt_sha256)
         try:
             self.checked(self.api_request(f"repos/{self.repo}/releases/{release_id}", "--method", "PATCH",
                                           "-F", "draft=false", "--include"))
@@ -2437,13 +2440,15 @@ class ReleaseFlow:
         self.publish(state, authorized=authorized)
 
 
-def require_checklist(path: Path | None, version: str) -> None:
-    """Refuse the flip until the signed pre-release review for this version is supplied."""
-    resume = (f"Run python -m tools.prerelease_check --version {version} --out FILE, tick every judgment box, "
+def require_checklist(path: Path | None, version: str, *, head: str, receipt_sha256: str) -> None:
+    """Require the signed pre-release review for this candidate and staged receipt."""
+    resume = (f"At candidate HEAD {head}, run python -m tools.prerelease_check --version {version} "
+              f"--receipt-sha256 {receipt_sha256} --out FILE, tick every judgment box after review, "
               f"then rerun python -m tools.release_flow run --version {version} --publish --checklist FILE")
     if path is None:
         raise FlowError(f"publishing needs --checklist. {resume}")
-    errors = prerelease_check.signoff_errors(path.read_text(encoding="utf-8"), version)
+    errors = prerelease_check.signoff_errors(path.read_text(encoding="utf-8"), version,
+                                            head=head, receipt_sha256=receipt_sha256)
     if errors:
         raise FlowError(f"checklist {path} is not signed off: {'; '.join(errors)}. {resume}")
 

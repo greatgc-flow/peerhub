@@ -151,7 +151,7 @@ def poll_codex_usage(
         def _wait_for_id(expected_id: int) -> Optional[dict[str, Any]]:
             while True:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or (cancellation is not None and cancellation.cancelled()):
+                if remaining <= 0 or (cancellation is not None and cancellation.interrupted()):
                     return None
                 try:
                     line = q.get(timeout=min(0.5, remaining))
@@ -412,7 +412,7 @@ def poll_codex_account(*, clock: Optional[Callable[[], float]] = None, deadline_
         def wait_for(expected: int) -> Optional[dict[str, Any]]:
             while True:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or (cancellation is not None and cancellation.cancelled()):
+                if remaining <= 0 or (cancellation is not None and cancellation.interrupted()):
                     return None
                 try:
                     line = lines.get(timeout=min(0.5, remaining))

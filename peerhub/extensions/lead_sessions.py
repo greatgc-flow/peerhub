@@ -606,6 +606,7 @@ def _tail_facts(data: bytes, offset: int, text_on: bool, *, context_evidence: bo
     found: dict[str, Any] = {}
     calls: dict[str, int] = {}
     gathering = context_evidence
+    compacted = False
     for piece in reversed(pieces):
         if not gathering and wanted <= found.keys():
             break
@@ -617,6 +618,7 @@ def _tail_facts(data: bytes, offset: int, text_on: bool, *, context_evidence: bo
         kind = line.get("type")
         if kind == "system" and line.get("subtype") == "compact_boundary":
             gathering = False
+            compacted = True
         if kind == "assistant":
             evidence = _context_evidence(line)
             if context_evidence and evidence is not None:
@@ -635,7 +637,10 @@ def _tail_facts(data: bytes, offset: int, text_on: bool, *, context_evidence: bo
             context = _context(line, evidence)
             if context is None:
                 continue
-            found.setdefault("context", context)
+            if "context" not in found:
+                found["context"] = context
+                if compacted:
+                    found["compacted_since_sample"] = True
             if "turn_usage" not in found and evidence is not None:
                 found["turn_usage"] = {"cache_read_tokens": evidence.components.get("cache_read_input_tokens"),
                                        "cache_write_tokens": evidence.components.get("cache_creation_input_tokens"),
@@ -720,6 +725,7 @@ def _row(item: dict[str, Any], alive: bool | None, active_at: float | None, fact
         "active_at": active_at, "model": model, "context_tokens": tokens, "context_window": window,
         "context_pct": min(tokens, window) * 100 / window if tokens and window else None,
         "context_at": context_at,
+        **({"compacted_since_sample": True} if facts.get("compacted_since_sample") else {}),
         **facts.get("turn_usage", {"cache_read_tokens": None, "cache_write_tokens": None, "output_tokens": None}),
         "session_start_tokens": facts.get("session_start_tokens"),
         "title": display_text(facts.get("title"), 80, secrets),

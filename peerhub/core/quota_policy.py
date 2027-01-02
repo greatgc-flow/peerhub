@@ -12,6 +12,16 @@ from .text import format_duration as format_duration, human_duration as human_du
 
 LOW_QUOTA_FRACTION = 0.10  # a pool with this fraction left or less is LOW in the monitor and diag (one source)
 QUOTA_TTL_SECONDS = 300  # a quota reading is STALE (gray) at this age; the monitor refreshes before it, see MONITOR_REFRESH_LEAD_SECONDS
+CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS = 120  # Allow startup and the transcript scan within one deadline.
+QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS = 15
+MONITOR_REFRESH_LEAD_SECONDS = 90
+MONITOR_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - MONITOR_REFRESH_LEAD_SECONDS
+# Allow the full usage read plus startup, publication and a UI tick before expiry.
+CLAUDE_REFRESH_LEAD_SECONDS = CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS + 10
+CLAUDE_QUOTA_MAX_AGE_SECONDS = QUOTA_TTL_SECONDS - CLAUDE_REFRESH_LEAD_SECONDS
+assert 0 < MONITOR_REFRESH_LEAD_SECONDS < CLAUDE_REFRESH_LEAD_SECONDS < QUOTA_TTL_SECONDS
+QUOTA_PROBE_TIMEOUT_HELP = (f"Probe timeout in seconds (default {CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS} for Claude, "
+                            f"{QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS} for other providers)")
 PLAN_SPEND_PACE_PT = 10.0  # spend at or below the negative threshold
 PLAN_REST_PACE_PT = 20.0  # rest strictly above the positive threshold
 PLAN_MIN_CLASS_SAMPLES = 5  # finished asks of one class before displaying its usable rate

@@ -14,7 +14,7 @@ ALLOWED: dict[str, set[str]] = {
             "bridge_control", "bridge_errors", "bridge_ledger", "bridge_sessions", "runtime_contract", "caller", "stream_health",
             "workspace_changes", "quota_refusal", "dispatch_policy"},  # caller: who started an ask (neutral; stdlib and psutil only)
     "adapters": {"accounts", "runtime_contract", "binary_resolution", "process_tree", "usage_normalization", "win_job",
-                 "instruction_evidence"},  # adapters depend on neutral RuntimeTarget, not the Bridge implementation
+                 "instruction_evidence", "observation_model", "quota_types"},
     "launch_probe": {"adapters", "runtime_contract", "workspace_changes"},
     "billing": {"billing_secret", "observation", "observation_model", "schema_guard", "usage_normalization"},
     "billing_port": {"billing"},  # optional import, exercised with billing blocked by the M1 exit gate
@@ -75,10 +75,11 @@ ALLOWED: dict[str, set[str]] = {
     "diag_reapers": {"bridge_ledger", "liveness", "win_job"},  # #1140: display-only scan of live reapers (argv, job membership)
     "download": {"adapters"},  # #987: the folder hold and path checks; it reads no store and starts no peer
     "dispatch_policy": {"accounts", "adapters", "caller", "diag", "diag_read_model", "liveness"},
-    "diag_quota": {"diag", "observation_model", "pool_health", "quota_projection", "quota_windows"},
+    "diag_quota": {"adapters", "diag", "observation_model", "pool_health", "quota_projection", "quota_windows"},
     "diag_read_model": {"adapters", "billing_port", "diag", "diag_quota", "observation_model", "pool_health", "quota_projection", "quota_read_model", "quota_restarts", "quota_windows"},
     "quota_projection": {"observation_model"},
     "quota_read_model": {"observation_model", "pool_health", "quota_windows"},
+    "quota_refill": {"observation_model"},
     "quota_restarts": {"observation_model"},
     "quota_windows": {"observation_model", "quota_projection"},
     "pool_health": {"observation_model", "quota_projection", "quota_windows"},

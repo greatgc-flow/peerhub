@@ -166,7 +166,7 @@ def test_watch_uses_the_selected_screen_budget_and_leaves_a_final_frame(monkeypa
     monkeypatch.setattr(monitor, "_render_human_frame", render)
     monkeypatch.setattr(monitor, "sleep", interrupt)
     args = Namespace(db=__file__, db_source="explicit", json=False, view=style, expand=expand, cycles=cycles,
-                     interval=1.0, no_probe=True)
+                     interval=1.0, no_probe=True, allow_agy_token_use=False)
     assert monitor._run_monitor_grouped_watch(args, ["activity", "capacity"], {}) == 0
     written = capsys.readouterr().out
     continuous = cycles == 0

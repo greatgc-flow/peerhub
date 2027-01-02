@@ -1139,6 +1139,8 @@ def check_windows_argv(argv: list[str]) -> None:
 
 
 class AgSpec(common.ProviderSpec):
+    quota_exit_grace = True
+    quota_pool_check = "ag_pools"
     supports_web = True
     has_page_reader = False  # #1347: see READ_ONLY_AGENT_WEB_TOOLS
     include_tools_in_prompt = True
@@ -2132,16 +2134,31 @@ _STARTUP_ERROR_KEYS = ("event", "message")
 
 
 def _is_startup_error(event: Mapping[str, Any]) -> bool:
-    """The one recognised stdout shape of a launch that failed before a conversation: `{"event":"error","message":str}`."""
     return sorted(event) == list(_STARTUP_ERROR_KEYS) and event["event"] == "error" and isinstance(event["message"], str)
+
+
+def _is_invalid_model_result(event: Mapping[str, Any], model: str) -> bool:
+    result = _mapping(event.get("result"))
+    if (set(event) != {"event", "result"} or event["event"] != "result" or result is None
+            or result.get("status") != "ERROR" or result.get("conversation_id") != "" or result.get("response") != ""
+            or type(result.get("num_turns")) is not int or result["num_turns"] != 0):
+        return False
+    usage = _mapping(result.get("usage"))
+    if usage is None or "total_tokens" not in usage or not all(
+        type(count) is int and count == 0 for key, count in usage.items() if key.endswith("_tokens")
+    ):
+        return False
+    error = result.get("error")
+    match = _INVALID_MODEL.match(f"error: {error}") if isinstance(error, str) else None
+    return match is not None and match.group(1) == model
 
 
 def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str, Any] | None:
     """An invalid-model refusal that proves no conversation began, else None (either transport).
 
     Every condition is required: a model was passed, a non-zero exit, no output was truncated, stdout is empty or
-    holds only recognised startup-error objects (any parsable response or other JSON shape stays on the normal
-    path), and the first non-blank stderr line starts with the refusal echoing exactly that model.
+    holds startup-error objects or one error result proving zero work, and the first non-blank stderr line starts
+    with the refusal echoing exactly that model.
     A prompt never reaches that line's start, and without a conversation agy runs no tool.
     """
     if not model or not res.returncode or res.output_truncated or res.stdout_truncated:
@@ -2152,7 +2169,10 @@ def invalid_model_before_work(res: ProcessResult, model: str | None) -> dict[str
         return None
     if text.strip():
         reason, events = _split_events(text)
-        if reason is not None or not all(_is_startup_error(event) for event in events):
+        if reason is not None:
+            return None
+        if not (all(_is_startup_error(event) for event in events)
+                or (len(events) == 1 and _is_invalid_model_result(events[0], model))):
             return None
     first = next((line.strip() for line in decode_stderr(res.stderr).split("\n") if line.strip()), "")
     found = _INVALID_MODEL.match(first)

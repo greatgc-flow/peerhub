@@ -200,6 +200,30 @@ def test_cc_project_start_hook_isolation(
     _verify_live_refresh(project, marker, env, original_login, monkeypatch, capsys)
 
 
+def _capture_auth(run, outputs):
+    def capture_auth(self, args, timeout, cancellation, **options):
+        result = run(self, args, timeout, cancellation, **options)
+        if args[-2:] == ["auth", "status"] and result.returncode == 0:
+            outputs.append(result.stdout or "")
+        return result
+
+    return capture_auth
+
+
+def test_live_auth_capture_wrapper_forwards_usage_diagnostics():
+    from unittest.mock import Mock
+
+    outputs = []
+    attempt = object()
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, "fixture", ""))
+    wrapper = _capture_auth(run, outputs)
+    wrapper(None, ["/usage"], 1, None, attempt=attempt)
+    run.assert_called_once_with(None, ["/usage"], 1, None, attempt=attempt)
+    assert outputs == []
+    wrapper(None, ["auth", "status"], 1, None)
+    assert outputs == ["fixture"]
+
+
 def _verify_live_refresh(
     project: Path, marker: Path, env: dict[str, str], baseline_login: tuple[str, object],
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -216,21 +240,13 @@ def _verify_live_refresh(
     if not expected_scope or not expected_scope.startswith(QUOTA_ACCOUNT_SCOPE_PREFIX):
         pytest.fail("prerequisite failed: Claude login has no verified quota scope", pytrace=False)
     auth_outputs: list[str] = []
-    run = claude.ClaudeProbeLauncher.run
-
-    def capture_auth(self, args, timeout, cancellation):
-        result = run(self, args, timeout, cancellation)
-        if args[-2:] == ["auth", "status"] and result.returncode == 0:
-            auth_outputs.append(result.stdout or "")
-        return result
-
     with monkeypatch.context() as patch:
         patch.chdir(project)
         patch.setattr(load_limits, "read_resources", load_limits.ResourceSample)
         patch.delenv("PEERHUB_CLAUDE_CONFIG_DIR", raising=False)
         if login_root:
             patch.setenv("PEERHUB_CLAUDE_CONFIG_DIR", login_root)
-        patch.setattr(claude.ClaudeProbeLauncher, "run", capture_auth)
+        patch.setattr(claude.ClaudeProbeLauncher, "run", _capture_auth(claude.ClaudeProbeLauncher.run, auth_outputs))
         try:
             result = main(["--db", str(harness.db_path), "observation", "refresh",
                            "--peers", "cc", "--system-dir", str(sys_dir)])

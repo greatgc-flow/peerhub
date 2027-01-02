@@ -20,15 +20,19 @@ options:
                         Run watch cycles every N s (positive seconds, default 60.0). On supported
                         TTYs, the countdown redraws at most 1 Hz.
   --cycles CYCLES       Number of cycles (default: 1 when stdout is not a TTY, until interrupted
-                        on a TTY; 0 = until interrupted everywhere)
+                        on a TTY; 0 = until interrupted everywhere). A single cycle reads
+                        committed evidence. Use peerhub observation refresh for explicit
+                        collection.
   --peers PEERS [PEERS ...]
-                        Peers to refresh quota for during watch (default: cx cc ag)
+                        Peers to refresh during multi-cycle terminal watch (default: cx cc ag)
   --no-probe            Disable automatic quota refresh on a TTY (also PEERHUB_MONITOR_PROBE=off)
   --timeout-seconds TIMEOUT
-                        Probe timeout in seconds (default 15.0)
+                        Probe timeout in seconds (default 120 for Claude, 15 for other providers).
+                        Applies to automatic refresh during multi-cycle terminal watch.
   --json                Machine-readable JSON output
   --allow-agy-token-use
-                        Keep collecting after agy /usage or /credits consumed model tokens
+                        During multi-cycle terminal watch, keep collecting after agy /usage or
+                        /credits consumes model tokens
   --view {auto,rich,plain}
                         Dashboard style: auto (rich on a TTY), rich (colour), plain (ASCII
                         override for ambiguous-width box, arrow and block glyphs in Korean/East-
@@ -36,7 +40,8 @@ options:
                         (auto|rich|plain; explicit --view wins). Both show PACE; VT TTY redraws at
                         most 1 Hz; non-TTY appends completed frames; TTY without VT appends
                         without escapes
-  --system-dir SYS_DIR  Explicit portable provider installation directory
+  --system-dir SYS_DIR  Portable provider installation directory for version checks and automatic
+                        refresh
   --group GROUP         Select groups for a snapshot or watch (repeatable, see group meanings
                         below). Use --expand for detailed sections. JSON also has a top-level
                         `alerts` list (id, ask) whatever the groups; ask alerts need the activity

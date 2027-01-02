@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from string import ascii_letters, digits
 from typing import Any, Mapping, cast
 
+from peerhub.core.quota_policy import CLAUDE_QUOTA_MAX_AGE_SECONDS, CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS
 from peerhub.extensions.adapters.cc_instructions import prepare_capture
 from peerhub.extensions.adapters.common import (
     InstructionCapture, ProviderSpec, SettingsRefusal, git_display_env, json_lines,
@@ -21,6 +23,18 @@ from peerhub.extensions.adapters.gate_snapshot import gate_script
 from peerhub.extensions.adapters.python_grant import workspace_packages
 from peerhub.extensions.adapters.structured import STRUCTURED_OPTION, VERDICT_SCHEMA_JSON
 from peerhub.extensions.adapters.telemetry import cc_main_event
+from peerhub.extensions.observation_model import QUOTA_PROBE_LOAD_DELAY
+from peerhub.extensions.quota_types import normalize_probe_failure
+
+
+_QUOTA_FAILURE_REASONS = frozenset({
+    "timeout", "quota_probe_timeout", QUOTA_PROBE_LOAD_DELAY, "claude_usage_timeout", "claude_usage_tree_exit_unconfirmed",
+    "claude_usage_spawn_failed", "claude_usage_settings_unsupported", "claude_usage_unparseable",
+    "timezone_database_missing", "unsupported_timezone",
+})
+_QUOTA_ERROR_TYPES = frozenset({
+    OSError, PermissionError, FileNotFoundError, RuntimeError, ValueError, TimeoutError, subprocess.TimeoutExpired,
+})
 
 
 # #545: CLAUDE_CODE_DISABLE_BACKGROUND_TASKS removes run_in_background from Bash (Claude Code 2.1.334).
@@ -271,6 +285,13 @@ def requests_background_task(event: dict[str, Any]) -> bool:
 
 class CcSpec(ProviderSpec):
     structured_limit_errors = True
+    quota_usage_timeout_seconds = CLAUDE_USAGE_DEFAULT_TIMEOUT_SECONDS
+    quota_refresh_age_seconds = CLAUDE_QUOTA_MAX_AGE_SECONDS
+    quota_failure_states = frozenset({"ERROR", "UNAVAILABLE"})
+    quota_missing_reasons = {"ABSENT": "not reported by provider; plan=unknown", "UNKNOWN": "claude_usage_partial"}
+    reports_quota_warnings = False
+    has_prompt_cache_estimate = True
+
     supports_web = True
     contains_read_only_checks = True
     brief_tools = ("Grep, Glob and Read tools for search and reads, and Grep for quoted or regex patterns. Bash rg "
@@ -312,6 +333,18 @@ class CcSpec(ProviderSpec):
     ping_option_names = frozenset({"no_chrome"})
 
     background_cause = BACKGROUND_CAUSE
+
+    def quota_error_type(self, error: type[Exception]) -> str:
+        return error.__name__ if error in _QUOTA_ERROR_TYPES else "Exception"
+
+    def quota_failure_payload(self, extra: Mapping[str, Any]) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        reason = extra.get("reason")
+        if isinstance(reason, str) and reason in _QUOTA_FAILURE_REASONS:
+            payload["reason"] = reason
+        if probe_failure := normalize_probe_failure(extra.get("probe_failure")):
+            payload["probe_failure"] = probe_failure
+        return payload
 
     def launch_env_for(self, env: Mapping[str, str]) -> Mapping[str, str]:
         """#832: Bash commands inherit the Git display pins, merged after the parent's GIT_CONFIG_* pairs."""

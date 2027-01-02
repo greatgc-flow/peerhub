@@ -103,7 +103,8 @@ def _report(**changes: object) -> Report:
 
 
 def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
-    text = prerelease_check.render(_report())
+    binding = {"head": "a" * 40, "receipt_sha256": "b" * 64}
+    text = prerelease_check.render(_report(), receipt_sha256=binding["receipt_sha256"])
     assert "Version: 1.2.3\nSince: v1.2.2\n" in text
     assert "| cc | 2.1.345 | 2.1.340 | drift |" in text and "| ag | UNKNOWN | 1.0.0 | CLI not found |" in text
     assert "| `python -m tools.cli_surface status` | unchanged |" in text and "USED-BY impacts" not in text
@@ -113,14 +114,88 @@ def test_report_rendering_lists_mechanical_results_and_open_boxes() -> None:
     boxes = re.findall(r"^- \[ \] ([\w-]+):", text, re.MULTILINE)
     assert boxes == [key for key, _, _ in prerelease_check.JUDGMENT_ITEMS]
     assert "(sign-off: lead + one independent peer)" in text
-    assert prerelease_check.signoff_errors(text, "1.2.3") == [f"judgment item {key} is not ticked" for key in boxes]
-    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [x] "), "1.2.3") == []
-    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [X] "), "1.2.4") == ["report is for version 1.2.3, not 1.2.4"]
+    assert prerelease_check.signoff_errors(text, "1.2.3", **binding) == [f"judgment item {key} is not ticked" for key in boxes]
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [x] "), "1.2.3", **binding) == []
+    assert prerelease_check.signoff_errors(text.replace("- [ ] ", "- [X] "), "1.2.4", **binding) == [
+        "report Version does not match 1.2.4"]
 
     empty = prerelease_check.render(_report(surface=None, sources=[], fragments=[], probes=[]))
     assert "No golden CLI snapshot at v1.2.2" in empty and "Changed CLI and guidance sources: none" in empty
-    assert "## 4. Pending changelog fragments\n\nNone." in empty and "peerhub probe --live --only PEER.OPTION" in empty
+    assert "### Pending changelog fragments\n\nNone." in empty and "peerhub probe --live --only PEER.OPTION" in empty
     assert "No help or explain output changed." in prerelease_check.render(_report(surface=[]))
+
+
+def test_prerelease_report_records_receipt_digest(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(prerelease_check, "collect", lambda *args, **kwargs: _report())
+    digest = "b" * 64
+    assert prerelease_check.main(["--offline", "--since", "v1.2.2", "--receipt-sha256", digest]) == 0
+    assert f"Head: {'a' * 40}\nReceipt SHA256: {digest}\n" in capsys.readouterr().out
+
+
+def test_report_lists_prepared_notes_and_pending_fragments(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tools import cli_snapshot
+
+    changes = {
+        "explain/exclusive_root_refused.txt": "Explain how to clone into an exclusive root.",
+        "help/observation-refresh.txt": "Document the observation refresh timeout.",
+        "help/monitor.txt": "Clarify which monitor options control automatic refresh.",
+    }
+    (tmp_path / "CHANGELOG.md").write_text(
+        "## [Unreleased]\n\n## [1.2.3] - 2027-01-02\n\n"
+        + "".join(f"- {note}\n" for note in changes.values())
+        + "\n## [1.2.2] - 2027-01-01\n\n- Older release note.\n", encoding="utf-8",
+    )
+    (tmp_path / "changelog.d").mkdir()
+    (tmp_path / "changelog.d" / "pending.md").write_text("- A pending release note.\n", encoding="utf-8")
+    monkeypatch.setattr(prerelease_check, "golden_at", lambda root, tag: dict.fromkeys(changes, "old help"))
+    monkeypatch.setattr(prerelease_check, "git", lambda root, *args: b"HEADSHA\n" if args[0] == "rev-parse" else b"")
+    monkeypatch.setattr(prerelease_check, "launch_probes", lambda: [])
+    monkeypatch.setattr(cli_snapshot, "capture", lambda: changes)
+
+    text = prerelease_check.render(prerelease_check.collect(tmp_path, "v1.2.2", "1.2.3", offline=True))
+    section4 = text.split("## 4. ")[1].split("## 5. ")[0]
+    for name, note in changes.items():
+        assert f"| {name} | changed |" in text
+        assert f"- {note}" in section4
+    assert "Older release note." not in section4
+    assert "A pending release note." in section4
+    assert "matches a changelog entry or pending fragment in section 4" in text
+
+
+@pytest.mark.parametrize("change", ["dirty_before", "dirty_after", "head_changed"])
+def test_report_requires_clean_checkout_and_stable_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str,
+) -> None:
+    from tools import cli_snapshot
+
+    captured = False
+
+    def capture() -> dict[str, str]:
+        nonlocal captured
+        captured = True
+        return {"help/a.txt": "new help"}
+
+    def git(root: Path, *args: str) -> bytes:
+        if args[0] == "status":
+            if change == "dirty_before" or (captured and change == "dirty_after"):
+                return b" M peerhub/cli/ask_cmd.py\n"
+        if args[0] == "rev-parse":
+            return b"new-head\n" if captured and change == "head_changed" else b"original-head\n"
+        return b""
+
+    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n", encoding="utf-8")
+    monkeypatch.setattr(prerelease_check, "ROOT", tmp_path)
+    monkeypatch.setattr(prerelease_check, "golden_at", lambda root, tag: {"help/a.txt": "old help"})
+    monkeypatch.setattr(prerelease_check, "launch_probes", lambda: [])
+    monkeypatch.setattr(prerelease_check, "git", git)
+    monkeypatch.setattr(cli_snapshot, "capture", capture)
+
+    output = tmp_path / "report.md"
+    assert prerelease_check.main(["--offline", "--since", "v1.2.2", "--out", str(output)]) == 2
+    diagnostic = "HEAD changed" if change == "head_changed" else "clean checkout"
+    assert diagnostic in capsys.readouterr().err
+    assert captured == (change != "dirty_before")
+    assert not output.exists()
 
 
 def test_surface_diff_and_offline_collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -130,6 +205,7 @@ def test_surface_diff_and_offline_collect(monkeypatch: pytest.MonkeyPatch, tmp_p
         ("help/a.txt", "changed"), ("help/gone.txt", "removed"), ("help/new.txt", "added")]
 
     from tools import cli_snapshot
+    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n", encoding="utf-8")
     (tmp_path / "changelog.d").mkdir()
     (tmp_path / "changelog.d" / "1-x.md").write_text("- Note.\n", encoding="utf-8")
     monkeypatch.setattr(prerelease_check, "golden_at", lambda root, tag: {"help/a.txt": "x\n"})
@@ -142,6 +218,7 @@ def test_surface_diff_and_offline_collect(monkeypatch: pytest.MonkeyPatch, tmp_p
 
     report = prerelease_check.collect(tmp_path, "v1.0.0", "1.0.1", offline=True, surface_runner=forbidden)
     assert report.head == "HEADSHA" and report.surface == [] and report.fragments == [("1-x.md", "- Note.")]
+    assert report.prepared_notes == ""
     assert [(run.command, run.result) for run in report.cli_surface] == [
         ("status", "not run (--offline)"), ("check", "not run (--offline)")]
     assert all(result == "offline" for *_, result in report.versions)

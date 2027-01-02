@@ -1137,6 +1137,9 @@ def test_growth_uses_distinct_complete_calls_in_one_epoch():
 
     assert facts([*calls, calls[-1]])["context_growth"] == -1200
     assert facts([*calls[:2], {"type": "system", "subtype": "compact_boundary"}, *calls[2:]]).get("context_growth") is None
+    boundary = {"type": "system", "subtype": "compact_boundary"}
+    assert facts([*calls, boundary])["compacted_since_sample"] is True
+    assert "compacted_since_sample" not in facts([*calls, boundary, calls[-1]])
     assert facts([*calls, assistant(usage={"input_tokens": 12})]).get("context_growth") is None
 
 

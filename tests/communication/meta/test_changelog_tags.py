@@ -68,6 +68,13 @@ def test_changelog_tag_policy(
             f"## [{version}]\n\nRelease notes.\n\n" for version in headings
         ),
     }
-    monkeypatch.setattr(Path, "read_text", lambda path, **_kwargs: files[path])
+    read_text = Path.read_text
+
+    def read_fixture(path: Path, *args, **kwargs) -> str:
+        if path in files:
+            return files[path]
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_fixture)
     monkeypatch.setattr(lint_changelog, "get_git_tags", lambda _root: tags)
     assert lint_changelog_tags(repo_root) == expected

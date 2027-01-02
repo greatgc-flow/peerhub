@@ -126,6 +126,13 @@ def test_ag_writable_still_executes(tmp_path, monkeypatch, capsys):
     (call,) = calls(log)
     assert call["argv"][call["argv"].index("--mode") + 1] == "accept-edits"
 
+def test_exclusive_root_explain_names_the_hard_link_workaround(capsys):
+    assert run_explain_cli("exclusive_root_refused", json_output=False) == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "git clone --local" in text and "git clone --shared" in text
+    assert "hard links" in text
+
+
 def test_incomplete_explain_inspect_first(capsys):
     assert run_explain_cli("incomplete", json_output=False) == 0
     assert "For a writable ag ask, inspect the workspace before starting a new stream." in " ".join(

@@ -79,7 +79,7 @@ def test_no_probe_title_uses_plan_retirement_and_selected_peers(monkeypatch, exp
     monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (120, 40)))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: payload)
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [
         _reading("cx", "X-30D", 1200), _reading("cx", "X-7D", 10), _reading("cc", "C-7D", 90)])
     monkeypatch.setattr(monitor, "monotonic", lambda: 100.0)
 
@@ -98,10 +98,10 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     from peerhub.core.quota_policy import QUOTA_TTL_SECONDS
     from peerhub.extensions.observation_model import FreshnessPolicy
 
-    lead = monitor_refresh.MONITOR_REFRESH_LEAD_SECONDS
+    lead = monitor_refresh.CLAUDE_REFRESH_LEAD_SECONDS
     due = QUOTA_TTL_SECONDS - lead
     assert FreshnessPolicy().ttl_for("quota") == QUOTA_TTL_SECONDS
-    assert 0 < monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS < lead < QUOTA_TTL_SECONDS
+    assert 120 < lead < QUOTA_TTL_SECONDS
     configured = {"cc": {"quota:cc:C-7D", "quota:cc:C-5H"}, "cx": {"quota:cx:X-7D"}}
     schedule = RefreshSchedule(configured)
     now = 500.0
@@ -115,7 +115,8 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     assert schedule.due(finish) == ()
 
     # A successful cx refresh cannot reset cc's backoff. The missing cc window is due immediately.
-    schedule.update([_reading("cc", "C-7D", 5), _reading("cx", "X-7D", due)], finish)
+    cx_due = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    schedule.update([_reading("cc", "C-7D", 5), _reading("cx", "X-7D", cx_due)], finish)
     assert schedule.due(finish) == ("cc", "cx")
     schedule.update([_reading("cc", "C-7D", 0), _reading("cx", "X-7D", 0)], finish)
     schedule.completed(("cc", "cx"), {"status": "PARTIAL", "observations": [
@@ -125,9 +126,9 @@ def test_per_peer_due_at_lead_with_missing_and_partial_pools():
     assert schedule.next_in(finish) == cooldown
     assert schedule.due(finish + cooldown - 1) == ()
     assert schedule.due(finish + cooldown) == ("cc",)
-    assert schedule.due(finish + due) == ("cc", "cx")
+    assert schedule.due(finish + cx_due) == ("cc", "cx")
 
-    finish += due + 1
+    finish += cx_due + 1
     schedule.update([_reading("cc", "C-7D", 0), _reading("cc", "C-5H", 0), _reading("cx", "X-7D", 0)], finish)
     schedule.completed(("cc", "cx"), {"status": "PARTIAL", "observations": [
         {"subject_ref": "cc", "kind": "quota", "state": "ERROR"}, _result("cx", "X-7D"),
@@ -244,6 +245,304 @@ def _stub_job_refresh(monkeypatch, poll, persist):
         *a, **kw, pollers={"cc": poll, "cx": poll}, version_checker=lambda _: None))
 
 
+@pytest.mark.parametrize("allow", [False, True], ids=["stop", "allow"])
+@pytest.mark.parametrize("at_shutdown", [False, True], ids=["frame", "shutdown"])
+def test_scripted_watch_keeps_completed_token_violation(tmp_path, monkeypatch, capsys, allow, at_shutdown):
+    from peerhub.core.store import CoreStore
+
+    db = tmp_path / "quota.db"
+    CoreStore(db)
+    launch, published, blocked, release = Event(), Event(), Event(), Event()
+    calls = []
+    frames = []
+    real_refresh = monitor_refresh.refresh_with_profile_pools
+    monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: None)
+    monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: False)
+    monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+
+    def poll(ids, instance_id, profile_id, **options):
+        if instance_id == "cc":
+            blocked.set()
+            release.wait(5)
+        else:
+            calls.append(instance_id)
+            launch.wait(5)
+            cancellation = options["cancellation"]
+            if instance_id == "ag" and cancellation.token_use is not None:
+                cancellation.token_use.report("agy /usage")
+        return [common.fail_closed(ids, instance_id, profile_id, EvidenceState.ERROR, NOW, 300,
+                                  peer=instance_id,
+                                  evidence_ref_override="agy_usage_consumed_tokens" if instance_id == "ag" else None)]
+
+    def render(*args, **kwargs):
+        frames.append(None)
+        if at_shutdown and len(frames) == 3:
+            launch.set()
+            published.wait(1)
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {}}
+
+    def pause(seconds):
+        assert blocked.wait(5)
+        if not at_shutdown:
+            launch.set()
+            published.wait(1)
+
+    persist = quota_capture.ObservationStore.persist
+
+    def record(store, observation):
+        row = persist(store, observation)
+        if observation.payload.get("evidence_ref") == "agy_usage_consumed_tokens":
+            published.set()
+        return row
+
+    monkeypatch.setattr(quota_capture.ObservationStore, "persist", record)
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: real_refresh(
+        *a, **kw, pollers={"ag": poll, "cc": poll}, version_checker=lambda _: None))
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", render)
+    # Reach the next frame without sleeping for a real monitor interval.
+    clock = [100.]
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock[0])
+
+    def advance(seconds):
+        pause(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "wait_for_token", lambda self, seconds: advance(seconds))
+    try:
+        options = ["--allow-agy-token-use"] if allow else []
+        assert main(["--db", str(db), "monitor", "--cycles", "2", "--peers", "ag", "cc",
+                     "--group", "capacity", "--view", "plain", *options]) == int(not allow)
+        assert calls == ["ag"]
+        assert published.is_set()
+        output = capsys.readouterr()
+        assert ("agy /usage consumed model tokens" in output.err) == (not allow)
+        assert any(r["payload"]["evidence_ref"] == "agy_usage_consumed_tokens"
+                   for r in monitor_refresh.read_quota_readings(db))
+    finally:
+        launch.set()
+        release.set()
+        job = monitor_refresh.RefreshJob._active
+        if job is not None:
+            job.stop()
+
+
+@pytest.mark.parametrize(("mode", "scenario"), [
+    (mode, scenario) for mode in ("live", "scripted")
+    for scenario in ("blocked-credits", "blocked-usage", "account-write-error", "slow-write")
+] + [("scripted", "interrupted-join"), ("live", "killed-credits")])
+def test_watch_latches_parsed_tokens_before_wait_or_write(tmp_path, monkeypatch, capsys, mode, scenario):
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.quota_probes import agy
+
+    db = tmp_path / "quota.db"
+    CoreStore(db)
+    parse_now, parsed, blocked, release, written = Event(), Event(), Event(), Event(), Event()
+    jobs, calls = [], []
+    clock = [100.]
+    command = "/credits" if scenario == "blocked-usage" else "/usage"
+    evidence_kind = "account" if command == "/credits" else "quota"
+    refresh = monitor_refresh.refresh_with_profile_pools
+    start = monitor_refresh.RefreshJob.start
+    persist = quota_capture.ObservationStore.persist
+    check = agy._agy_usage_violation
+    run_text_probe = common.run_text_probe
+    slow_write = scenario in {"slow-write", "interrupted-join"}
+
+    class CreditsProcess:
+        stdin = stdout = stderr = None
+        returncode: int | None = None
+
+        def communicate(self, **kwargs):
+            blocked.set()
+            assert release.wait(5)
+            return "", ""
+
+        def poll(self):
+            return self.returncode
+
+    def terminate(proc, job, **kwargs):
+        proc.returncode = 1
+        release.set()
+
+    def run(argv, **options):
+        slash = argv[argv.index("-p") + 1]
+        calls.append(slash)
+        if slash == "/credits" and scenario == "killed-credits":
+            return run_text_probe(argv, **options)
+        if (slash, scenario) in {("/credits", "blocked-credits"), ("/usage", "blocked-usage")}:
+            blocked.set()
+            assert release.wait(5)
+        if slash == "/credits" and scenario == "account-write-error":
+            written.wait(.5)
+        if slash == command and scenario != "account-write-error":
+            assert parse_now.wait(5)
+        body = {"status": "SUCCESS", "command": {"name": slash[1:]},
+                "usage": {"total_tokens": int(slash == command)}, "num_turns": 0}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(body), "")
+
+    def check_envelope(envelope, command_name="usage", **options):
+        result = check(envelope, command_name, **options)
+        if result is not None and result[0] == "agy_usage_consumed_tokens":
+            parsed.set()
+        return result
+
+    def record(store, observation):
+        if observation.kind == "account" and scenario == "account-write-error":
+            assert written.is_set()
+            raise sqlite3.OperationalError("injected account write failure")
+        if observation.kind == evidence_kind and slow_write:
+            blocked.set()
+            assert release.wait(5)
+        row = persist(store, observation)
+        if observation.kind == evidence_kind and observation.payload.get("evidence_ref") == "agy_usage_consumed_tokens":
+            written.set()
+        return row
+
+    def launch(*args, **kwargs):
+        job = start(*args, **kwargs)
+        assert job is not None
+        jobs.append(job)
+        return job
+
+    def synchronize():
+        parse_now.set()
+        assert parsed.wait(5)
+        if scenario == "account-write-error":
+            jobs[0]._worker.join(5)
+            assert jobs[0].done()
+        else:
+            assert blocked.wait(5)
+        if scenario == "killed-credits":
+            assert written.wait(5)
+
+    frames = []
+
+    def render(*args, **kwargs):
+        frames.append(None)
+        if mode == "scripted" and scenario != "account-write-error" and len(frames) == 3:
+            synchronize()
+        return {"schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {}}
+
+    def advance(seconds):
+        if mode == "live":
+            if clock[0] > 100 or scenario != "account-write-error":
+                synchronize()
+                raise KeyboardInterrupt
+            synchronize()
+        elif scenario == "account-write-error":
+            synchronize()
+        clock[0] += seconds
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr(_console, "enable_vt", lambda: False)
+    monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
+    monkeypatch.setattr(monitor, "_open_keys", lambda *a: None)
+    monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
+    monkeypatch.delenv("PEERHUB_AG_STATUSLINE_LOG", raising=False)
+    monkeypatch.setattr(common, "launch_command", lambda *a: ["offline-agy"])
+    monkeypatch.setattr(common, "run_text_probe", run)
+    if scenario == "killed-credits":
+        monkeypatch.setattr(common.subprocess, "Popen", lambda *a, **kw: CreditsProcess())
+        monkeypatch.setattr(common.win_job, "resolve_resume_process", lambda: None)
+        monkeypatch.setattr(common.ProbeCancellation, "_terminate", staticmethod(terminate))
+    monkeypatch.setattr(agy, "_agy_usage_violation", check_envelope)
+    monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: None)
+    monkeypatch.setattr(quota_capture, "probe_timeout_factor", lambda _: 1)
+    monkeypatch.setattr(quota_capture.ObservationStore, "persist", record)
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: refresh(
+        *a, **kw, pollers={"ag": agy.poll_agy_usage}, version_checker=lambda _: None,
+        account_pollers={"ag": lambda: agy.poll_agy_account(cancellation=kw["cancellation"])}))
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
+    monkeypatch.setattr(monitor, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(monitor, "sleep", advance)
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "wait_for_token", lambda self, seconds: advance(seconds))
+    monkeypatch.setattr(monitor_read_model, "render_monitor_frame", render)
+    cycles = "0" if mode == "live" else "3" if scenario == "account-write-error" else "2"
+    if scenario == "interrupted-join":
+        from threading import Thread
+
+        join = Thread.join
+
+        def interrupt_join(thread, timeout=None):
+            if jobs and thread is jobs[0]._worker and timeout == monitor_refresh.MONITOR_REFRESH_JOIN_SECONDS:
+                monkeypatch.setattr(Thread, "join", join)
+                raise KeyboardInterrupt
+            return join(thread, timeout)
+
+        monkeypatch.setattr(Thread, "join", interrupt_join)
+    try:
+        try:
+            code = main(["--db", str(db), "monitor", "--cycles", cycles, "--peers", "ag",
+                         "--group", "capacity", "--view", "plain"])
+        except KeyboardInterrupt:
+            pytest.fail("watch let KeyboardInterrupt escape")
+        output = capsys.readouterr()
+        assert code == 1
+        assert output.err.count(f"agy {command} consumed model tokens") == 1
+        assert len(jobs) == 1 and calls.count("/usage") == 1
+        if scenario == "account-write-error":
+            assert "OperationalError" in output.err
+        if not slow_write:
+            assert written.is_set()
+    finally:
+        parse_now.set()
+        release.set()
+        for job in jobs:
+            job._worker.join(5)
+            assert job.done()
+    assert written.is_set()
+    if scenario == "killed-credits":
+        store = quota_capture.ObservationStore(db)
+        assert len(monitor_refresh.read_quota_readings(db)) == 1
+        assert store.latest("ag", "account") is None
+        assert not quota_capture._account_is_fresh(store, "ag")
+
+
+def test_live_retry_is_cleared_by_a_newer_complete_alias_capture(tmp_path, monkeypatch):
+    from time import time
+
+    from peerhub.core.store import CoreStore
+    from peerhub.extensions.observation_model import Observation, ResourcePool, epoch_to_iso
+
+    db = tmp_path / "quota.db"
+    sys_dir = tmp_path / "portable" / "_sys"
+    scope = "account-v1:" + "a" * 64
+    monkeypatch.setattr("peerhub.extensions.diag_quota.probe_quota_scope",
+                        lambda peer, *, workspace=None: scope if workspace == sys_dir.parent else "account-v1:" + "b" * 64)
+    CoreStore(db)
+    store = quota_capture.ObservationStore(db)
+    pool_ref = "quota:cc:C-7D"
+    store.register_resource_pool(ResourcePool(resource_pool_id=pool_ref, provider="cc", kind="QUOTA"))
+    mono_now = monotonic()
+    required = {"cc": {pool_ref}}
+    failure = {"status": "FAILED"}
+    schedule = monitor_refresh.RefreshSchedule(required)
+    schedule.completed(("cc",), failure, mono_now - 10)
+    retry = schedule.failures(("cc",))
+    wall_now = time()
+    store.persist(Observation(
+        observation_id="external-alias-capture", subject_ref="claude", kind="quota", resource_pool_ref=pool_ref,
+        source="claude_cli_usage", state=EvidenceState.MEASURED,
+        observed_at=epoch_to_iso(wall_now - 2), captured_at=epoch_to_iso(wall_now - 2),
+        payload={"remaining_fraction": .5, "capture_complete": True, "quota_capture_id": "alias", "account_scope": scope},
+    ))
+    # Simulate a capture completing after the frame selected a retry, but before the worker acquired its lock.
+    monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", lambda *a, **kw: pytest.fail("extra probe"))
+    args = argparse.Namespace(db=db, sys_dir=sys_dir, timeout=30)
+    job = monitor_refresh.RefreshJob(args, ("cc",), required, retry=retry)
+    job._run(args, required, retry)
+    assert job.peers == ()
+
+    schedule.update(monitor_refresh.read_quota_readings(db, sys_dir), mono_now)
+    assert not schedule.failed("cc")
+    assert schedule.retry_in(mono_now) is None
+    assert schedule.due(mono_now + 60) == ()
+
+
 @pytest.mark.parametrize("second_state", [EvidenceState.ABSENT, EvidenceState.ERROR, None])
 def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, second_state):
     from peerhub.cli.monitor_refresh import RefreshJob
@@ -254,7 +553,7 @@ def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, sec
     committed = []
 
     def poll(ids, instance_id, profile_id, **options):
-        assert options["deadline_sec"] == monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS
+        assert options["deadline_sec"] == monitor_refresh.MONITOR_REFRESH_LEAD_SECONDS
         assert get_ident() != writer
         overlap.wait()
         state = EvidenceState.ABSENT
@@ -275,16 +574,16 @@ def test_job_overlaps_providers_and_commits_each_as_it_finishes(monkeypatch, sec
     peers = ("cc", "cx")
     backed_off = ()
     required = dict.fromkeys(peers, set())
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
-    job = RefreshJob(args, peers, required, retry=())
-    job._run(args, required, ())
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
+    job = RefreshJob(args, peers, required)
+    job._run(args, required, None)
 
     assert committed == (["cx"] if second_state is None else ["cx", "cc"])
     assert job.result is not None
     assert job.result["status"] == ("OK" if second_state == EvidenceState.ABSENT else "PARTIAL")
     assert [(item["subject_ref"], item["state"]) for item in job.result["observations"]] == (
         [("cc", second_state.value)] if second_state is not None else []) + [("cx", "ABSENT")]
-    assert job.result["warnings"] == (["OSError"] if second_state is None else [])
+    assert job.result["warnings"] == (["evidence write failed: OSError"] if second_state is None else [])
 
 
 def test_job_reports_failed_if_every_peer_fails(monkeypatch):
@@ -298,11 +597,12 @@ def test_job_reports_failed_if_every_peer_fails(monkeypatch):
     peers = ("cc", "cx")
     backed_off = ()
     required = dict.fromkeys(peers, set())
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
-    job = RefreshJob(args, peers, required, retry=())
-    job._run(args, required, ())
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
+    job = RefreshJob(args, peers, required)
+    job._run(args, required, None)
 
-    assert job.result == {"status": "FAILED", "observations": [], "warnings": ["OSError", "OSError"]}
+    assert job.result == {"status": "FAILED", "observations": [],
+                          "warnings": ["evidence write failed: OSError"] * 2}
 
 
 def test_job_cancellation_discards_results_in_flight(monkeypatch):
@@ -328,9 +628,9 @@ def test_job_cancellation_discards_results_in_flight(monkeypatch):
     peers = ("cc", "cx")
     backed_off = ()
     required = dict.fromkeys(peers, set())
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
-    job = RefreshJob(args, peers, required, retry=())
-    job._run(args, required, ())
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
+    job = RefreshJob(args, peers, required)
+    job._run(args, required, None)
 
     assert sorted(calls) == ["cc", "cx"] and peers_stopped.is_set()
     assert job.result is None
@@ -349,7 +649,7 @@ def test_watch_defers_a_lock_timeout_without_reporting_failure(monkeypatch, expa
     monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: (100, 40)))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: full_payload())
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["C-7D"])
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda *a, **kw: nullcontext(False))
     monkeypatch.setattr(monitor, "monotonic", lambda: now)
@@ -396,7 +696,7 @@ def test_watch_ticks_while_probe_runs_and_reads_once_at_completion(monkeypatch):
     monkeypatch.setattr(_console.FrameOutput, "geometry", staticmethod(lambda: geometries.append(now) or (100, 40)))
     monkeypatch.setattr("peerhub.cli.store_select.report_missing_store", lambda *a, **kw: False)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: reads.append(now) or full_payload())
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: (
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: (
         [_reading("cc", "C-7D", now - 103)] if release.is_set() else []))
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["C-7D"])
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda *a, **kw: nullcontext(True))
@@ -442,7 +742,7 @@ def test_watch_ticks_while_probe_runs_and_reads_once_at_completion(monkeypatch):
     finally:
         release.set()
     assert len(captures) == 1 and captures[0][0] != ui_thread
-    assert list(captures[0][1]) == ["cc"] and captures[0][2] == monitor_refresh.MONITOR_PROBE_MAX_TIMEOUT_SECONDS
+    assert list(captures[0][1]) == ["cc"] and captures[0][2] == 120
     assert len(reads) == 2
     assert len(geometries) == len(frames) >= 4 and all(thread == ui_thread for thread, _ in frames)
     titles = [frame.splitlines()[1] for _, frame in frames]
@@ -490,7 +790,7 @@ def test_interrupt_kills_the_probe_and_single_flight_blocks_probe_and_auto(monke
     monkeypatch.setattr(common, "real_command", lambda *a: ["fake-claude"])
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: [])
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setattr(_console, "enable_vt", lambda: True)
     monkeypatch.setattr(_console.FrameOutput, "write", lambda *a: None)
@@ -556,7 +856,7 @@ def test_job_cleans_up_a_lingering_probe_before_releasing_the_guard(monkeypatch,
     monkeypatch.setattr(quota_capture, "quota_refresh_lock", guard)
     monkeypatch.setattr(monitor_refresh, "refresh_with_profile_pools", collect)
     args = argparse.Namespace(db=__file__, sys_dir=None, timeout=15)
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda db: [])
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
     job = RefreshJob.start(args, ("cc",), required={"cc": set()})
     assert job is not None
     job._worker.join(1)
@@ -733,20 +1033,31 @@ def test_scripted_json_keeps_the_per_peer_refresh_outcome(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setenv("PEERHUB_MONITOR_PROBE", "on")
     monkeypatch.setattr(monitor, "_cached_profiles", lambda *a: [])
-    monkeypatch.setattr(monitor, "monotonic", lambda: 100.0)
+    now = 100.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(monitor, "monotonic", lambda: now)
+    monkeypatch.setattr(monitor, "sleep", sleep)
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", lambda *a, **kw: {
         "schema_version": "2.0", "status": "OK", "read_at": NOW, "groups": {},
     })
     monkeypatch.setattr(monitor_refresh, "configured_pools", lambda *a: ["G-7D"])
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", lambda *a: {
+    result = {
         "status": "FAILED", "observations": [{"kind": "quota", "subject_ref": "ag", "state": "ERROR",
                                              "payload": {"reason": "quota_probe_delayed_by_load"}}],
-    })
-    assert main(["--db", __file__, "monitor", "--json", "--cycles", "1", "--peers", "ag",
+    }
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", lambda *a, **kw:
+                        SimpleNamespace(peers=("ag",), done=lambda: now > 100.0, result=result))
+    assert main(["--db", __file__, "monitor", "--json", "--cycles", "2", "--peers", "ag",
                  "--group", "capacity"]) == 1
-    initial, complete = map(json.loads, capsys.readouterr().out.splitlines())
+    initial, pending, complete = map(json.loads, capsys.readouterr().out.splitlines())
     assert initial["snapshot"]["decision"]["quota_refresh"]["live"] is None
+    assert pending["refresh"]["status"] == "REFRESHING"
+    assert pending["snapshot"]["decision"]["quota_refresh"]["live"]["ag"]["state"] == "refreshing"
     assert complete["refresh"] == {"status": "FAILED", "warnings": [], "observations": 1}
     snapshot = complete["snapshot"]
     assert "_refresh_outcomes" not in snapshot
@@ -1035,6 +1346,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     pages_seen = []
     requests = []
     outputs = []
+    token_signals = []
 
     rejected_geometry = case if competing else (100, 28) if case == "warning" else (32, 2)
     terminal = acceptance.TerminalCapture(rejected_geometry if cold else (100, 28), stderr_tty=stderr_tty)
@@ -1044,6 +1356,8 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     def read(path, *a, **kw):
         assert Path(path) == db
         if clock.now >= rejected_at:
+            if competing:
+                token_signals[0].report("agy /credits")
             raise SchemaVersionError("database schema version 99 is newer than supported 4")
         payload = full_payload()
         payload["groups"] = {**payload["groups"], "capacity": {"status": "OK", "data": {
@@ -1119,7 +1433,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
         launches.append(due)
         result = {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
         if competing:
-            result["observations"] = [{"kind": "account", "payload": {"evidence_ref": "agy_usage_consumed_tokens"}}]
+            token_signals.append(kwargs["token_use"])
         return SimpleNamespace(done=lambda: clock.now >= 1, peers=due, backed_off=(), result=result, stop=lambda: None)
 
     monkeypatch.setattr(_console.FrameOutput, "write", write)
@@ -1140,13 +1454,13 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     monkeypatch.setattr(monitor, "_usable_rows", lambda _: uses.append(clock.now) or token_rows)
     required = {"cx": {"quota:cx:X-7D"}, "cc": {"quota:cc:C-7D"}}
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
-    stale = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    stale = monitor_refresh.CLAUDE_QUOTA_MAX_AGE_SECONDS
     if competing:
         oracle = monitor_refresh.RefreshSchedule(required)
         oracle.update([_reading("cc", "C-7D", stale - 1)], 0)
         oracle.completed(("cx",), {"status": "ERROR"}, 1)
         assert oracle.failed("cx") and oracle.due(1) == ("cc",)
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: [_reading("cc", "C-7D", stale - 1 + clock.now)]
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [_reading("cc", "C-7D", stale - 1 + clock.now)]
                         if competing else [_reading("cc", "C-7D", 0)])
     monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
     args = argparse.Namespace(db=str(db), db_source="explicit", json=False, view="plain", cycles=0, interval=1,
@@ -1168,7 +1482,7 @@ def _pin_live_schema_rejection(monkeypatch, keyboard, case, *, stderr_tty=True):
     assert all(tick < rejected_at for tick in uses)
     if competing:
         assert frames[0][0] == 0 and len(frames[0][1].splitlines()) > 2
-        detail = monitor.agy_token_stop_message("/credits")
+        detail = monitor.agy_token_stop_message("agy /credits")
         if case == (9, 2) and stderr_tty and not decoded.restored_stderr.endswith("AGY STOP\n"):
             # The report is long enough to scroll out the replay without the final summary.
             assert decoded.replay.strip() == "AGY STOP" and "AGY STOP" not in decoded.final
@@ -1210,7 +1524,7 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     required = {"cx": {"quota:cx:X-7D"}}
     if warm:
         required["cc"] = {"quota:cc:C-7D"}
-    age = monitor_refresh.MONITOR_QUOTA_MAX_AGE_SECONDS
+    age = monitor_refresh.CLAUDE_QUOTA_MAX_AGE_SECONDS
     readings = [_reading("cc", "C-7D", age - 1)] if warm else []
     failed = {"status": "ERROR", "warnings": ["cx: probe_timeout"]}
     oracle = monitor_refresh.RefreshSchedule(required)
@@ -1251,7 +1565,7 @@ def _pin_schema_rejection_blocks_an_eligible_refresh(monkeypatch, warm, reject):
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: required)
     quota_reads = []
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: (
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: (
         quota_reads.append(clock.now) or ([_reading("cc", "C-7D", age - 1 + clock.now)] if warm else [])))
     monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(launch))
     args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=0, interval=1,
@@ -1277,11 +1591,9 @@ def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys)
             raise SchemaVersionError("future schema")
         return full_payload()
 
-    def probe(args, before_probe):
+    def sleep(seconds):
         nonlocal rejected
-        before_probe()
         rejected = True
-        return {"status": "ERROR", "warnings": ["cx: probe_timeout"], "observations": []}
 
     def capture(payload, **options):
         result = prepare(payload, **options)
@@ -1295,11 +1607,14 @@ def test_scripted_schema_rejection_discards_refresh_display(monkeypatch, capsys)
     monkeypatch.setattr(_console.FrameOutput, "write", lambda self, frame: frames.append(frame))
     monkeypatch.setattr(monitor, "_human_payload", capture)
     monkeypatch.setattr(monitor, "_usable_rows", lambda _: [])
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", probe)
+    monkeypatch.setattr(monitor, "sleep", sleep)
+    monkeypatch.setattr(monitor, "monotonic", lambda: float(rejected))
+    monkeypatch.setattr(monitor_refresh.RefreshJob, "start", lambda *a, **kw: SimpleNamespace(
+        peers=("cx",), done=lambda: rejected, result={"status": "ERROR", "warnings": ["cx: probe_timeout"]}))
     monkeypatch.setattr(monitor_read_model, "render_monitor_frame", read)
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cx": {"quota:cx:X-7D"}})
-    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda _: [])
-    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=1, interval=1,
+    monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *args: [])
+    args = argparse.Namespace(db=__file__, db_source="explicit", json=False, view="plain", cycles=2, interval=1,
                               peers=["cx"], no_probe=False, sys_dir=None, allow_agy_token_use=False)
     assert monitor._run_monitor_grouped_watch(args, ["capacity"], {}) == 6
     assert len(frames) == 3 and "REFRESHING" in frames[1]
@@ -1540,15 +1855,15 @@ def test_g10_a1_source_omissions(tmp_path, monkeypatch):
             'for key in ("refresh_state", "refresh_warnings", "_live_refresh"',
             'for key in ("refresh_state", "_live_refresh"',
             lambda: live_pin("warning"), function="_human_payload"),
-        "durable_reporting": skip("                print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
-        "priority_paint": omit("        elif rejected_stop is not None:",
-                              "        elif rejected_stop is not None and False:", lambda: live_pin((32, 2))),
-        "agy_detail": skip("                    print(agy_token_stop_message(rejected_stop), file=sys.stderr, flush=True)",
+        "durable_reporting": skip("            print(rejection_report, file=sys.stderr, flush=True)", retained_pin),
+        "priority_paint": omit("        elif rejected_stop:",
+                              "        elif rejected_stop and False:", lambda: live_pin((32, 2))),
+        "agy_detail": skip("            print(agy_token_stop_message(command), file=sys.stderr, flush=True)",
                            lambda: live_pin((9, 2))),
-        "final_summary": skip("                    print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
+        "final_summary": skip("                print(AGY_STOP_ROW, file=sys.stderr, flush=True)", lambda: live_pin((9, 2))),
         "reserve_column": omit("width <= len(AGY_STOP_ROW)", "width < len(AGY_STOP_ROW)", lambda: live_pin((8, 2))),
-        "scheduler_guard": omit("if collect and job is None and not stop and not schema_error and (due := schedule.due(now)):",
-                                "if collect and job is None and not stop and (due := schedule.due(now)):", scheduler_pin),
+        "scheduler_guard": omit(" and not schema_error and (due := schedule.due(now))",
+                                " and (due := schedule.due(now))", scheduler_pin),
     }
     acceptance.qualify_omissions(monitor, cases, monkeypatch)
 
@@ -2161,7 +2476,7 @@ def test_g11_a4_lightweight_counters(
         "kb-disabled-env-miss",
         "nokb-collect-discovered-hit",
         "nokb-disabled-explicit-miss",
-        "scripted-1cycle-collect-miss",
+        "scripted-1cycle-stored-miss",
         "redirected-1cycle-disabled-miss",
         "expanded-rich-snapshot-explicit-hit",
         "plain-snapshot-env-miss",
@@ -2309,11 +2624,6 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
         now += seconds
         return []
 
-    def fake_refresh(args, before_probe=None):
-        if before_probe is not None:
-            before_probe()
-        return {"status": "OK", "observations": [], "warnings": []}
-
     monkeypatch.chdir(caller)
     monkeypatch.delenv("PEERHUB_MONITOR_KEY_TRACE", raising=False)
     monkeypatch.delenv("PEERHUB_MONITOR_PROBE", raising=False)
@@ -2323,7 +2633,7 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv("WT_SESSION", "1")
     monkeypatch.setenv("PEERHUB_GUIDE_URL", GOLDEN_GUIDE_URL)
     if case in {"kb-collect-explicit-hit", "nokb-disabled-explicit-miss", "expanded-rich-snapshot-explicit-hit",
-                "scripted-1cycle-collect-miss", "redirected-1cycle-disabled-miss", "scripted-2cycle-disabled-miss"}:
+                "scripted-1cycle-stored-miss", "redirected-1cycle-disabled-miss", "scripted-2cycle-disabled-miss"}:
         monkeypatch.setenv("PEERHUB_DB", str(store_b))
     elif case in {"kb-disabled-env-miss", "plain-snapshot-env-miss"}:
         monkeypatch.setenv("PEERHUB_DB", str(store_a))
@@ -2367,14 +2677,13 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(monitor_refresh, "required_quota_pools", lambda *a: {"cc": {"C-5H"}})
     monkeypatch.setattr(monitor_refresh, "read_quota_readings", lambda *a: [])
     monkeypatch.setattr(monitor_refresh.RefreshJob, "start", staticmethod(lambda *a, **kw: PendingJob()))
-    monkeypatch.setattr(monitor, "refresh_monitor_quota", fake_refresh)
 
     argv_by_case = {
         "kb-collect-explicit-hit": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain", "--expand"],
         "kb-disabled-env-miss": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain"],
         "nokb-collect-discovered-hit": ["monitor", "--cycles", "0", "--interval-seconds", "60", "--view", "plain"],
         "nokb-disabled-explicit-miss": ["--db", str(store_a), "monitor", "--cycles", "0", "--interval-seconds", "60", "--no-probe", "--view", "plain", "--expand"],
-        "scripted-1cycle-collect-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--view", "plain"],
+        "scripted-1cycle-stored-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--view", "plain"],
         "redirected-1cycle-disabled-miss": ["--db", str(store_a), "monitor", "--cycles", "1", "--no-probe", "--view", "plain"],
         "expanded-rich-snapshot-explicit-hit": ["--db", str(store_a), "monitor", "--snapshot", "--view", "rich", "--expand"],
         "plain-snapshot-env-miss": ["monitor", "--snapshot", "--view", "plain"],
@@ -2389,8 +2698,8 @@ def test_g11_a4_representative_real_renders(tmp_path: Path, monkeypatch: pytest.
                 "nokb-collect-discovered-hit", "nokb-disabled-explicit-miss"}:
         assert len(prep_times) == 6 and full_reads == 1 and activity_reads == 1
         assert samplers_created == 1 and watch_samples == 6
-    elif case == "scripted-1cycle-collect-miss":
-        assert len(prep_times) == 3 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
+    elif case == "scripted-1cycle-stored-miss":
+        assert len(prep_times) == 2 and full_reads == 2 and read_model_system_samples == 2 and samplers_created == 0
     elif case == "redirected-1cycle-disabled-miss":
         assert len(prep_times) == 1 and full_reads == 1 and read_model_system_samples == 1 and samplers_created == 0
     elif case == "expanded-rich-snapshot-explicit-hit":

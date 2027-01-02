@@ -132,6 +132,17 @@ encoding failures.
 
 ## Upgrade
 
+Check the installed release with `peerhub --version`. From a source checkout,
+a leftover `peerhub.egg-info` can shadow installed metadata in Python. To
+query the installation of a specific interpreter, run it in isolated mode:
+
+```powershell
+python -I -c "from importlib.metadata import version; print(version('peerhub'))"
+```
+
+Use the target environment's Python executable when checking a particular
+installation. Isolated mode excludes the current directory and the user site.
+
 See [Store migrations](migrations.md) for schema details.
 
 1. **Plan and back up**. `peerhub update --plan` lists blocking asks and processes and prints the backup, restore and upgrade commands. `peerhub explain store-and-upgrade` covers the hazards. Wait until `peerhub update --plan` exits 0 (it exits 1 while asks are running), then back up by running the printed backup command. It writes `.peerhub/core.db.pre-update-<UTC time>.bak` for the default store. Copy the exact path the plan prints. The command must exit 0 and the file must show a new modified time before installing the upgrade.

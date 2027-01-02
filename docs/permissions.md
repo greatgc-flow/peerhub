@@ -425,6 +425,10 @@ An unreadable settings layer yields UNKNOWN. A risky rule found in a readable la
 
   Ordinary fresh and resumed asks leave Windows backend selection to Codex. Both fresh and resumed
   `--exclusive-writable-root` asks ignore user config and force `unelevated`.
+  Delete follows the writable roots of the sandbox. A read-only CX ask has no delete grant. A writable ask can delete
+  inside its workspace and other roots made writable by its mode. `--exclusive-writable-root DIR` confines workspace
+  deletion to DIR, subject to the [limits of an exclusive root](adapters/cx.md#one-writable-folder). PeerHub offers no
+  separate glob-based delete grant for a path outside those roots. Have the owner remove an out-of-scope scratch folder.
   The table's `cx` cells describe that default: launch option `cx.disable_workspace_network` on and execpolicy
   rules ignored. A writable ask with the option off inherits the Codex network setting, and
   `PEERHUB_CX_KEEP_RULES=1` lets a matching rule run a command outside the sandbox.

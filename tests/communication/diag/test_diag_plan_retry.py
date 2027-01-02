@@ -27,7 +27,7 @@ def _at(clock: str, day: int = 8) -> float:
 
 
 def _iso(seconds: float) -> str:
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _window(peer, pool, left, *, elapsed=None, reset=None, start=None, observed=NOW - AGE, age=AGE, state="MEASURED"):
@@ -61,7 +61,7 @@ AG = {"ag.default": ["G-5H", "G-7D"]}
 CEILING = ("--max-pace-pp", "10")
 
 
-def _run(monkeypatch, capsys, items, *argv, profiles=AG, tiers=(), aliases=(), read_at=NOW) -> str:
+def _run(monkeypatch, capsys, items, *argv, profiles=AG, tiers=(), aliases=(), read_at=NOW, frame=None) -> str:
     def diagnostic_profiles(catalog=None, **_kwargs):
         by_pool: dict[str, list[str]] = {}
         for name, pools in profiles.items():
@@ -70,7 +70,8 @@ def _run(monkeypatch, capsys, items, *argv, profiles=AG, tiers=(), aliases=(), r
             if catalog is not None:
                 catalog.append({"profile": name, "card": None, "mapped_pools": pools, "mapping": "verified",
                                 "fields": {"alias_of": {"value": "cc.fable"}} if name in aliases else {},
-                                "tier": "top" if name in tiers else "standard"})
+                                "tier": "top" if name in tiers else "standard",
+                                **({"rate": None, "bench": None} if frame else {})})
         return dict(profiles), {pool: sorted(names) for pool, names in by_pool.items()}
 
     def snapshot(*_args, **_kwargs):
@@ -84,7 +85,7 @@ def _run(monkeypatch, capsys, items, *argv, profiles=AG, tiers=(), aliases=(), r
     monkeypatch.setattr("peerhub.extensions.diag_running.sample_load", lambda *a, **k: {})
     monkeypatch.setattr("peerhub.extensions.adapters.profiles.dispatch_exclusions", lambda *a, **k: {})
     monkeypatch.setattr(diag_cmd, "_diagnostic_profiles", diagnostic_profiles)
-    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **k: {})
+    monkeypatch.setattr(diag_cmd, "_plan_frame", lambda *a, **k: frame or {})
     monkeypatch.setattr(diag_cmd, "_ag_self_update_alerts", lambda: [])
     assert main(["--db", DB, "diag", "--plan", *argv]) == 0
     return capsys.readouterr().out
@@ -104,21 +105,21 @@ def _assert_wait(step, ref, at, words="not before "):
 
 
 @pytest.mark.parametrize("items,argv,ref,at", [
-    pytest.param([_five(), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="ceiling"),
-    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"),
+    pytest.param([_five(), _seven()], CEILING, "ag:G-7D", _at("14:05:36"), id="ceiling"),
+    pytest.param([_five(reset=_at("14:08:00")), _seven()], CEILING, "ag:G-7D", _at("14:05:36"),
                  id="moved-window-still-open"),
     pytest.param([_five(0, _at("14:48:00")), _seven()], CEILING, "ag:G-5H", _at("14:48:00"), id="empty-short-later"),
-    pytest.param([_five(0, _at("11:48:00")), _seven()], CEILING, "ag:G-7D", _at("14:06:00"), id="empty-short-sooner"),
-    pytest.param([_five(), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-by-pace"),
-    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:06:00"), id="rest-gates-short"),
-    pytest.param([_five(), _issue_1283()], CEILING, "ag:G-7D", _at("03:16:00", 9), id="1283-ceiling"),
-    pytest.param([_five(), _issue_1283()], (), "ag:G-7D", _at("03:16:00", 9), id="1283-forecast"),
+    pytest.param([_five(0, _at("11:48:00")), _seven()], CEILING, "ag:G-7D", _at("14:05:36"), id="empty-short-sooner"),
+    pytest.param([_five(), _plus22()], (), "ag:G-7D", _at("14:05:36"), id="rest-by-pace"),
+    pytest.param([_five(reset=_at("14:08:00")), _plus22()], (), "ag:G-7D", _at("14:05:36"), id="rest-gates-short"),
+    pytest.param([_five(), _issue_1283()], CEILING, "ag:G-7D", _at("03:15:32.160001", 9), id="1283-ceiling"),
+    pytest.param([_five(), _issue_1283()], (), "ag:G-7D", _at("03:15:32.160001", 9), id="1283-forecast"),
     pytest.param([_five(), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"), "ag:G-7D",
                  _at("11:48:00"), id="pace-until"),
     pytest.param([_five(0, _at("11:00:00")), _seven()], (*CEILING, "--pace-until", "2026-11-08T11:48:00+00:00"),
                  "ag:G-7D", _at("11:48:00"), id="fallback-skips-a-reset-blocker"),
     pytest.param([_five(), _seven(), _window("ag", "3P-5H", .5, reset=NOW - 60)], CEILING, "ag:G-7D",
-                 _at("14:06:00"), id="elapsed-pool-no-profile-uses"),
+                 _at("14:05:36"), id="elapsed-pool-no-profile-uses"),
 ])
 def test_next_waits_for_the_earliest_pickable_time(monkeypatch, capsys, items, argv, ref, at):
     _assert_wait(_next(monkeypatch, capsys, items, *argv), ref, at)
@@ -139,7 +140,7 @@ def test_pace_until_waits_for_the_pace_of_a_used_late_start_window(monkeypatch, 
     profiles = {"ag.default": ["G-5H"]}
     plan = _data(monkeypatch, capsys, [item], *CEILING, "--pace-until", _iso(until), profiles=profiles)
     assert plan["pick"] is None
-    _assert_wait(plan["next"], "ag:G-5H", _at("13:08:00"))
+    _assert_wait(plan["next"], "ag:G-5H", _at("13:07:48.571429"))
 
     replay = plan_report_after(_report(item), until).sections["observations"].data["items"]
     later = _data(monkeypatch, capsys, replay, profiles=profiles)
@@ -202,7 +203,7 @@ def test_retry_ignores_a_refill_captured_after_the_source_reading(monkeypatch, c
     assert row["routing_pace_pt"] == pytest.approx(2 + 2 / 3)
     assert "pace_since" not in row
     assert plan["pick"] is None
-    _assert_wait(plan["next"], "ag:G-5H", _at("10:37:00"))
+    _assert_wait(plan["next"], "ag:G-5H", _at("10:36:00"))
 
 
 def test_replay_uses_a_full_pool_at_reset():
@@ -219,7 +220,7 @@ def test_replay_uses_a_full_pool_at_reset():
 
 def test_text_and_json_name_the_time_and_the_refresh(monkeypatch, capsys):
     items = [_five(), _issue_1283()]
-    reason = "not before 03:16Z (in 16h28m) if nothing more is used"
+    reason = "not before 03:16Z (in 16h27m) if nothing more is used"
     assert _next(monkeypatch, capsys, items, *CEILING)["reason"] == reason
     assert _run(monkeypatch, capsys, items, *CEILING).splitlines()[-1] == (
         f"USABLE 0/1 profiles; next: ag G-7D {reason}; then peerhub observation refresh --peers ag")
@@ -234,19 +235,72 @@ def test_a_reset_that_is_enough_keeps_the_reset_words(monkeypatch, capsys):
         "USABLE 0/1 profiles; next: ag G-5H resets in 1h00m (11:49Z)")
 
 
+def test_retry_uses_fractional_ceiling_crossing(monkeypatch, capsys):
+    start = _at("09:00:00.250")
+    item = _five(.5, None, start=start)
+    options = {"profiles": {"ag.default": ["G-5H"]}}
+    at = start + 2.5 * HOUR
+    step = _next(monkeypatch, capsys, [item], "--max-pace-pp=0", **options)
+    assert datetime.fromisoformat(step["not_before"]).timestamp() == at
+    assert "not before 11:31Z" in step["reason"]
+
+
+def test_retry_reset_still_requires_ceiling_to_expire(monkeypatch, capsys):
+    at = _at("11:48:30")
+    items = [_five(0, at), _seven(.5, .5)]
+    step = _next(monkeypatch, capsys, items, "--max-pace-pp=-20", "--pace-until", _iso(at))
+    _assert_wait(step, "ag:G-5H", at)
+    assert "the ceiling is not renewed" in step["reason"]
+
+
+def test_brief_shows_the_same_refill_baseline_as_full_plan(monkeypatch, capsys):
+    from tools.quota_report import build_report
+
+    item = _seven(.8, .5)
+    item["payload"]["pace_since"] = {"at": NOW - AGE - HOUR, "remaining_fraction": .85}
+    options = {"profiles": {"ag.default": ["G-7D"]}}
+    full = _run(monkeypatch, capsys, [item], **options)
+    brief = _run(monkeypatch, capsys, [item], "--brief", **options)
+    note = next(line.strip() for line in full.splitlines() if "paced from" in line)
+    assert note in brief
+    (plan_row,) = _data(monkeypatch, capsys, [item], **options)["pools"]
+    payload = item["payload"]
+    sample = {**payload, "pool": item["resource_pool_ref"], "state": item["state"],
+              "used_fraction": .2, "window_start": payload["window_started_at"], "measured_at": NOW - AGE}
+    (report_row,) = build_report([sample], now=NOW)["open_7d"]
+    assert report_row["pace_since"] == plan_row["pace_since"]
+    assert report_row["pace_pp"] == plan_row["routing_pace_pt"]
+
+
+def test_lead_cache_line_is_in_plan_json_and_directly_below_host(monkeypatch, capsys):
+    from peerhub.cli import diag_plan_view
+
+    note = "LEAD abcd1234 210k, cache expired 40m ago: hand off, start fresh (next ~$1.68)"
+    monkeypatch.setattr(diag_plan_view, "lead_cache_line", lambda *_: note)
+    items = [_five(), _seven()]
+    frame = {"read_at": NOW}
+    plan = _data(monkeypatch, capsys, items, frame=frame)
+    assert plan["decision"]["lead"]["cache_line"] == note
+    summary = _data(monkeypatch, capsys, items, "--monitor", "summary", frame=frame)
+    assert note not in json.dumps(summary)
+    host, lead, *_ = _run(monkeypatch, capsys, items, frame=frame).splitlines()
+    assert host.startswith("HOST") and "context" not in host
+    assert lead == note
+
+
 def test_top_tier_names_the_parent_window(monkeypatch, capsys):
     items = [_window("cc", "F-7D", .9, elapsed=.5), _window("cc", "C-7D", .8, elapsed=.08),
              _window("cc", "C-5H", .8, reset=_at("13:00:00"))]
     step = _next(monkeypatch, capsys, items, *CEILING, "--tier", "top", tiers=("cc.fable",), aliases=("cc.deepthink",),
                  profiles={"cc.fable": ["C-5H", "F-7D", "C-7D"], "cc.deepthink": ["C-5H", "C-7D"]})
-    _assert_wait(step, "cc:C-7D", _at("14:06:00"))
+    _assert_wait(step, "cc:C-7D", _at("14:05:36"))
 
 
 def test_the_earliest_profile_wins_over_an_earlier_reset(monkeypatch, capsys):
     items = [_window("cx", "X-7D", .8, elapsed=.08), _window("cx", "X-5H", .8, reset=_at("13:00:00")),
              _five(), _issue_1283()]
     step = _next(monkeypatch, capsys, items, *CEILING, profiles={**AG, "cx.default": ["X-5H", "X-7D"]})
-    _assert_wait(step, "cx:X-7D", _at("14:06:00"))
+    _assert_wait(step, "cx:X-7D", _at("14:05:36"))
 
 
 def test_a_reading_without_pace_is_named_when_the_ceiling_expires(monkeypatch, capsys):
@@ -272,13 +326,13 @@ def test_pick_has_a_profile_at_the_time_and_none_before(monkeypatch, capsys, sev
                      read_at=observed + AGE)["pick"]
 
     assert later(at) is not None
-    assert later(at - 120) is None
+    assert later(at - 0.000001) is None
 
 
 def test_summary_and_brief_json_carry_the_same_next(monkeypatch, capsys):
     items = [_five(), _seven()]
     full = _next(monkeypatch, capsys, items, *CEILING)
-    _assert_wait(full, "ag:G-7D", _at("14:06:00"))
+    _assert_wait(full, "ag:G-7D", _at("14:05:36"))
     for argv, limit in ((("--monitor", "summary"), 2000), (("--brief",), 6000)):
         out = _run(monkeypatch, capsys, items, "--json", *argv, *CEILING)
         assert len(out.encode()) <= limit and json.loads(out)["next"] == full
@@ -345,7 +399,7 @@ def _other_reporter(item):
     pytest.param(_five(0, _at("13:00:00"), observed=NOW - AGE - 30), _at("13:00:00"), "not before ",
                  id="its-zero-resets-later"),
     # used 50% at 10% elapsed: the forecast calls for rest until 47.6% of the window, 12:36:51
-    pytest.param(_five(.5, None, start=_at("10:14:00")), _at("12:37:00"), "not before ", id="it-rests-after-the-reset"),
+    pytest.param(_five(.5, None, start=_at("10:14:00")), _at("12:36:51.428572"), "not before ", id="it-rests-after-the-reset"),
 ])
 def test_a_second_reporter_of_the_account_is_waited_for(monkeypatch, capsys, other, at, words):
     items = [_five(0, _at("12:00:00")), _other_reporter(other), _seven(.5, .5)]

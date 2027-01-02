@@ -735,7 +735,7 @@ def test_lease_margin_covers_the_read_only_baseline_worst_case(monkeypatch, snap
     assert clock[0] <= _model_config.WORKSPACE_BASELINE_SECONDS
     if (snapshot_cost, head_cost) == (_S, _S):
         assert clock[0] >= 4 * _S
-    fixed = (_model_config.QUOTA_HEAD_START_SECONDS + _model_config.COLD_PROVIDER_SETUP_SECONDS
+    fixed = (_model_config.COLD_PROVIDER_SETUP_SECONDS
              + _model_config.NATIVE_TEARDOWN_SECONDS + _model_config.STORAGE_ADMISSION_SECONDS)
     assert (_model_config.ASK_LEASE_MARGIN_SECONDS - fixed
             >= _model_config.WORKSPACE_BASELINE_SECONDS + busy_snapshot)

@@ -590,6 +590,23 @@ def test_explicit_pace_matches_default_pick(cost_cli, capsys):
     assert capsys.readouterr() == expected
 
 
+@pytest.mark.parametrize("mode", [[], ["--by", "pace"]], ids=["default", "pace"])
+def test_pick_json_matches_text_with_a_choice_or_blockers(cost_cli, capsys, mode):
+    argv = ["--db", __file__, "diag", "--plan", "--pick", *mode]
+    until = datetime.fromtimestamp(_quota_report().read_at + 1, timezone.utc).isoformat()
+    for ceiling in ([], ["--max-pace-pp", "CX=-6", "--pace-until", until]):
+        assert main([*argv, *ceiling]) == 0
+        display = capsys.readouterr().out
+        assert main([*argv, *ceiling, "--json"]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert f"reason={result['reason']}" in display
+        if ceiling:
+            assert result["pick"] is None and result["skipped"]
+        else:
+            assert f"profile={result['pick']['profile']} pool={result['pick']['pool']}" in display
+            assert result["pick"]["left_pct"] == pytest.approx(62.4)
+
+
 @pytest.mark.parametrize("args", [("show", "cx.standard"), ("list",)])
 def test_profile_commands_report_cost(cost_cli, capsys, args):
     argv = ["--db", __file__, "profile", *args]

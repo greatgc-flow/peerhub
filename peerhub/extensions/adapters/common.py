@@ -20,6 +20,7 @@ from typing import Any, BinaryIO, Callable, Generator, Literal, Mapping, Protoco
 
 from peerhub.core.git_program import git_program, list_filter_drivers, run_trusted_git
 from peerhub.core.peer_kinds import ReadOnlyIsolation, WorkspaceAccess
+from peerhub.core.quota_policy import MONITOR_QUOTA_MAX_AGE_SECONDS, QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS
 from peerhub.core.text import strip_terminal_controls
 from peerhub.extensions.adapters.process import FirstLineGate, ProcessResult, decode_stderr, run_bounded
 from peerhub.extensions.adapters.sanitize import Sanitizer, env_secrets
@@ -302,6 +303,14 @@ class ProviderSpec:
     needs_rules_preflight: bool = False
     reply_proof_uses_item_lifecycle: bool = False
     structured_limit_errors: bool = False
+    quota_usage_timeout_seconds = QUOTA_PROBE_DEFAULT_TIMEOUT_SECONDS
+    quota_refresh_age_seconds = MONITOR_QUOTA_MAX_AGE_SECONDS
+    quota_failure_states = frozenset({"ERROR"})
+    quota_exit_grace = False
+    quota_pool_check: str | None = None
+    quota_missing_reasons: Mapping[str, str] = {}
+    reports_quota_warnings = True
+    has_prompt_cache_estimate = False
     binary: str
     win_names: tuple[str, ...]  # the executable names to look for on Windows, in order
     session_source: str  # where the vendor session id is read from, as recorded in `vendor_session.source`
@@ -351,6 +360,12 @@ class ProviderSpec:
 
     # #997: the platform and lowest CLI version on which `--read-dir` is measured; None: the peer has no such option.
     read_dir_support: tuple[str, tuple[int, ...]] | None = None
+
+    def quota_error_type(self, error: type[Exception]) -> str:
+        return error.__name__
+
+    def quota_failure_payload(self, extra: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: extra[key] for key in ("reason", "consumed_tokens", "num_turns") if key in extra}
 
     def read_dir_note(self, folders: Sequence[Path]) -> str:
         """What a turn with read-only input folders is told, before its prompt."""

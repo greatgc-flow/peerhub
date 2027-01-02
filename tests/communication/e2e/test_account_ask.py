@@ -287,8 +287,9 @@ def test_quota_only_probes_builtin_aliases(env, provider):
         refresh_quota(env.db, ["worker"], pollers=pollers, version_checker=lambda _: None)
     assert calls == []
     alias = "claude" if provider == "cc" else "codex"
-    refresh_quota(env.db, [provider, alias], pollers=pollers, version_checker=lambda _: None)
-    assert calls == [provider, alias] and env.calls() == []
+    result = refresh_quota(env.db, [provider, alias], pollers=pollers, version_checker=lambda _: None)
+    assert calls == [provider] and env.calls() == []
+    assert [row["subject_ref"] for row in result["observations"]] == [provider, alias]
 
 
 @pytest.mark.parametrize("provider", ["cc", "cx"])
